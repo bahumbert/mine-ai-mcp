@@ -221,6 +221,13 @@ test("a part put in the asker's chest is counted, and the rest is still owed", a
   assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 3 spruce_log of that in your chest at 2 64 2");
 });
 
+test("an asker told that goods came is told how many of them are in its chest, and where", async () => {
+  const e = withChest(4, 3);
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
+  await e.send(give(4));
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(3 spruce_log of it in your chest at 2 64 2\), 1 spruce_log still missing/u);
+});
+
 test("a deposit the server did not count is not followed by another toss: the goods may be in the chest", async () => {
   const e = withChest(8, 4);
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });

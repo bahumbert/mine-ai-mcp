@@ -194,10 +194,12 @@ export function withUnsure(need: Need, item: string, count: number): Need {
   return { ...need, unsure: raiseCount(need, unsure, item, countOf(unsure, item) + count) };
 }
 
-/** What came and what is still missing, to follow the items asked for; empty while nothing came. */
+/** What came (and how much of it is in the poster's chest) and what is still missing, to follow the items asked for; empty while nothing came. */
 export function progressText(need: Need): string {
   const came = cameSoFar(need);
-  return came.length === 0 ? "" : `${describeItemList(came)} came, ${describeItemList(stillOwed(need))} still missing`;
+  const { chest } = need;
+  const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
+  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}, ${describeItemList(stillOwed(need))} still missing`;
 }
 
 /** Why the taker's help scores, as its score event records it. */
