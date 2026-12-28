@@ -8,6 +8,7 @@ import { LAVA } from "../farming/site.ts";
 import { areaKey, type BlockArea, type Position } from "../runtime-client.ts";
 import type { BlockKind } from "../runtime-blocks.ts";
 import { type Column, columnKey, FOUR, type Shape, shapeOf, step, type Stretch } from "./wall-line.ts";
+import { holdsNoted } from "./wall-noted.ts";
 
 export type GapWhy = "taken" | "steep" | "roofed" | "house" | "water" | "lava" | "occupied";
 
@@ -290,7 +291,7 @@ function withNotedDug(read: BlockArea, cells: readonly NotedCell[]): BlockArea {
   if (empty === undefined) return read;
   for (const cell of cells) {
     const key = areaKey(cell.x, cell.y, cell.z);
-    if (blocks.get(key) === cell.block) blocks.set(key, empty);
+    if (holdsNoted(cell.block, blocks.get(key))) blocks.set(key, empty);
   }
   return { ...read, blocks };
 }
@@ -304,7 +305,7 @@ function withNotedDug(read: BlockArea, cells: readonly NotedCell[]): BlockArea {
 export function opensThrough(read: BlockArea, column: Column, cells: readonly NotedCell[]): Set<string> {
   const opens = new Set<string>();
   const held = cells
-    .filter((cell) => cell.x === column.x && cell.z === column.z && read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block)
+    .filter((cell) => cell.x === column.x && cell.z === column.z && holdsNoted(cell.block, read.blocks.get(areaKey(cell.x, cell.y, cell.z))))
     .map((cell) => cell.y);
   if (held.length === 0) return opens;
   const dug = withNotedDug(read, cells);

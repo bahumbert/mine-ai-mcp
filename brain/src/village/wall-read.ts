@@ -14,6 +14,7 @@ import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
 import { keepNotedCells, lineBuildable, newOldKept, type OldKept, type OldStretch, oldStretches } from "./wall-old.ts";
 import { isExit, shutSides } from "./wall-exits.ts";
 import { gateColumns, type Gate, type GateInput, sealedParts } from "./wall-gates.ts";
+import { holdsNoted } from "./wall-noted.ts";
 import { columnKey, type Column, type EdgeSide, innerRuns, plotEdges, range, shapeOf, sideOfLine, type Stretch, stretches, wallLine } from "./wall-line.ts";
 import { type GapWhy, type GateState, holds, level, opensThrough, surveyGate, surveyInner, surveyStretch, type StretchState } from "./wall-survey.ts";
 import type { BuiltCell } from "./notes.ts";
@@ -278,7 +279,7 @@ function recordOpens(read: BlockArea, site: WallSite, memo: WallMemo, column: Co
   const keys = opensThrough(read, column, noted);
   if (keys.size === 0) return;
   const held = noted
-    .filter((cell) => read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block)
+    .filter((cell) => holdsNoted(cell.block, read.blocks.get(areaKey(cell.x, cell.y, cell.z))))
     .sort((a, b) => a.y - b.y)
     .map(({ x, y, z, block }): BuiltCell => ({ x, y, z, block }));
   memo.opens.set(key, { column: { x: column.x, z: column.z }, keys: [...keys], held, cells: JSON.stringify(noted) });

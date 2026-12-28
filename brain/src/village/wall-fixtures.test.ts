@@ -40,6 +40,7 @@ const GAME = createFakeBot({ version: "1.21.4" }).bot;
 const NAMES = [
   "air", "dirt", "cobblestone", "oak_planks", "oak_log", "oak_leaves", "farmland", "wheat", "oak_fence", "oak_fence_gate",
   "oak_door", "chest", "torch", "wall_torch", "poppy", "short_grass", "lantern", "oak_sign", "water", "lava",
+  "grass_block", "dirt_path", "stone",
 ];
 
 /** A flat world: dirt up to the fake's ground (63), air above; each named block answers its game kind and tags. */

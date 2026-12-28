@@ -83,6 +83,44 @@ test("only what the bot noted and still holds its block is dug, a noted gate too
   }
 });
 
+/** The old side built in dirt and noted so; grass then grew over its top cells. */
+function grassedWall(): World {
+  const w = walledWorld([], {}, false);
+  for (const column of EAST_WALL) {
+    set(w.runtime, column, 64, "dirt");
+    set(w.runtime, column, 65, "grass_block");
+  }
+  addBuiltCells(w.reader, cellsIn(EAST_WALL).map((cell) => ({ ...cell, block: "dirt" })));
+  return w;
+}
+
+test("a noted dirt cell that grass grew over is still the bot's own: its column is dug whole", async () => {
+  const w = grassedWall();
+  await watched(w);
+  assert.deepEqual(await run(w, takeDown()), done(`took down the old wall ${OLD}: 14 blocks dug; 2 old stretches left to take down`));
+  for (const { x, z } of OLD_COLUMNS) assert.deepEqual([at(w.runtime, x, 64, z), at(w.runtime, x, 65, z)], ["air", "air"]);
+});
+
+test("an old column with another's solid block over the bot's own cell is left whole: nothing is left hanging", async () => {
+  for (const over of ["dirt_path", "oak_planks"]) {
+    const w = walledWorld();
+    set(w.runtime, { x: 10, z: -9 }, 65, over);
+    await watched(w);
+    assert.equal((await run(w, takeDown())).status, "done", over);
+    assert.deepEqual(dug(w), keysOf(cellsIn(OLD_COLUMNS.slice(1))), over);
+    assert.deepEqual([at(w.runtime, 10, 64, -9), at(w.runtime, 10, 65, -9)], ["cobblestone", over], over);
+  }
+});
+
+test("the watch keeps a noted dirt cell that reads grass, and drops one that reads stone", async () => {
+  const w = grassedWall();
+  set(w.runtime, { x: 10, z: -9 }, 64, "stone");
+  await watched(w);
+  await watchPass(w);
+  assert.equal(w.built.length, 2 * EAST_WALL.length - 1, "only the stone cell left the note");
+  assert.ok(!w.built.some((cell) => cell.x === 10 && cell.y === 64 && cell.z === -9));
+});
+
 test("a take-down is refused while a buildable stretch is open: nothing is sent or claimed", async () => {
   const w = walledWorld(range(-10, -4).map((x) => ({ x, z: 10 })));
   await watched(w);

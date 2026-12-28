@@ -9,6 +9,7 @@ import type { Position, ProtectedArea } from "../runtime-types.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { onVillageLand, villageLand } from "./land.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "./notes.ts";
+import { holdsNoted } from "./wall-noted.ts";
 import { takeGoneCells } from "./wall-old.ts";
 import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, type WallNoteRun, wallNoteRuns, type WallSource } from "./wall-read.ts";
 
@@ -64,9 +65,9 @@ async function settleUnseen(reader: WallReader, source: WallSource, keep: (cells
   const seen = ({ x, y, z }: BuiltCell) => read.blocks.get(areaKey(x, y, z)) ?? "unloaded";
   const settled = new Set(cells.filter((cell) => seen(cell) !== "unloaded"));
   reader.unsettled = reader.unsettled.filter((cell) => !settled.has(cell));
-  const placed = [...settled].filter((cell) => seen(cell) === cell.block);
+  const placed = [...settled].filter((cell) => holdsNoted(cell.block, seen(cell)));
   const looked = new Set([...settled].map(({ x, y, z }) => areaKey(x, y, z)));
-  const gone = reader.built.filter((cell) => looked.has(areaKey(cell.x, cell.y, cell.z)) && seen(cell) !== cell.block);
+  const gone = reader.built.filter((cell) => looked.has(areaKey(cell.x, cell.y, cell.z)) && !holdsNoted(cell.block, seen(cell)));
   forgetBuiltCells(reader, gone);
   if (placed.length > 0 || gone.length > 0) keep(addBuiltCells(reader, placed));
 }

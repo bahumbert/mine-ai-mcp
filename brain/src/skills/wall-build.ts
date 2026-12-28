@@ -9,6 +9,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { isExit, shutSides } from "../village/wall-exits.ts";
 import { type Column, columnKey, type EdgeSide, shapeOf, step } from "../village/wall-line.ts";
+import { holdsNoted } from "../village/wall-noted.ts";
 import { boxOfUnit, lightForms, rereadColumns, rereadUnits, type WallContext, type WallFacts, type WallMemo, type WallSite } from "../village/wall-read.ts";
 import { type GapWhy, level, surveyGate, surveyStretch } from "../village/wall-survey.ts";
 import { walkKeepInput } from "../walk-keep.ts";
@@ -187,7 +188,7 @@ async function dig(job: PartJob, plan: PartNow, said: BuildSaid): Promise<boolea
 function keepPlaced(job: PartJob, cells: readonly Position[], after: PartNow): number {
   const seen = ({ x, y, z }: Position) => after.read?.blocks.get(areaKey(x, y, z));
   const own = (cell: Position): BuiltCell => ({ x: cell.x, y: cell.y, z: cell.z, block: job.material });
-  const placed = cells.filter((cell) => seen(cell) === job.material).map(own);
+  const placed = cells.filter((cell) => holdsNoted(job.material, seen(cell))).map(own);
   if (placed.length > 0) job.note(placed);
   const unseen = cells.filter((cell) => (seen(cell) ?? "unloaded") === "unloaded").map(own);
   if (unseen.length > 0) job.unseen(unseen);
@@ -335,7 +336,7 @@ async function settleCut(job: PartJob, { holding, sentGate }: Cut, box: { min: P
   const sent = sentGate === undefined ? holding : [...holding, sentGate];
   const seen = (cell: Position) => after?.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? "unloaded";
   // With no read at all, every cell dug leaves the note; the watch notes again those it then finds standing.
-  const gone = after === undefined ? holding : holding.filter((cell) => seen(cell) !== "unloaded" && seen(cell) !== cell.block);
+  const gone = after === undefined ? holding : holding.filter((cell) => seen(cell) !== "unloaded" && !holdsNoted(cell.block, seen(cell)));
   const waiting = sent.filter((cell) => seen(cell) === "unloaded");
   if (gone.length > 0) job.forget(gone);
   if (sentGate !== undefined && seen(sentGate) === sentGate.block) job.note([sentGate]);
@@ -371,7 +372,7 @@ async function cutNoted(
     job.context.signal.throwIfAborted();
     if (!stopped) {
       const read = await job.read.source.blocksIn(box.min, box.max).catch(() => undefined);
-      const holding = cells.filter((cell) => read?.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
+      const holding = cells.filter((cell) => holdsNoted(cell.block, read?.blocks.get(areaKey(cell.x, cell.y, cell.z))));
       refusal = refuse(read, holding);
       if (refusal === undefined) {
         cut.holding = holding;
@@ -424,7 +425,7 @@ async function oldLeft({ read, site, memo, built, context }: PartJob): Promise<s
 async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: BlockArea | undefined): Promise<SkillResult> {
   const { part } = job;
   if (!sawAll(after, holding)) return failed(couldNotRead(part.id));
-  const standing = holding.filter((cell) => after.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block).length;
+  const standing = holding.filter((cell) => holdsNoted(cell.block, after.blocks.get(areaKey(cell.x, cell.y, cell.z)))).length;
   if (standing === 0) return { status: "done", detail: await thenNext(job, `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldLeft(job)}`) };
   const why = said.reasons.length > 0 ? ` (${said.reasons.join(", ")})` : "";
   const short = `could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}`;
