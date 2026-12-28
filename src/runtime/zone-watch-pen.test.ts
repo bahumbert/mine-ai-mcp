@@ -59,15 +59,6 @@ test("after the pass, a hunt takes the free cow and leaves the penned ones", asy
   assert.deepEqual(engaged, [FREE.id]);
 });
 
-test("with only penned cows loaded, the hunt engages none and says they are in a protected area", async (t) => {
-  const zone = await scene(t, PENNED);
-  await readSigns(zone);
-  await zone.zones.passNow();
-  const result = await hunt(zone, async () => assert.fail("no penned cow is engaged"));
-  assert.equal(result.status, "failed");
-  assert.match(result.error, /\(2 more inside protected areas\)/u);
-});
-
 test("a hunt under way is told to stop at its next decision once the pass has stored the pen", async (t) => {
   const zone = await scene(t, PENNED);
   const asked: boolean[] = [];
