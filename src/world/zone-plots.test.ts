@@ -349,10 +349,11 @@ test("a farm one chain holds keeps out an overlapping farm of a later chain, and
   assert.deepEqual(result.add, [AYLA_HOME, field("farm", "Ayla", p(0, 63, 17)), home("Bo", p(6, 64, 40))]);
 });
 
-test("a found plot overlapping a box written in this pass links nothing", () => {
+test("a free house overlapping a box written in this pass is none and links nothing", () => {
   const bo = { ...claim("Bo", p(12, 64, 0)), max: p(24, 67, 4) };
-  const cells = { ...farmAt(p(29, 63, 0)), ...ringAt(p(41, 64, -2), 45, 2) };
-  const result = pass(botIn(cells), { claims: [AYLA, bo] });
+  // The free house's plot, x 23 to 43, meets the box's last two columns, and the pen lies under it alone.
+  const cells = { ...doors(p(33, 64, 0)), ...ringAt(p(41, 64, -2), 45, 2) };
+  const result = pass(botIn(cells), { claims: [AYLA, bo], signs: [freeSign(p(33, 64, 0))] });
   assert.deepEqual(result.add, [AYLA_HOME, box("Bo", p(10, 63, -2), p(24, 67, 4), p(12, 64, 0))]);
 });
 
@@ -442,7 +443,6 @@ const HOUSES = [p(21, 64, 0), p(21, 64, 15)];
 const OVERLAPS: [string, Record<string, FakeCell>, StoredSign[], object[]][] = [
   ["two free houses, a farm at the second", { ...doors(...HOUSES), ...farmAt(p(21, 63, 32)) }, HOUSES.map(freeSign), [house("Ayla", HOUSES[0]!)]],
   ["two farms, a pen at the second", { ...farmAt(p(17, 63, 0)), ...farmAt(p(17, 63, 12)), ...ringAt(p(15, 64, 24), 19, 28) }, [], [field("farm", "Ayla", p(17, 63, 0))]],
-  ["a farm and a free house, a pen at the house", { ...farmAt(p(17, 63, 0)), ...doors(p(21, 64, 12)), ...ringAt(p(19, 64, 28), 23, 32) }, [freeSign(p(21, 64, 12))], [field("farm", "Ayla", p(17, 63, 0))]],
 ];
 for (const [name, cells, signs, expected] of OVERLAPS) {
   test(`a found plot overlapping one a chain holds is none and links nothing, on every pass: ${name}`, () => {
@@ -453,6 +453,15 @@ for (const [name, cells, signs, expected] of OVERLAPS) {
     assert.deepEqual(pass(bot, { ...input, regions: asStored(first.add) }), NOTHING, "second pass");
   });
 }
+
+test("a farm and a free house whose plots overlap are both held, and the pen at the house with them, on every pass", () => {
+  const cells = { ...farmAt(p(17, 63, 0)), ...doors(p(21, 64, 12)), ...ringAt(p(19, 64, 28), 23, 32) };
+  const bot = botIn(cells);
+  const input = { claims: [AYLA], signs: [signOf(AYLA), freeSign(p(21, 64, 12))] };
+  const first = pass(bot, input);
+  assert.deepEqual(first.add, [AYLA_HOME, field("farm", "Ayla", p(17, 63, 0)), house("Ayla", p(21, 64, 12)), field("pen", "Ayla", p(21, 64, 30))]);
+  assert.deepEqual(pass(bot, { ...input, regions: asStored(first.add) }), NOTHING, "second pass");
+});
 
 test("claims, signs and stored rows of another dimension count for nothing", () => {
   const regions = [{ ...storedBox(1, "Tom", p(8, 64, 0), p(9, 65, 1)), dimension: "the_nether" }];
@@ -839,14 +848,16 @@ test("a sign beside a seen box's door keeps its owner signing: the farm linked t
   assert.deepEqual(pass(bot, { regions, ...AYLA_SIGNS }), { ...NOTHING, drop: [2, 3] }, "sign forgotten");
 });
 
-test("a home its sign alone signs, released or stored as a box, takes its ground: no farm is added over it", () => {
+test("a home its sign alone signs, released or stored as a box, takes its ground: no free house is added over it", () => {
   const bo = claim("Bo", p(21, 64, 0));
   const released: ReleasedSeen[] = [{ dimension: DIMENSION, kind: "home", centre: p(0, 64, 0), owner: "Ayla" }];
-  const result = pass(botIn(farmAt(p(4, 63, 0))), { claims: [bo], released, signs: [signOf(AYLA), signOf(bo)] });
+  // A free house at z 14 shares a side with Bo's plot and lies over Ayla's.
+  const south = p(0, 64, 14);
+  const result = pass(botIn(doors(south)), { claims: [bo], released, signs: [signOf(AYLA), signOf(bo), freeSign(south)] });
   assert.deepEqual(result, { ...NOTHING, add: [home("Bo", p(21, 64, 0))] }, "her released house");
   // Bo's home plot, x 2 to 22 and z -10 to 10, is wider than the box stored for it, z -2 to 4.
-  const boxed = { regions: boxRows(), claims: [AYLA], signs: [signOf(AYLA), signOf(BO)] };
-  assert.deepEqual(pass(botIn(farmAt(p(17, 63, -12))), boxed), NOTHING, "his stored box");
+  const boxed = { regions: boxRows(), claims: [AYLA], signs: [signOf(AYLA), signOf(BO), freeSign(p(21, 64, -14))] };
+  assert.deepEqual(pass(botIn(doors(p(21, 64, -14))), boxed), NOTHING, "his stored box");
 });
 
 test("a sign in or one block off a told box of its owner signs, and keeps the chain the bot's village", () => {

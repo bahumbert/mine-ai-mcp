@@ -443,6 +443,39 @@ test("the storing bot's own loose box still blocks an ask the village did not te
   }
 });
 
+/** The zone pass's ask of another's plot, over one stored row (village run Z5: a pen over a square read off a sign). */
+const seenAsk = (kind: PlotKind) => ({ dimension: DIMENSION, owner: "Ayla", self: "Vex", kind, centre: { x: 7, y: 64, z: 0 }, seen: true as const });
+const OVER_X0 = { x: 0, y: 64, z: 0 };
+/** A seen house row of another: its home plot, and a claim's box (no plot). */
+const SEEN_HOMES: readonly LandRow[] = [
+  { ...plotRow(1, "home", OVER_X0, "newcomer", null), seen: true },
+  { ...boxRow(1, "newcomer", { x: -4, y: 60, z: -4 }, { x: 4, y: 74, z: 4 }, null), seen: true },
+];
+
+test("a seen farm or pen is stored over a seen house row, and a seen house over a seen farm or pen", () => {
+  for (const kind of ["farm", "pen"] as const) {
+    for (const row of SEEN_HOMES) {
+      assert.deepEqual(decidePlot([row], seenAsk(kind)), { kind: "create", box: plotBox(kind, seenAsk(kind).centre), landId: null }, `${kind} ${row.plot?.kind ?? "box"}`);
+    }
+    const ground = { ...plotRow(1, kind, OVER_X0, "newcomer", null), seen: true };
+    assert.equal(decidePlot([ground], seenAsk("home")).kind, "create", `home over ${kind}`);
+  }
+});
+
+test("a seen plot is still blocked by its own sort and by any row not seen, and an asked plot by a seen house (D6)", () => {
+  const { seen: _, ...asked } = seenAsk("pen");
+  for (const row of SEEN_HOMES) assert.deepEqual(decidePlot([row], asked), { kind: "plot_overlap", row }, `asked, ${row.plot?.kind ?? "box"}`);
+  const seenFarm = { ...plotRow(1, "farm", OVER_X0, "newcomer", null), seen: true };
+  const toldHome = { ...plotRow(1, "home", OVER_X0, "newcomer", null), village: true };
+  const builtBox = boxRow(1, "newcomer", { x: 3, y: 64, z: 0 }, { x: 4, y: 66, z: 1 }, null);
+  for (const [name, row, kind] of [
+    ["seen farm, pen", seenFarm, "pen"], ["seen home, home", SEEN_HOMES[0]!, "home"], ["seen box, home", SEEN_HOMES[1]!, "home"],
+    ["told home, pen", toldHome, "pen"], ["another's built box, pen", builtBox, "pen"],
+  ] as const) {
+    assert.deepEqual(decidePlot([row], seenAsk(kind)), { kind: "plot_overlap", row }, name);
+  }
+});
+
 test("a told plot is still blocked by the storing bot's own plot and by another owner's loose box", () => {
   const onTheSpot = (row: LandRow) => decidePlot([H5_ROWS[0]!, row], toldToDirk("farm"));
   const ownFarm = plotRow(2, "farm", OVER_THE_BOX.farm, "Dirk", null);

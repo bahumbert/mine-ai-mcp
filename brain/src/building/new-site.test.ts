@@ -8,6 +8,7 @@ import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
 import type { VillageWarehouse } from "../village/build-as.ts";
+import { plotBox, plotGap } from "../../../src/world/plots.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
 import { ownSiteRule, replacedHouseNote } from "./new-site.ts";
 import { siteBox } from "./house-site.ts";
@@ -77,6 +78,21 @@ test("the nearest clear site keeps the step's facing", async () => {
   const south = siteBox(planTemplate(template, siteAt({ x: Number(x), y: 64, z: Number(z) }, null, "south")));
   assert.equal(overlapsBox(south, claim), false, "the suggested door's box, planned facing south as the step asks, keeps clear of the claim");
 });
+
+// Village run Z5: the site named to Ayla for a newcomer's house kept the house clear of her pen, but not the 9 x 9 square
+// its sign then claims, which took a column of the pen's plot.
+for (const [kind, x] of [["pen", 256], ["farm", 255]] as const) {
+  test(`the clear site a refusal names keeps the house's sign square off a ${kind} plot`, async () => {
+    const ground = plotRow(2, kind, { x, y: 64, z: 402 }, "Ayla");
+    const runtime = botAtOrigin([]);
+    runtime.areas = [plotRow(1, "home", { x: 256, y: 64, z: 384 }, "Ayla"), ground, plotRow(3, "home", { x: 235, y: 64, z: 387 }, "Dirk")];
+    const step = { skill: "build", structure: "house", template: "small-home-europe", x: 246, y: 64, z: 394, own: false, for: "newcomer" } as const;
+    const detail = failure(await runStep(step, contextFor(runtime, { self: "Ayla" })));
+    const [, atX, atZ] = /nearest site clear of them .* at x=(-?\d+) (?:y=64 )?z=(-?\d+)/u.exec(detail)!;
+    const door = { x: Number(atX), y: 64, z: Number(atZ) };
+    assert.notEqual(plotGap(ground, plotBox("home", door, true)), -1, `${detail}: the square on that door takes the ${kind}'s plot`);
+  });
+}
 
 // T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): a wall's site is named by its start, never a door.
 test("a wall's site in a protected area is refused naming its start, and the nearest clear start", async () => {
