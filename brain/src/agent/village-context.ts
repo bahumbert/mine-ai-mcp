@@ -5,7 +5,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { SkillContext } from "../skills.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
-import { markWallStale } from "../village/wall-read.ts";
+import { markWallStale } from "../village/wall-memo.ts";
 import { wallMemoFor } from "../village/wall-watch.ts";
 import { isListedAgent } from "../words-carry.ts";
 import type { AgentMemory } from "./agent-memory.ts";

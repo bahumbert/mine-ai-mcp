@@ -25,7 +25,7 @@ import { noChestWords, readNoChest } from "./village/warehouse.ts";
 import { claimLostFact } from "./village/prompts.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
-import type { WallRun } from "./village/wall-read.ts";
+import type { WallRun } from "./village/wall-runs.ts";
 import { acceptHint, answerInstructions, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
 import { findOpportunities, stepTradeWords, villageClaimMoveHint, villageMoveHint, villageSignHint } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";

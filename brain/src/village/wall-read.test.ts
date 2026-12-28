@@ -9,7 +9,10 @@ import { FakeRuntime } from "../testing.ts";
 import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOME_ROW, HOST, HOUSE, MEMBER_HOME, plotRow, readWhole, SELF, VILLAGE, wallUp, world } from "./wall-fixtures.test.ts";
 import { type Column, columnKey, innerRuns, stretches } from "./wall-line.ts";
 import { wallNoteSchema } from "./notes.ts";
-import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallNoteRun, type WallRun, type WallSource } from "./wall-read.ts";
+import { markWallStale, newWallMemo, wallDue, type WallMemo } from "./wall-memo.ts";
+import { lightForms, readWall, WALL_READS_PER_PASS } from "./wall-read.ts";
+import { type WallFacts, type WallNoteRun, wallNoteRuns, type WallRun } from "./wall-runs.ts";
+import { type WallContext, wallSite, type WallSource } from "./wall-site.ts";
 import { newWallReader, readVillageWall, standingCellsOf, type VillageWallInput } from "./wall-watch.ts";
 
 /** A north line column of the home at HOST (its box runs z -10..10; the line is the box's edge ring). */

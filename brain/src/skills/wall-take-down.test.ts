@@ -8,7 +8,7 @@ import { addBuiltCells } from "../village/wall-watch.ts";
 import { wallHint } from "../village/wall-facts.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, HOST, plotRow, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { type Column, range } from "../village/wall-line.ts";
-import { wallSite } from "../village/wall-read.ts";
+import { wallSite } from "../village/wall-site.ts";
 // These hold the outcome alone: the next part each answer names is held by wall-next-step.test.ts.
 import { at, buildCalls, carry, done, next, refusedOutcome as refused, runOutcome as run, set, stopDuring, STOPS, village, walledWorld, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 

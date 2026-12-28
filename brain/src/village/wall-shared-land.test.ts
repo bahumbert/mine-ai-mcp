@@ -12,7 +12,9 @@ import type { LandWriter } from "./land.ts";
 import { cardOf, DIM } from "./village-fixtures.test.ts";
 import { HOME, HOME_ROW, keys, plotRow, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
 import { range } from "./wall-line.ts";
-import { newWallMemo, rereadWall, wallSite, type WallContext } from "./wall-read.ts";
+import { newWallMemo } from "./wall-memo.ts";
+import { rereadWall } from "./wall-read.ts";
+import { type WallContext, wallSite } from "./wall-site.ts";
 
 /** Dirk's home is the wall fixtures' own door; Ayla's stands against its east side, and her farm against the north of hers. */
 const DIRK = HOME.door;

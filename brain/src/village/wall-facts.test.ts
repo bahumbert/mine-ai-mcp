@@ -8,7 +8,7 @@ import { VillageBoard } from "./board.ts";
 import type { BlockKind } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { wallExtra, wallHint, wallListHost, wallStretchList, type WallHintFacts, type WallListHost } from "./wall-facts.ts";
-import type { WallFacts, WallGate, WallRun } from "./wall-read.ts";
+import type { WallFacts, WallGate, WallRun } from "./wall-runs.ts";
 
 const run = (id: string, state: WallRun["state"], over: Partial<WallRun> = {}): WallRun => ({ id, from: { x: 0, z: 0 }, to: { x: 0, z: 0 }, state, fill: state === "to_build" ? 1 : 0, partlyStanding: false, ...over });
 

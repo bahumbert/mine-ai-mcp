@@ -11,7 +11,7 @@ import { VillageBoard } from "../village/board.ts";
 import { nextWallPart, wallListHost, wallStretchList } from "../village/wall-facts.ts";
 import { DIM, EAST_WALL, SELF, VILLAGE, world } from "../village/wall-fixtures.test.ts";
 import type { Column } from "../village/wall-line.ts";
-import type { WallFacts } from "../village/wall-read.ts";
+import type { WallFacts } from "../village/wall-runs.ts";
 import { newWallReader } from "../village/wall-watch.ts";
 import { carry, ownWall, refused, run, set, village, walledWorld, type World, wallStep, watched } from "./wall-step-fixtures.test.ts";
 

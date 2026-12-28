@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { carry, run, set, village, wallStep, watched } from "../skills/wall-step-fixtures.test.ts";
 import { DIM, HOME, HOST, readWhole, SELF, VILLAGE, world } from "./wall-fixtures.test.ts";
-import type { WallContext, WallFacts } from "./wall-read.ts";
+import type { WallFacts } from "./wall-runs.ts";
+import type { WallContext } from "./wall-site.ts";
 import type { FakeRuntime } from "../testing.ts";
 
 /** The flat village's one gate, and the cells right outside and inside it. */

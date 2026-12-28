@@ -13,8 +13,12 @@ import type { BuiltCell } from "../village/notes.ts";
 import { carriedForWall, enoughFor, fitsWallPart, nextOpenRun, nextWallPart, otherHolder, readCarried, type WallCarried, wallListHost, type WallListHost, wallStepOf } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
 import { takeGoneCells } from "../village/wall-old.ts";
-import { rereadForTakeDown, rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallRun, type WallSite, wallSite } from "../village/wall-read.ts";
-import { buildPart, type Part, type PartJob } from "./wall-build.ts";
+import type { WallMemo } from "../village/wall-memo.ts";
+import { rereadForTakeDown, rereadUnits, rereadWall } from "../village/wall-read.ts";
+import type { WallFacts, WallRun } from "../village/wall-runs.ts";
+import { type WallContext, type WallSite, wallSite } from "../village/wall-site.ts";
+import { buildPart } from "./wall-build.ts";
+import type { Part, PartJob } from "./wall-job.ts";
 
 /** What a `wall` step needs of the brain: the board its claim goes on, the wall watch's memo and the bot's own wall cells. */
 export interface WallStepHost {
