@@ -24,10 +24,16 @@ export const newOldKept = (): OldKept => ({ held: new Map(), gone: [] });
 
 const cellKey = (cell: BuiltCell): string => `${areaKey(cell.x, cell.y, cell.z)} ${cell.block}`;
 
-/** Whether digging the held cells would leave a solid block of another's hanging right over one of them. */
+/**
+ * Whether digging the held cells would leave a solid block of another's hanging right over one of them. Leaves hang by
+ * themselves and count for nothing.
+ */
 function leavesHanging(read: BlockArea, held: readonly BuiltCell[]): boolean {
   const own = new Set(held.map((cell) => cell.y));
-  return held.some(({ x, y, z }) => !own.has(y + 1) && read.kinds[read.blocks.get(areaKey(x, y + 1, z)) ?? ""]?.solid === true);
+  return held.some(({ x, y, z }) => {
+    const over = read.kinds[read.blocks.get(areaKey(x, y + 1, z)) ?? ""];
+    return !own.has(y + 1) && over?.solid === true && over.tags?.includes("leaves") !== true;
+  });
 }
 
 /**

@@ -47,6 +47,35 @@ for (const { name, block, high } of IN_THE_WAY) {
   }
 }
 
+const SHUTTING = [
+  { name: "leaves at head height only", cells: [[65, "oak_leaves"]] },
+  { name: "a block to step up on with leaves over the head", cells: [[64, "cobblestone"], [66, "oak_leaves"]] },
+  { name: "lava", cells: [[64, "lava"]] },
+] as const;
+
+for (const { name, cells } of SHUTTING) {
+  for (const [side, column] of [["outside", OUTSIDE], ["inside", INSIDE]] as const) {
+    test(`${name} right ${side} of a standing gate shuts it`, async () => {
+      const runtime = world();
+      set(runtime, GATE, 64, "oak_fence_gate");
+      for (const [y, block] of cells) set(runtime, column, y, block);
+      const gates = northGates(await readWhole(contextOf(runtime)));
+      assert.ok(gates.includes("gate north 0,-10 standing shut"), gates.join(", "));
+    });
+  }
+}
+
+test("from a standing gate that leads nowhere, the gate listed instead is put in by the next step", async () => {
+  const w = village();
+  set(w.runtime, GATE, 64, "oak_fence_gate");
+  pile(w.runtime, OUTSIDE, "oak_log", 3);
+  const listed = (await watched(w)).gates.find((gate) => gate.side === "north" && !gate.standing)!;
+  carry(w.runtime, { name: "oak_fence_gate", count: 2 });
+  w.runtime.snapshot = { ...w.runtime.snapshot, position: { x: listed.x, y: 64, z: -2 } };
+  const result = await run(w, wallStep({ stretch: listed.id, gate: "oak_fence_gate" }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+});
+
 const PASSABLE = [
   { name: "a torch", block: "torch" },
   { name: "a flower", block: "poppy" },

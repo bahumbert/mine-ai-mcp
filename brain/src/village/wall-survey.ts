@@ -225,14 +225,16 @@ function fillOf(view: View, column: Column, { gIn, gOut, g0 }: Heights, fluids: 
 }
 
 /**
- * The outside height a mob reaches a column from: the outside ground, or a line column around it that is a stair, one step
- * up from there and standing only by the drop to the inside (review 2026-12-28 walls SF3; one stair, not a flight).
+ * The height a mob may reach a column from: the outside ground, or the top of a line column around it that lies 2 or more
+ * under the inside, so is itself no barrier from within and may be climbed on the way (review 2026-12-28 walls SF3). It
+ * asks nothing of how that stair is reached, so it errs toward a few more blocks.
  */
 function reachedFrom(view: View, column: Column, site: Site, { gIn, gOut }: Heights): number {
-  const stair = AROUND.map((delta) => step(column, delta)).some((next) =>
-    site.lineKeys.has(columnKey(next)) && isRead(view, next) && gIn - (gOut + 1) >= BARRIER_STEP
-    && runTop(view, next, Math.min(gIn, gOut)) === gOut + 1 && fluidsOn(view, next, gOut + 1).length === 0);
-  return stair ? gOut + 1 : gOut;
+  const stairs = AROUND.map((delta) => step(column, delta))
+    .filter((next) => site.lineKeys.has(columnKey(next)) && isRead(view, next))
+    .map((next) => runTop(view, next, Math.min(gIn, gOut)))
+    .filter((top) => top !== null && top <= gIn - BARRIER_STEP) as number[];
+  return Math.max(gOut, ...stairs);
 }
 
 /** One column of the line. A foreign row's column is never touched; a house's only stands or is left (owner 2026-12-23). */
