@@ -56,6 +56,7 @@ export { expectedDropOfBreak } from "./processes/mining/expected-drop.js";
 export { DEFAULT_CONTINUATION_SEARCH_LIMITS, DEFAULT_SEARCH_LIMITS } from "./navigate.js";
 export type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
 export type { RouteCarry } from "./orchestration/route-carry.js";
+export type { DropConsent, HeldDrop, HurtingDropOption } from "./orchestration/hurting-drop.js";
 export {
   describeCalculationFailure,
   type NavigationCalculationFailure,
