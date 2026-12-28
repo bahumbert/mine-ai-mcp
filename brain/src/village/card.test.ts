@@ -3,7 +3,7 @@ import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
-import { writeCard, type HouseTold, type WarehouseTold } from "./card.ts";
+import { isSecondWarehouse, writeCard, type HouseTold, type WarehouseTold } from "./card.ts";
 import { writeMemberHouses, type LandWriter } from "./land.ts";
 import { cardOf, homeAt, plotRow } from "./village-fixtures.test.ts";
 import { ClaimVoting } from "./claim-vote.ts";
@@ -99,6 +99,19 @@ function touchingHome(runtime: FakeRuntime, areas: ProtectedArea[], owner: strin
 /** The number of requests the store got to protect or unprotect a region. */
 function plotRequests(runtime: FakeRuntime): number {
   return runtime.submitted.filter((entry) => entry.tool === "protect_region" || entry.tool === "unprotect_region").length;
+}
+
+// With no row on the land, a told warehouse is held back only by the one noted, when that one is in the card's dimension
+// or in none; the builder's word told by another is a relayed one.
+for (const { when, noted, teller, told, second } of [
+  { when: "another's unfinished one while the noted one is ready", noted: {}, teller: "Ayla", told: { ...warehouseOf("Ayla", { x: 60, y: 64, z: 0 }), ready: false }, second: true },
+  { when: "a relayed word of the noted builder's other door over its own", noted: {}, teller: "Ayla", told: warehouseOf("Tom", { x: 60, y: 64, z: 0 }), second: true },
+  { when: "a relayed word with the noted one in the nether", noted: { dimension: "the_nether" }, teller: "Ayla", told: warehouseOf("Tom", { x: 60, y: 64, z: 0 }), second: false },
+]) {
+  test(`isSecondWarehouse: ${when}: ${second ? "held back" : "not held back"}`, () => {
+    const note = { ...warehouseOf("Tom"), source: "told" as const, ...noted };
+    assert.equal(isSecondWarehouse({ areas: [], dimension: DIM, noted: note }, teller, told), second);
+  });
 }
 
 test("writeCard: a told warehouse writes a village warehouse row of its builder, centred on the door", async () => {

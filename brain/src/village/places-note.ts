@@ -29,6 +29,8 @@ export interface WarehouseNote {
   readonly stock?: readonly ItemCount[];
   /** When that stock was seen in its chests (wall time). */
   readonly stockAt?: number;
+  /** When its builder first reserved its plot (wall time); absent for a row's own note and one kept before it was noted. */
+  readonly begun?: number;
   /** The dimension it stands in; a note kept before notes had one has none (its warehouse's row says it). */
   readonly dimension?: string;
   readonly source: WarehouseSource;
@@ -79,6 +81,7 @@ const warehouseSchema = z.object({
   template: z.string().optional(),
   stock: z.array(z.object({ item: z.string().min(1), count: z.number().int().min(0) })).optional(),
   stockAt: z.number().optional(),
+  begun: z.number().optional(),
   dimension: z.string().optional(),
   source: z.enum(["built", "told", "relayed"]),
 });
@@ -130,13 +133,13 @@ export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
 
 /** The note of a warehouse as its card tells it, from `source`, in the card's dimension. */
 export function warehouseNoteOf(told: WarehouseTold, source: WarehouseSource, dimension?: string): WarehouseNote {
-  return { builder: told.builder, door: told.door, min: told.min, max: told.max, facing: told.facing, ready: told.ready, stock: told.stock, ...(told.stockAt !== undefined && { stockAt: told.stockAt }), source,...(dimension !== undefined && { dimension }), ...(told.template !== undefined && { template: told.template }) };
+  return { builder: told.builder, door: told.door, min: told.min, max: told.max, facing: told.facing, ready: told.ready, stock: told.stock, ...(told.stockAt !== undefined && { stockAt: told.stockAt }), ...(told.begun !== undefined && { begun: told.begun }), source,...(dimension !== undefined && { dimension }), ...(told.template !== undefined && { template: told.template }) };
 }
 
 /** The warehouse a card tells of this note; null when the note has no facing (a row's own note tells none). */
 export function warehouseTold(note: WarehouseNote): WarehouseTold | null {
   if (note.facing === undefined) return null;
-  return { builder: note.builder, door: note.door, facing: note.facing, min: note.min, max: note.max, ready: note.ready ?? false, stock: note.stock ?? [], ...(note.stockAt !== undefined && { stockAt: note.stockAt }),...(note.template !== undefined && { template: note.template }) };
+  return { builder: note.builder, door: note.door, facing: note.facing, min: note.min, max: note.max, ready: note.ready ?? false, stock: note.stock ?? [], ...(note.stockAt !== undefined && { stockAt: note.stockAt }), ...(note.begun !== undefined && { begun: note.begun }), ...(note.template !== undefined && { template: note.template }) };
 }
 
 /**
@@ -148,19 +151,44 @@ export function warehouseNoteOfRow(area: ProtectedArea): WarehouseNote | null {
   return { builder: area.owner, door: area.plot.centre, min: area.min, max: area.max, ready: false, source: "relayed", ...(area.dimension !== undefined && { dimension: area.dimension }) };
 }
 
+/** Whether two words tell one warehouse: the same door and the same builder. */
+export function isSameWarehouse(a: Pick<WarehouseNote, "door" | "builder">, b: Pick<WarehouseNote, "door" | "builder">): boolean {
+  return sameCentre(a.door, b.door) && sameOwner(a.builder, b.builder);
+}
+
 /**
- * The warehouse kept after `incoming` is told: a relayed word never replaces the builder's own (`built` or `told`), whatever
- * its door (the note keeps one warehouse); any other word replaces the one kept. The stock of one warehouse is apart: the
- * one seen later is kept, whoever says it, so an older word never undoes it. So is `ready: true`.
+ * Whether the word `incoming` is taken over the warehouse noted, `current`: the one rule for two warehouses (a village
+ * keeps one), so members that read the same two in either order keep the same one. Another builder's: the ready one; of two
+ * ready (two villages that meet) the older; of two unfinished the one begun later, as the village began it once the older
+ * was given up; with nothing to tell them apart the one noted stays. The same builder's other door: its own newest word,
+ * never a relayed one over its own. One warehouse told again is always taken.
+ */
+export function takesPlaceOf(incoming: WarehouseNote, current: WarehouseNote): boolean {
+  if (isSameWarehouse(incoming, current)) return true;
+  const overRelayed = incoming.source !== "relayed" || current.source === "relayed";
+  if (incoming.dimension !== undefined && current.dimension !== undefined && !sameDimension(incoming.dimension, current.dimension)) return overRelayed;
+  const [begun, since] = [incoming.begun ?? 0, current.begun ?? 0];
+  if (sameOwner(incoming.builder, current.builder)) return overRelayed && (incoming.source !== "relayed" || begun > since);
+  if ((incoming.ready === true) !== (current.ready === true)) return incoming.ready === true;
+  return incoming.ready === true ? begun < since : begun > since;
+}
+
+/**
+ * The warehouse kept after `incoming` is told ({@link takesPlaceOf}). Of one warehouse the builder's own word (`built` or
+ * `told`) is kept over a relayed one, but its stock is apart: the one seen later is kept, whoever says it, so an older word
+ * never undoes it. So is `ready: true`, and when its plot was first reserved.
  */
 export function mergeWarehouse(current: WarehouseNote | null, incoming: WarehouseNote): WarehouseNote {
-  const kept = current !== null && current.source !== "relayed" && incoming.source === "relayed" ? current : incoming;
-  if (current === null || !sameCentre(current.door, incoming.door) || !sameOwner(current.builder, incoming.builder)) return kept;
+  if (current === null) return incoming;
+  if (!takesPlaceOf(incoming, current)) return current;
+  if (!isSameWarehouse(current, incoming)) return incoming;
+  const kept = current.source !== "relayed" && incoming.source === "relayed" ? current : incoming;
   const { stock, stockAt } = (incoming.stockAt ?? 0) > (current.stockAt ?? 0) ? incoming : current;
   // A warehouse once ready stays so, whoever said it: the builder gone for good has only an unfinished one dropped.
   const ready = current.ready === true || incoming.ready === true ? true : kept.ready;
-  if (stock === kept.stock && stockAt === kept.stockAt && ready === kept.ready) return kept;
-  return { ...kept, ...(ready !== undefined && { ready }), ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }) };
+  const begun = kept.begun ?? current.begun ?? incoming.begun;
+  if (stock === kept.stock && stockAt === kept.stockAt && ready === kept.ready && begun === kept.begun) return kept;
+  return { ...kept, ...(ready !== undefined && { ready }), ...(stock !== undefined && { stock }), ...(stockAt !== undefined && { stockAt }), ...(begun !== undefined && { begun }) };
 }
 
 /** Whether `ended` is of this place: the same door and the same builder (another may have built at that door since). */

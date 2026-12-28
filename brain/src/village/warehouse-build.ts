@@ -9,7 +9,7 @@ import { houseBox } from "../building/house-site.ts";
 import { planTemplate, type HousePlan } from "../building/plan.ts";
 import { housesOf, type Template } from "../building/templates.ts";
 import { ownerWords } from "../land/farm-land.ts";
-import { sameCentre, type Plot } from "../land/plots.ts";
+import type { Plot } from "../land/plots.ts";
 import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { keptBehind } from "../skills/unfinished-note.ts";
@@ -18,7 +18,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -101,26 +101,32 @@ export class BuilderWarehouse implements VillageWarehouse {
     this.deps.board.endWarehouseJob(this.deps.self);
   }
 
+  /** The note when it is of this bot's own warehouse at `door`, else null. */
+  private ownAt(door: Position): WarehouseNote | null {
+    const note = this.known();
+    return note !== null && isSameWarehouse(note, { door, builder: this.deps.self }) ? note : null;
+  }
+
   reserved(told: WarehouseTold, dimension?: string): void {
-    const known = this.known();
+    const own = this.ownAt(told.door);
+    // A resume keeps when its plot was first reserved. Wall time: saved, and compared between bots.
+    const begun = own?.begun ?? (this.deps.wallNow ?? Date.now)();
     // Resumed after it was told ready (a stop at its sign): it stays ready, with what it stores.
-    const standing = known?.ready === true && sameCentre(known.door, told.door);
-    this.rows.keep(warehouseNoteOf(standing ? { ...told, ready: true, stock: known.stock ?? [], ...(known.stockAt !== undefined && { stockAt: known.stockAt }) } : told, "built", dimension), null);
+    const stands = own?.ready === true ? { ready: true, stock: own.stock ?? [], ...(own.stockAt !== undefined && { stockAt: own.stockAt }) } : {};
+    this.rows.keep(warehouseNoteOf({ ...told, ...stands, begun }, "built", dimension), null);
   }
 
   built(door: Position): void {
-    const note = this.known();
-    const already = note?.ready === true && sameCentre(note.door, door);
-    if (note !== null) this.rows.keep({ ...note, ready: true }, null);
-    if (!already) this.deps.journal({ kind: "village", event: "warehouse_built", detail: placeText(door) });
+    const own = this.ownAt(door);
+    if (own !== null) this.rows.keep({ ...own, ready: true }, null);
+    if (own?.ready !== true) this.deps.journal({ kind: "village", event: "warehouse_built", detail: placeText(door) });
     this.endJob();
   }
 
   released(door: Position): void {
-    const note = this.known();
     // A second plot of its own, at another door than the warehouse it knows, ends nothing the members were told; nor does
     // its plot under another member's warehouse, built on the same door while it was away.
-    if (note === null || (sameCentre(note.door, door) && sameOwner(note.builder, this.deps.self))) this.rows.keep(null, { ended: door, builder: this.deps.self });
+    if (this.known() === null || this.ownAt(door) !== null) this.rows.keep(null, { ended: door, builder: this.deps.self });
     this.endJob();
   }
 

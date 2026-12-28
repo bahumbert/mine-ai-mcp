@@ -1,11 +1,10 @@
-// Tests of the village controller (collaboration S1-S3): the goal facts, the card a bot tells and when, the rows written
-// from it, and its side of the needs and notes. What a chat is shown and answers is move-talk.test.ts.
+// Tests of the village controller (collaboration S1-S3): the card a bot tells and when, the rows written from it, the
+// notes of its helps and hauls, what it tells of needs, and what a member is offered. What a chat is shown and answers is
+// move-talk.test.ts; its side of a need that ends is controller-needs.test.ts, the agreed move's facts pending-move.test.ts.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
-import { stepSchema } from "../actions.ts";
 import { GameFacts } from "../agent/game-facts.ts";
-import { newWork } from "../agent/work.ts";
 import type { CaringKind } from "../caring-finders.ts";
 import type { WeightedNeed } from "../caring.ts";
 import { memoryNote, recall } from "../memory.ts";
@@ -14,21 +13,10 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import type { LandCard } from "./card.ts";
 import { readClaimFacts } from "./claim-facts.ts";
-import { createHelpHost, errandOver } from "./errand.ts";
-import type { NeedDraft, NeedEnd } from "./need.ts";
+import { createHelpHost } from "./errand.ts";
+import type { NeedEnd } from "./need.ts";
 import { claimOffered } from "./offer.ts";
-import { AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
-
-test("the goal facts: offered to the best friend, pending for each role, hidden while the partner is offline", async () => {
-  const { world, ayla, dirk } = friends();
-  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { offered: { partner: "Dirk" } });
-  const { seen } = proposed(world, ayla, dirk);
-  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot()), undefined, "an offer already made to the friend is no longer hinted");
-  await dirk.controller.talk.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
-  assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover" } });
-  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { pending: { partner: "Dirk", role: "host" } });
-  assert.equal(dirk.controller.opportunityFacts({ ...dirk.snapshot(), players: [] }), undefined);
-});
+import { AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, needOf, plotRow, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 const TASTES: Preferences = { loves: ["woodcutting"], likes: ["farming"], dislikes: ["mining"], hates: ["hunting"] };
 const TOM_DOOR: Position = { x: 200, y: 64, z: 0 };
@@ -188,127 +176,6 @@ test("three bots on one land: each member's house is told the card once, when it
   const first = pairs.map(({ reader, owner }) => world.board.cardOf(reader.name, owner.name));
   for (const bot of bots) await bot.controller.atStatus(bot.snapshot());
   pairs.forEach(({ reader, owner }, index) => assert.equal(world.board.cardOf(reader.name, owner.name), first[index], `${reader.name}'s card of ${owner.name} is not told again`));
-});
-
-/** A need of `poster` for 4 spruce logs, asked of `to`, with the bounds of the relation settings' defaults. */
-const needOf = (poster: string, to: readonly string[]): NeedDraft => ({
-  id: "need-1", poster, items: [{ item: "spruce_log", count: 4 }], activity: "woodcutting", to, bounds: { answerMs: 2 * MINUTE, startMs: 10 * MINUTE, quietMs: 15 * MINUTE },
-});
-
-test("a need's posted, taken and over lines reach the poster's journal, not the taker's; its end is told to both by id, and null before it ends or for a need that did not end", () => {
-  const world = new World(["Ayla", "Dirk"]);
-  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
-  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
-  world.board.postNeed(needOf("Ayla", ["Dirk"]));
-  world.board.whispered("need-1", ["Dirk"]);
-  world.board.takeNeed("need-1", "Dirk");
-  assert.equal(ayla.controller.endedWhy("need-1"), null, "not ended yet");
-  world.board.endNeed("need-1", "cancelled");
-  assert.deepEqual(ayla.needs.map((event) => event.event), ["need", "need_taken", "need_over"]);
-  assert.deepEqual(dirk.needs, [], "the taker's journal has no need line");
-  assert.equal(ayla.controller.endedWhy("need-1"), "cancelled");
-  assert.equal(dirk.controller.endedWhy("need-1"), "cancelled");
-  assert.equal(ayla.controller.endedWhy("need-2"), null);
-});
-
-test("a poster that leaves gets its need_over once and is told no end, and the taker is told lapsed and keeps the reason", () => {
-  const world = new World(["Ayla", "Dirk"]);
-  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
-  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
-  world.board.postNeed(needOf("Ayla", ["Dirk"]));
-  world.board.whispered("need-1", ["Dirk"]);
-  world.board.takeNeed("need-1", "Dirk");
-  world.board.leave("Ayla");
-  assert.deepEqual(ayla.needs.filter((event) => event.event === "need_over").map((event) => event.why), ["lapsed"]);
-  assert.equal(ayla.controller.endedWhy("need-1"), null, "the leaver is not told its need ended");
-  assert.equal(dirk.controller.endedWhy("need-1"), "lapsed");
-});
-
-test("a need whose helper holds the goods and takes no step is over for both: the asker reads why, and the helper's errand ends with it", () => {
-  const world = new World(["Ayla", "Dirk"]);
-  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
-  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
-  ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
-  ayla.controller.saw(ayla.snapshot()); // and in the game, as her last status lists him
-  world.board.postNeed(needOf("Ayla", ["Dirk"]));
-  world.board.whispered("need-1", ["Dirk"]);
-  world.board.takeNeed("need-1", "Dirk");
-  world.board.progressNeed("need-1", 4, true);
-  world.time += 30 * MINUTE + 1;
-  world.board.lapse();
-  assert.equal(ayla.told.at(-1), `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, 4 spruce_log still missing. Get them yourself.`);
-  assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), true, "no offer of that work meanwhile, so no ask again is named");
-  assert.equal(dirk.told.length, 0, "the helper reads it from its errand");
-  const items = needOf("Ayla", ["Dirk"]).items;
-  const ends: [string, string][] = [];
-  const work = newWork({ text: "fetch for Ayla", requester: null, purpose: "woodcutting", needErrand: { needId: "need-1", poster: "Ayla", items } });
-  assert.equal(errandOver(dirk.controller, undefined, work, (outcome, detail) => ends.push([outcome, detail])), true);
-  // Said whether or not the helper still carries anything: it may have died with the goods.
-  assert.deepEqual(ends, [["failed", `the ask of "Ayla" is over: you took no step of it for 30 min; anything you still carry for it is yours`]]);
-  assert.equal(world.board.openNeed("Ayla", "woodcutting"), null, "the asker's next fetch of that work runs");
-});
-
-// No prompt carries the ask_help form: the end names it, and only where the offer is not held back.
-for (const { given, uncounted, missing } of [{ given: 1, uncounted: 0, missing: 3 }, { given: 1, uncounted: 2, missing: 1 }]) {
-  test(`a need ended stalled with ${given} of 4 given and ${uncounted} maybe in the asker's chest: ${missing} are told as missing, with an ask again the step schema takes`, () => {
-    const world = new World(["Ayla", "Dirk"]);
-    const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
-    villager(world, "Dirk", { door: DIRK_DOOR });
-    ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
-    ayla.controller.saw(ayla.snapshot()); // and in the game
-    world.board.postNeed(needOf("Ayla", ["Dirk"]));
-    world.board.whispered("need-1", ["Dirk"]);
-    world.board.takeNeed("need-1", "Dirk");
-    world.board.progressNeed("need-1", 4, true);
-    world.board.givenNeed("need-1", "taker", "spruce_log", given);
-    if (uncounted > 0) world.board.unsureNeed(world.board.needOf("need-1")!, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
-    world.time += 30 * MINUTE + 1;
-    world.board.lapse();
-    const told = ayla.told.find((line) => line.includes("took no step"))!;
-    const form = `{"skill":"ask_help","items":[{"item":"spruce_log","count":${missing}}],"say":"<your words>"}`;
-    assert.equal(told, `"Dirk" took no step for 30 min to hand you what they held for you: that ask is over, ${missing} spruce_log still missing. Get them yourself, or ask again with ${form}.`);
-    assert.equal(stepSchema.safeParse(JSON.parse(form)).success, true);
-    assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), false, "the offer of that work is not held back");
-  });
-}
-
-// The part never counted may lie in the asker's chest; only with nothing else owed is the need no failure of the offer.
-// The deposit's answer can come after the need ended (the asker stopped asking while the helper was at the chest).
-for (const { uncounted, late, undone } of [
-  { uncounted: 4, late: false, undone: false }, { uncounted: 2, late: false, undone: true },
-  { uncounted: 4, late: true, undone: false }, { uncounted: 2, late: true, undone: true },
-]) {
-  test(`${uncounted} of 4 in a deposit nobody counted, known ${late ? "after" : "before"} the need ends: its journal line is written, the asker is told once where they may lie, ${undone ? "and the next offer is held back for the rest" : "and no offer is held back"}`, () => {
-    const world = new World(["Ayla", "Dirk"]);
-    const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
-    villager(world, "Dirk", { door: DIRK_DOOR });
-    ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // still a partner of Ayla
-    ayla.controller.saw(ayla.snapshot()); // and in the game
-    world.board.postNeed(needOf("Ayla", ["Dirk"]));
-    world.board.whispered("need-1", ["Dirk"]);
-    world.board.takeNeed("need-1", "Dirk");
-    const asked = world.board.needOf("need-1")!;
-    if (late) world.board.endNeed("need-1", "cancelled");
-    world.board.unsureNeed(asked, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", uncounted);
-    if (!late) world.board.endNeed("need-1", "failed");
-    assert.deepEqual(ayla.needs.filter((line) => line.event === "need_uncounted").map((line) => [line.by, line.items]), [["Dirk", [{ item: "spruce_log", count: uncounted }]]]);
-    assert.deepEqual(ayla.told, [`"Dirk" may have put ${uncounted} spruce_log in your chest at 2 64 2: that deposit was not counted, so nobody has seen whether they are there.`]);
-    assert.equal(world.board.endedLately("Ayla", "woodcutting", MINUTE), undone);
-  });
-}
-
-test("the reasons of ended needs are kept for the last 64, so a long run does not keep one for every need", () => {
-  const world = new World(["Ayla", "Dirk"]);
-  villager(world, "Ayla", { door: AYLA_DOOR });
-  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
-  for (let i = 1; i <= 65; i += 1) {
-    const id = `need-${i}`;
-    world.board.postNeed({ ...needOf("Ayla", ["Dirk"]), id });
-    world.board.whispered(id, ["Dirk"]);
-    world.board.takeNeed(id, "Dirk");
-    world.board.endNeed(id, "cancelled");
-  }
-  assert.deepEqual([1, 2, 65].map((i) => dirk.controller.endedWhy(`need-${i}`)), [null, "cancelled", "cancelled"]);
 });
 
 /** Ayla, a member of Dirk's village who was told Dirk's card: Dirk loves cutting wood. */

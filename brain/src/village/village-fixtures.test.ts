@@ -14,6 +14,7 @@ import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
+import type { NeedDraft } from "./need.ts";
 import type { NeedJournalEvent, VoteJournalEvent } from "./notes.ts";
 import type { EndedWarehouse, FreeHouseNote, FreeHouses, WarehouseNote } from "./places-note.ts";
 import type { LandCard } from "./card.ts";
@@ -28,6 +29,11 @@ export function cardOf(owner: string, fields: Partial<LandCard> = {}): LandCard 
   return { owner, dimension: DIM, door: null, temporary: false, houses: [], plots: [], ...fields };
 }
 type VillageEvent = Extract<BrainEvent, { kind: "village"; partner: string }>;
+
+/** A need of `poster` for 4 spruce logs, asked of `to`, with the bounds of the relation settings' defaults. */
+export const needOf = (poster: string, to: readonly string[]): NeedDraft => ({
+  id: "need-1", poster, items: [{ item: "spruce_log", count: 4 }], activity: "woodcutting", to, bounds: { answerMs: 2 * MINUTE, startMs: 10 * MINUTE, quietMs: 15 * MINUTE },
+});
 
 /** A signed home of the small house at `door`; `materials` with a role makes it a temporary house. */
 export function homeAt(door: Position, materials: HomeRecord["house"]["materials"] = {}): HomeRecord {
