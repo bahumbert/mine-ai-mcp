@@ -18,12 +18,13 @@ import type { HaulNote } from "../village/notes.ts";
 import { atDoor, oldLand, readOldChests, releaseOrder } from "../village/old-land.ts";
 import { keepLastOfKind } from "./drop-items.ts";
 import { releaseArea } from "./protect-area.ts";
-import { storeHome } from "./store-items.ts";
+import { homeCanTake, NO_CHEST_CAN_BE_SET, storeHome } from "./store-items.ts";
 
 const WHY = "Carry my things from my old house to my new home.";
 const NO_OLD_HOUSE = "you have no old house to empty: move_things is only for a house you moved out of";
 const POCKETS_FULL = "your pockets are full: store_items or drop_item first, then move_things again";
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
+const NOWHERE_TO_PUT_IT = `${NO_CHEST_CAN_BE_SET}, so nothing was taken from your old chests, which stay yours: a player can set a chest on your home plot for move_things, or make another house of yours your home (set_home)`;
 
 type Counts = Map<string, number>;
 
@@ -175,6 +176,8 @@ interface Taking {
   /** The chests it did not look into and has no contents of. */
   unread: number;
   readonly problems: string[];
+  /** The home can never take a load (`homeCanTake`): the chests are read, so empty ones give the land back, and nothing is taken. */
+  readonly noRoomAtHome?: true;
   /** Set when the trip ends at once: stopped by the agent, or the body was taken (with why). */
   end?: "stopped" | { readonly taken: string };
 }
@@ -213,7 +216,7 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
   const holding = countsOf(seen.contents);
   const snapshot = await context.runtime.status();
   const before = snapshot.inventory;
-  const takes = takesFor(snapshot, holding);
+  const takes: Counts = taking.noRoomAtHome === true ? new Map() : takesFor(snapshot, holding);
   if (takes.size === 0) return noteLeft(taking, holding);
   const noted = haul.carried();
   const planned = new Map(noted);
@@ -249,7 +252,9 @@ async function takeFromChest(context: SkillContext, haul: Haul, chest: KnownCont
  * known to hold something (the release of the old land needs every chest read, and an empty chest needs no pocket).
  */
 async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly KnownContainer[]): Promise<Taking> {
-  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [] };
+  // Asked before any withdraw: goods taken out of a chest with nowhere to go stay in the pockets, and a death drops them.
+  const noRoomAtHome = chests.length > 0 && !(await homeCanTake(context));
+  const taking: Taking = { took: new Map(), left: new Map(), leftIn: 0, unread: 0, problems: [], ...(noRoomAtHome && { noRoomAtHome }) };
   for (const chest of chests) {
     // A full pack takes nothing: a chest known to hold something is not opened (no withdraw), and is counted as still holding it.
     const known = knownHolding(chest);
@@ -265,6 +270,7 @@ async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly K
     }
     if (taking.end !== undefined) break;
   }
+  if (noRoomAtHome && taking.left.size + taking.unread > 0) taking.problems.push(NOWHERE_TO_PUT_IT);
   return taking;
 }
 
@@ -272,7 +278,7 @@ async function takeFromOld(context: SkillContext, haul: Haul, chests: readonly K
 function leftWords(chests: number, taking: Taking, moved: boolean): string[] {
   if (chests === 0) return ["no chest of yours stands on your old land: nothing to carry"];
   const words: string[] = [];
-  if (taking.left.size > 0) words.push(`your old chests still hold ${listed(taking.left)} (in ${taking.leftIn} of them): send move_things again for them`);
+  if (taking.left.size > 0) words.push(`your old chests still hold ${listed(taking.left)} (in ${taking.leftIn} of them)${taking.noRoomAtHome === true ? "" : ": send move_things again for them"}`);
   if (taking.unread > 0) words.push(`${taking.unread} of your old chests ${taking.unread === 1 ? "was" : "were"} not looked into: send move_things again`);
   if (words.length === 0 && taking.problems.length === 0) words.push(moved ? "your old chests hold nothing more" : "your old chests hold nothing: nothing to carry");
   return words;

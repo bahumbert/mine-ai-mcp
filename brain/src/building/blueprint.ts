@@ -248,6 +248,22 @@ export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing,
   return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
 }
 
+/**
+ * Where a chest may go in a house whose plan is not known, a player's claimed one: the open cells with a solid floor at the
+ * door's height, strictly inside the walls of its room's box (`claim-house.ts`), none beside the door or a `taken` cell.
+ * Farthest from the door first, then x, then z. None for a box of one cell, a claim with no room read.
+ */
+export function roomChestSpots(room: { readonly min: Position; readonly max: Position }, door: Position, taken: readonly Position[], area: BlockArea): Position[] {
+  const cells: Position[] = [];
+  for (let x = room.min.x + 1; x < room.max.x; x += 1) {
+    for (let z = room.min.z + 1; z < room.max.z; z += 1) cells.push({ x, y: door.y, z });
+  }
+  const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
+  return cells
+    .filter((spot) => isOpenColumn(area, spot) && solidAt(area, spot.x, spot.y - 1, spot.z) && !isBesideTaken(spot, [door, ...taken]))
+    .sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
+}
+
 /** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a home. */
 function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
   const anchor = anchorOf(blueprint);

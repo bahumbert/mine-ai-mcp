@@ -10,8 +10,9 @@ import { recordLoanUse } from "../gathering/lent-takes.ts";
 import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { leftToTake, type ChestLoan } from "../relations/chest-board.ts";
 import type { ItemCount } from "../relations/types.ts";
-import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
+import { besideHouseSpots, chestSpots, roomChestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
+import { insideColumns } from "../../../src/world/plots.ts";
 import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -33,6 +34,8 @@ const NO_HOME = "you have no home: build your own house or set_home first (drop_
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
 /** The refusal when the cells beside the house were looked at too (the bot's own plot, `besideHouseSpots`). */
 const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
+/** A house claimed without a room takes nothing but into a chest already on its plot (2026-12-28 review S2). */
+export const NO_CHEST_CAN_BE_SET = "your home has no chest with room and none can be set in it (you claimed it without a room)";
 const NO_WAREHOUSE = "you know no shared warehouse: leave \"to\" out to store at home";
 const NO_WAREHOUSE_NO_HOME = "you know no shared warehouse, and you have no home: build your own house or set_home first";
 const NO_HOME_SHARED = "you have no home: add \"to\":\"warehouse\" to store in your village's shared warehouse, or build your own house or set_home first";
@@ -98,13 +101,27 @@ function remainingOf(ledger: Ledger): Map<string, number> {
   return new Map([...ledger.target].map(([item, count]) => [item, Math.min(count - (ledger.moved.get(item) ?? 0), carriedOf(ledger.inventory, item))]));
 }
 
-/** The home's chests the bot knows, those inside the home's box, nearest the door first; the ones with room (or never opened) are usable. */
+/** A home claimed from a player with no room read (`claim-house.ts`): no plan of it is known, and its box is the door cell. */
+const isRoomlessClaim = (context: SkillContext, home: HomeRecord): boolean => templateOfHouse(home.house, context.templates) === undefined && sameCell(home.min, home.max);
+
+/**
+ * The home's chests the bot knows, those inside the home's box (a house claimed without a room: on its home plot), nearest
+ * the door first; the ones with room (or never opened) are usable.
+ */
 async function homeChests(context: SkillContext, home: HomeRecord): Promise<{ all: KnownContainer[]; usable: KnownContainer[] }> {
   if (context.self === undefined) return { all: [], usable: [] };
   const known = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => []);
   const distance = (chest: Position) => (chest.x - home.door.x) ** 2 + (chest.z - home.door.z) ** 2;
-  const all = known.filter((chest) => insideHome(home, chest)).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
+  const plot = isRoomlessClaim(context, home) ? await ownHomePlot(context, home) : undefined;
+  const atHome = (chest: Position) => plot === undefined ? insideHome(home, chest) : insideColumns({ min: chest, max: chest }, plot);
+  const all = known.filter(atHome).sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
   return { all, usable: all.filter(hasRoom) };
+}
+
+/** Whether a load can ever be stored at home: a house claimed without a room takes none but into a chest already there. */
+export async function homeCanTake(context: SkillContext): Promise<boolean> {
+  const home = context.home?.() ?? null;
+  return home === null || !isRoomlessClaim(context, home) || (await homeChests(context, home)).usable.length > 0;
 }
 
 /** Sends one deposit of `items` into the chest at `at`. */
@@ -173,15 +190,17 @@ function keepsToRoom({ clock, hostiles, position }: BotSnapshot): boolean {
  * {@link CHEST_PLACE_TRIES} times.
  */
 async function placeContainer(context: SkillContext, home: HomeRecord, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
-  // The box's height, not one block: a bed's upper half in the room is read too (`takesLastBedPair`).
-  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: home.min.y, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.max.y, z: home.max.z + 2 });
-  // A home whose template is no longer known has no spot to give: the refusal below is the same as for a full room.
   const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
+  // The box's height, not one block: a bed's upper half in the room is read too (`takesLastBedPair`). With no plan known,
+  // the floor under the door's height too: a spot of the claimed room is judged by it (`roomChestSpots`).
+  const floor = blueprint === undefined ? Math.min(home.min.y, home.door.y - 1) : home.min.y;
+  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: floor, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.max.y, z: home.max.z + 2 });
   const plot = await ownHomePlot(context, home);
   const inRoomOnly = keepsToRoom(await context.runtime.status());
-  const spotOf = (): Position | undefined => blueprint === undefined ? undefined : chooseChestSpot(blueprint, home, plot, taken, area, inRoomOnly);
-  // The beside-house cells were looked at only when the bot has its own plot (no plot row: the inside text stays).
-  return placeOnSpot(context, spotOf, container, taken, ledger, why, { full: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, where: "your home" });
+  const spotOf = (): Position | undefined => blueprint === undefined ? roomChestSpots(home, home.door, taken, area)[0] : chooseChestSpot(blueprint, home, plot, taken, area, inRoomOnly);
+  // The beside-house cells were looked at only when the plan is known and the bot has its own plot (else the inside text stays).
+  const inside = isRoomlessClaim(context, home) ? NO_CHEST_CAN_BE_SET : NO_FREE_CELL;
+  return placeOnSpot(context, spotOf, container, taken, ledger, why, { full: blueprint === undefined || plot === undefined ? inside : NO_FREE_CELL_BESIDE, where: "your home" });
 }
 
 /** Places the container on the first spot `spotOf` still gives, at most {@link CHEST_PLACE_TRIES} times; `full` is said, and `noFreeCell` set, when it gives none. */
