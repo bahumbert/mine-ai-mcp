@@ -11,6 +11,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { VillageBoard } from "./board.ts";
+import { NeedPart } from "./errand.ts";
 import { answerNeed, asksMe, coveredWork, helpers, helpOnly, shownNeed, type HelpHost } from "./help.ts";
 import type { NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
@@ -267,6 +268,28 @@ test("a second ask for the same work while one is open is refused and names the 
   w.board.givenNeed(id, "taker", "spruce_log", 20);
   assert.deepEqual(await run(w, askStep([{ item: "oak_log", count: 4 }])),
     failed(`you already asked for cutting wood (64 spruce_log; 20 spruce_log came, 44 spruce_log still missing): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`));
+  w.board.unsureNeed(openWood(w)!, { x: 2, y: 64, z: 2, dimension: "minecraft:overworld" }, "spruce_log", 4);
+  assert.deepEqual(await run(w, askStep([{ item: "oak_log", count: 4 }])),
+    failed(`you already asked for cutting wood (64 spruce_log; 20 spruce_log came, 40 spruce_log still missing; "Theo" may have put 4 spruce_log in your chest at 2 64 2: the deposit was not counted): do something else, or stop asking with {"skill":"ask_help","cancel":true}.`));
+});
+
+test("the ask again that a stalled need's end names posts a need for what is still missing", async () => {
+  const w = world();
+  const told: string[] = [];
+  const part = new NeedPart({ self: "Finn", board: w.board, memory: { areas: [], memorize: async () => true, rememberOwnOutcome: (line) => told.push(line) } }, () => "neutral");
+  w.board.join("Finn", { needEnded: (need, why) => part.ended(need, why) });
+  await run(w);
+  const id = openWood(w)!.id;
+  w.board.takeNeed(id, "Theo");
+  w.board.progressNeed(id, 64, true);
+  w.board.givenNeed(id, "taker", "spruce_log", 20);
+  await w.clock.advance(30 * minute + 1);
+  w.board.lapse();
+  const form = /ask again with (\{.*\})\.$/u.exec(told.join("\n"))?.[1];
+  assert.ok(form, `no ask again in: ${told.join("\n")}`);
+  const result = await run(w, stepSchema.parse({ ...JSON.parse(form) as object, say: "Could you fetch me the rest?" }));
+  assert.equal(result.status, "done");
+  assert.deepEqual([openWood(w)?.items, openWood(w)?.to], [[{ item: "spruce_log", count: 44 }], ["Theo", "Ayla"]]);
 });
 
 test("a repeated item is asked once, with its counts added and held to 64", async () => {

@@ -255,6 +255,13 @@ test("goods a deposit nobody counted may hold are not told as still missing besi
   assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /ago; 3 spruce_log came; "Theo" may have put 1 spruce_log in your chest at 2 64 2: the deposit was not counted\./u);
 });
 
+test("an open need with a part in a deposit nobody counted and a part still owed names both", () => {
+  const e = withChest(4, 4);
+  e.board.givenNeed("n1", "taker", LOG, 1);
+  e.board.unsureNeed(e.need()!, { x: 2, y: 64, z: 2, dimension: "overworld" }, LOG, 1);
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /ago; 1 spruce_log came, 2 spruce_log still missing; "Theo" may have put 1 spruce_log in your chest at 2 64 2: the deposit was not counted; "Theo" said yes and is fetching it\./u);
+});
+
 /** The next deposit moves `count` logs out of the bag, and neither it nor any look at the chest gets an answer. */
 function uncounted(e: ReturnType<typeof withChest>, count: number): void {
   e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -count); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };

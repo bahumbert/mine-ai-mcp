@@ -231,14 +231,19 @@ export function withUnsure(need: Need, at: Position, item: string, count: number
   return { ...need, unsure: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
 }
 
-/** What came (and how much of it is in the poster's chest) and what is still missing, to follow the items asked for; empty while nothing came. */
+/**
+ * What came (and how much of it is in the poster's chest) with what is still missing, then what a deposit nobody counted
+ * may have put in that chest, to follow the items asked for; empty with nothing of either.
+ */
 export function progressText(need: Need): string {
   const came = cameSoFar(need);
-  const { chest } = need;
+  const { chest, unsure } = need;
   const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
   const owed = stillOwed(need);
   const missing = owed.length === 0 ? "" : `, ${describeItemList(owed)} still missing`;
-  return came.length === 0 ? "" : `${describeItemList(came)} came${stored}${missing}`;
+  const counted = came.length === 0 ? [] : [`${describeItemList(came)} came${stored}${missing}`];
+  const uncounted = unsure === undefined ? [] : [`${JSON.stringify(need.taker)} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`];
+  return [...counted, ...uncounted].join("; ");
 }
 
 /** Why the taker's help scores, as its score event records it. */
