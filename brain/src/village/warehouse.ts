@@ -57,17 +57,19 @@ const WAREHOUSE_STORE = `walk to your village's shared warehouse, where every me
 /** The `store_items` usage line of a bot with no home: the warehouse is where it stores. */
 export const SHARED_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"}  ${WAREHOUSE_STORE}`;
 
-/** The usage line of a bot with a home whose default is the warehouse. */
-const SHARING_STORE_USAGE = `${STORE_HEAD}}  ${WAREHOUSE_STORE}. Add "to":"home" to walk home and put them in a chest there instead, where they stay yours`;
+/**
+ * The usage line of a bot with a home, but for its default. It shows both values of `to`: shown one alone, the model wrote
+ * that one while its thought named the other place (37 of 40, plan 2026-12-28-collab-store-default Task 3).
+ */
+const EITHER_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"|"home"}  walk there and put items you carry into a chest (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry. "warehouse": your village's shared one, where every member takes freely; "home": your own, where they stay yours. With no "to": `;
 
 /**
- * The `store_items` usage line while the bot knows a warehouse it may use: with a home, its character's default and how
- * to name the other place (`homeLine` is the home store's line); with none, the warehouse's line.
+ * The `store_items` usage line while the bot knows a warehouse it may use: with a home, both places and its character's
+ * default; with none, the warehouse's line.
  */
-export function storeUsage(homeLine: string, persona: Persona, hasHome: boolean): string {
+export function storeUsage(persona: Persona, hasHome: boolean): string {
   if (!hasHome) return SHARED_STORE_USAGE;
-  if (defaultStorePlace(persona, { hasHome, hasWarehouse: true }) === "warehouse") return SHARING_STORE_USAGE;
-  return `${homeLine}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely`;
+  return `${EITHER_STORE_USAGE}${defaultStorePlace(persona, { hasHome, hasWarehouse: true }) === "warehouse" ? "the warehouse" : "home"}`;
 }
 
 /** What the work prompt says of the warehouse, while the bot knows one it may use: the fact line, null with nothing to store. */
