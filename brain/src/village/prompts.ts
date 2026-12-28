@@ -45,7 +45,7 @@ export function openingVillageInstructions(): string {
  */
 export function answerInstructions(asked: readonly string[] = []): string {
   // "lent" (a player's words on this bot's own chest ask) is named only for the call that asks it: every other prompt stays as it was.
-  const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no" or "stop"`] : ["", ""];
+  const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no", "stop" or numbers`] : ["", ""];
   return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" "yes", "no" or "stop"${words}; null gives no answer.`;
 }
 

@@ -5,6 +5,7 @@ import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
+import { unreadableLeave } from "./relations/chest-chat-lines.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
 import { otherPartner } from "./relations/prompts.ts";
 
@@ -56,6 +57,19 @@ export class MessageTypeHold {
 export function remarkSaidAsTalk(input: ChatInput, reply: ChatReply, held: MessageType | null): ChatReply {
   if (held !== null || reply.type !== "remark" || (reply.route !== "act" && reply.route !== "later") || carriesTrade(input, reply)) return reply;
   return { ...reply, route: "talk", request: "" };
+}
+
+/** A "lend" or "lent" count no one can read goes back once, to be asked in words; read so again, it gives no leave at all. */
+export class LeaveCountHold {
+  private told = false;
+
+  /** Throws {@link SendBack} the first time the reply holds such a count. */
+  check(input: ChatInput, reply: ChatReply): void {
+    const unread = this.told ? null : unreadableLeave(input, reply);
+    if (unread === null) return;
+    this.told = true;
+    throw new SendBack(unread, "leave-count");
+  }
 }
 
 /** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */

@@ -2260,7 +2260,7 @@ test("on a turned-down roll the need line and the lend line offer only \"no\"; w
   assert.ok(refused.includes(`Answer "lend": "no" to refuse; leave "lend" out to say nothing about it.`), refused);
   assert.ok(refused.includes(`Say in "help": "no".`), refused);
   assert.doesNotMatch(refused, /"yes"/u);
-  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
+  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": {"bread": n} to lend fewer,"lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
   assert.ok(open.includes(`Say in "help": "yes" or "no".`), open);
 });
 

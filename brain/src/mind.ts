@@ -178,6 +178,9 @@ export interface ChatDecision {
   readonly lend?: "yes" | "no" | "stop";
   /** What a player's line says to this bot's chest ask ("yes" or "no") or to their open grant ("stop"), spec D10; only read when `ChatInput.chest` shows it. */
   readonly lent?: "yes" | "no" | "stop";
+  /** How many of each kind a "lend" or "lent" yes allows, where the reply gave counts; absent with a yes: all that was asked. */
+  readonly lendCounts?: readonly { readonly item: string; readonly count: number }[];
+  readonly lentCounts?: readonly { readonly item: string; readonly count: number }[];
   /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */
   readonly help?: "yes" | "no";
   /** Set where the roll turned the speaker's "yes" to a lend or a help into the code's "no" (`refuseAsks`): that no is the code's, not the model's. */

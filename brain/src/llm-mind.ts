@@ -23,7 +23,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { checkReplyAgainstFacts, checkTakenOn, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
+import { checkReplyAgainstFacts, checkTakenOn, LeaveCountHold, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked,carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, mayBeHers, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
@@ -142,6 +142,7 @@ export class LlmMind implements Mind {
     const typeHold = new MessageTypeHold();
     const requestHold = new RequestHold(input);
     const acceptHold = new AcceptHold();
+    const countHold = new LeaveCountHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
@@ -177,6 +178,7 @@ export class LlmMind implements Mind {
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
       const refusedYes = acceptHold.check(input, reply);
       if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
+      countHold.check(input, reply);
       // The roll also decides a "lend" and a "help" yes; a reply still saying one after its send-back is read as "no".
       const askRefused = requestHold.checkAsk(answerFields(input, reply));
       // A "help", "vote" or "lent" answer is no order: the agent drops what else it says to do.

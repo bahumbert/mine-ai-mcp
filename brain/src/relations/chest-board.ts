@@ -97,12 +97,32 @@ export interface ChestLoan {
   readonly lentAt: number;
   /** The owner said stop: the asker revokes its grant, then ends the loan. */
   stopped: boolean;
-  /** What is lent, per item: what was asked, or less ({@link ChestAnswer}). */
-  readonly items: readonly ItemCount[];
+  /** What is lent, per item: what was asked, or less ({@link ChestAnswer}); a player's later word moves it ({@link ChestBoard.allow}). */
+  items: readonly ItemCount[];
+  /** How many times {@link ChestBoard.allow} moved `items`: the asker writes the grant again when it moves. */
+  changes: number;
   /** What the asker's takes gave of it (to a put: what its deposits put in), per item. */
   readonly taken: Map<string, number>;
   /** How many times a trade of the asker's has ended with its own put grant of this owner over ({@link ChestBoard.holdPut}): the asker writes a put leave again when it moves. */
   putEnds: number;
+}
+
+/**
+ * `asked` as `counts` allow it: of each kind what `counts` names, else `unnamed`'s count of it, never over the asked one;
+ * a kind left with none is out. A kind named twice gets the smaller count.
+ */
+export function allowedOf(asked: readonly ItemCount[], counts: readonly ItemCount[], unnamed: (item: string) => number = () => 0): readonly ItemCount[] {
+  const named = (item: string): number => {
+    const given = counts.filter((entry) => entry.item === item).map(({ count }) => count);
+    return given.length === 0 ? unnamed(item) : Math.min(...given);
+  };
+  return asked.map(({ item, count }) => ({ item, count: Math.min(count, named(item)) })).filter(({ count }) => count > 0);
+}
+
+/** `items` where they are less than `asked`, as an answer or a loan carries them: nothing when they are all of it. */
+export function lessThanAsked(asked: readonly ItemCount[], items: readonly ItemCount[]): { readonly items?: readonly ItemCount[] } {
+  const all = asked.every((wanted) => items.some(({ item, count }) => item === wanted.item && count === wanted.count));
+  return all ? {} : { items };
 }
 
 /** What `loan` has not given yet: the lent counts less what its takes gave; an item all taken is left out. */
@@ -235,7 +255,7 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map(), putEnds: 0 });
+    if (answer.lend === "yes") this.loans.set(loanKeyOf(ask), { id: this.nextLoanId++, ask, lentAt: now, stopped: false, items: answer.items ?? ask.items, taken: new Map(), putEnds: 0, changes: 0 });
     return true;
   }
 
@@ -287,12 +307,40 @@ export class ChestBoard {
 
   /** The owner takes back what it lent `asker`, its put leave too; false when nothing was open. A yes it stopped is no longer read. */
   stop(owner: string, asker: string): boolean {
-    const open = (["take", "put"] as const).flatMap((op) => this.loans.get(loanKey(owner, asker, op)) ?? []).filter((loan) => !loan.stopped);
-    for (const loan of open) {
-      loan.stopped = true;
-      if (this.asks.get(key(owner, asker)) === loan.ask) this.asks.delete(key(owner, asker));
-    }
+    const open = this.unstopped(owner, asker);
+    for (const loan of open) this.takeBack(loan);
     return open.length > 0;
+  }
+
+  /**
+   * The owner's last word on how much its open leaves to `asker` allow: of each kind `counts` names, that many in all, what
+   * was taken included and never over the asked one; a kind not named stands. A leave with nothing more to take or put is
+   * taken back as by {@link stop}. Whether any leave moved.
+   */
+  allow(owner: string, asker: string, counts: readonly ItemCount[]): boolean {
+    let moved = false;
+    for (const loan of this.unstopped(owner, asker)) {
+      const standing = new Map(loan.items.map(({ item, count }) => [item, count]));
+      const items = allowedOf(loan.ask.items, counts, (item) => standing.get(item) ?? 0);
+      if (items.length === loan.items.length && items.every(({ item, count }) => standing.get(item) === count)) continue;
+      loan.items = items;
+      loan.changes += 1;
+      if (leftToTake(loan).length === 0) this.takeBack(loan);
+      moved = true;
+    }
+    return moved;
+  }
+
+  /** The pair's loan and put leave that the owner has not taken back. */
+  private unstopped(owner: string, asker: string): readonly ChestLoan[] {
+    return (["take", "put"] as const).flatMap((op) => this.loans.get(loanKey(owner, asker, op)) ?? []).filter((loan) => !loan.stopped);
+  }
+
+  /** The owner took `loan` back: the asker revokes its grant; its yes is no longer read. */
+  private takeBack(loan: ChestLoan): void {
+    loan.stopped = true;
+    const at = key(loan.ask.owner, loan.ask.asker);
+    if (this.asks.get(at) === loan.ask) this.asks.delete(at);
   }
 
   /** The loan is over (revoked, or its minutes are up): it and its yes go, a newer loan or ask of the pair stays. */

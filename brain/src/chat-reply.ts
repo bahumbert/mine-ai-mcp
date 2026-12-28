@@ -80,7 +80,7 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
 }
 
 /** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
-export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "help" | "vote"> {
+export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote"> {
   return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 

@@ -147,7 +147,7 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   // A host's yes may pass the vote and agree the move: the cards are written now, as after an accept.
   if (castShownVote(host.help, answered.vote, seenVoteId, speaker, log)) await host.village?.atStatus(snapshot);
   if (answered.lend !== undefined) {
-    const taken = await answerChestAsk(host, speaker, answered.lend, chestAsk, snapshot);
+    const taken = await answerChestAsk(host, speaker, { lend: answered.lend, counts: answered.lendCounts }, chestAsk, snapshot);
     // A row only where the answer is taken: a roll's no has its "rolled" why whatever the board says; `by: model` is a no the model said and the roll did not turn.
     if (taken?.lend === "no") {
       const why = rolled && chestAsk?.back !== true ? "rolled" : taken.why;
@@ -158,7 +158,7 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   const barred = host.relations?.chests?.answerBarred(speaker, chestAsk);
   if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
   // A player's words on my own ask, or on what they lent me (spec 2026-12-23-collab-s2a-chests D10): no roll applies to them.
-  if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk);
+  if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk, answered.lentCounts);
   return answered;
 }
 
@@ -180,7 +180,7 @@ function journalNoAsk(host: HandleHost, speaker: string, ask: "lend" | "help", w
  * My answer to a chest ask. A yes is counted again on the world as it is now: what was promised or left the bag during
  * the model call is not lent. With no look around, the yes is not taken. `heard`: the world the chat call saw.
  */
-async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullable<ChatDecision["lend"]>, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<ChestAnswer | undefined> {
+async function answerChestAsk(host: HandleHost, speaker: string, { lend, counts }: { readonly lend: NonNullable<ChatDecision["lend"]>; readonly counts: ChatDecision["lendCounts"] }, ask: ChestAsk | undefined, heard: BotSnapshot): Promise<ChestAnswer | undefined> {
   const { runtime, log } = host.options;
   let now = heard;
   if (lend === "yes") {
@@ -191,7 +191,7 @@ async function answerChestAsk(host: HandleHost, speaker: string, lend: NonNullab
       return undefined;
     }
   }
-  return host.relations?.chests?.answer(speaker, lend, ask, now);
+  return host.relations?.chests?.answer(speaker, lend, ask, now, counts);
 }
 
 /**

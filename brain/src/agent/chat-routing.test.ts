@@ -1079,7 +1079,7 @@ const chestAt = (x: number, item: string, count: number) => ({ x, y: 64, z: 1, b
 /** A chest of mine as a yes names it, with the bread it held when it was counted. */
 const breadPlace = (x: number, count: number) => ({ x, y: 64, z: 1, blockName: "chest", items: [{ item: "bread", count }] });
 const askWhisper = { username: "Theo", channel: "whisper" as const, message: "could you help me out?", addressed: false };
-const lendReply = (lend: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "All right.", route: "talk", request: "", lend, ...extra });
+const lendReply = (lend: "yes" | "no" | "stop" | Record<string, unknown>, extra: object = {}) => ({ spoken_to: ["Ayla"], say: "All right.", route: "talk", request: "", lend, ...extra });
 
 /** Ayla with 10 bread and 5 dirt in two chests of hers, Theo and Vex beside her; `ask`: Theo has asked her for 3 bread. */
 function chestOwner(scope: Parameters<typeof agentFor>[0], ask = true, persona: Parameters<typeof journaledAgent>[2] = {}, options: Partial<AgentOptions> = {}) {
@@ -1200,7 +1200,7 @@ test("the answer to an asker already in the talk is a line of it", onClock(async
 }));
 
 // A player lends in chat (spec 2026-12-23-collab-s2a-chests D10): Ayla has asked the player Theo, and only Theo's own line answers.
-const playerReply = (lent?: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Thanks.", route: "talk", request: "", ...(lent !== undefined && { lent }), ...extra });
+const playerReply = (lent?: "yes" | "no" | "stop" | Record<string, unknown>, extra: object = {}) => ({ spoken_to: ["Ayla"], say: "Thanks.", route: "talk", request: "", ...(lent !== undefined && { lent }), ...extra });
 const playerSays = (message: string, username = "Theo") => ({ username, channel: "chat" as const, message, addressed: false, distance: 3 });
 const playerWhispers = (message: string, username = "Theo") => ({ username, channel: "whisper" as const, message, addressed: false });
 const breadGrant = { operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 };
@@ -1296,6 +1296,40 @@ test("a player's stop takes back what they lent: the grant is revoked", onClock(
   await clock.advance(30_000);
   assert.deepEqual(runtime.chestAccesses, [breadGrant, { operation: "revoke", kind: "take", owner: "Theo" }]);
   assert.match(chat.requests[1]?.[1]?.content ?? "", /"Theo" lends you 3 bread from their chests\. "lent": "stop"/u);
+}));
+
+test("\"just two\" grants two, and their next line changes what the grant allows", onClock(async (clock, scope) => {
+  const { runtime, chat } = askingPlayer(scope);
+  chat.reply(playerReply({ bread: 2 }), playerReply({ bread: 1 }));
+  runtime.inbox.push(playerWhispers("yes, but just two"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  runtime.inbox.push(playerWhispers("actually, only one"));
+  await clockUntil(clock, () => runtime.chestAccesses.length === 2);
+  await clock.advance(30_000);
+  assert.deepEqual(runtime.chestAccesses, [2, 1].map((count) => ({ ...breadGrant, items: [{ item: "bread", count }] })));
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /\{"bread": n\}/u);
+}));
+
+test("a count no one can read is sent back to be asked in words; read so twice, it gives no leave at all", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = askingPlayer(scope);
+  chat.reply(playerReply({ bread: "a few" }), playerReply(undefined, { say: "How many may I take?" }), playerReply({ bread: "some" }), playerReply({ bread: "some" }));
+  runtime.inbox.push(playerWhispers("take a few"));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.equal(runtime.said[0], "How many may I take?");
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /"lent" gives no whole number of bread/u);
+  runtime.inbox.push(playerWhispers("some of them"));
+  await clockUntil(clock, () => runtime.said.length === 2);
+  await clock.advance(5_000);
+  assert.deepEqual([chat.requests.length, runtime.chestAccesses, chestBoard.state("Theo", "Ayla", monotonicNow())], [4, [], "waiting"]);
+}));
+
+test("a bot's yes with a count lends that many of its own chest", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
+  chat.reply(lendReply({ bread: 2 }));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
+  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.items, [{ item: "bread", count: 2 }]);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"lend": \{"bread": n\}/u);
 }));
 
 test("a player's yes to an ask to put writes a put grant of the asked counts", onClock(async (clock, scope) => {
