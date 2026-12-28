@@ -58,12 +58,16 @@ function evidence(call: CallWindow, output: ScenarioCall | undefined, seams: boo
     inColumn(first?.body?.position) && finished?.kind === "search_finished" &&
     (plan ? planInColumn : finished.result === "no_path");
   const arrived = !!reproduced && run.some(record => record.event.kind === "goal_arrived" && record.event.result === "completed");
-  return { ordinal: call.ordinal, action: call.action, requestId: output?.requestId ?? null,
+  // A pickup on the way meets the count, and the collection stops its own route before any arrival is answered.
+  const stoppedAsMet = !!reproduced && output?.result.status === "succeeded" &&
+    run.some(record => record.event.kind === "run_settled" && record.event.outcome === "stopped");
+  return { met: arrived || stoppedAsMet, ordinal: call.ordinal, action: call.action, requestId: output?.requestId ?? null,
     status: output?.result.status ?? "threw", error: output && "error" in output.result ? output.result.error : undefined,
     runIds: [...new Set(records.map(record => record.event.runId))],
     searchIds: records.flatMap(record => record.event.kind === "search_started" ? [record.event.searchId] : []),
     firstRunId: runId ?? null, firstSearchId: searchId ?? null, reproduced: !!reproduced, arrived,
-    verdict: reproduced ? arrived ? "arrived" : "routing observed; no arrival" : "unobserved" };
+    verdict: !reproduced ? "unobserved" : arrived ? "arrived" :
+      stoppedAsMet ? "route stopped by the met collection" : "routing observed; no arrival" };
 }
 
 /** Delegate all action semantics and pacing, retaining the original error even when the witness is absent. */
@@ -96,7 +100,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
         context.log?.(`poured_column_call ${JSON.stringify(result)}`);
       }
     } });
-    const observed = calls.length > 0 && calls.every(call => call.reproduced && call.arrived);
+    const observed = calls.length > 0 && calls.every(call => call.reproduced && call.met);
     return { ...completion, status: completion.status === "succeeded" && !observed ? "failed" : completion.status,
       detail: `${completion.detail ?? ""}; column evidence: ${calls.map(call => call.verdict).join("; ") || "unobserved"}` };
   } finally { unsubscribe?.(); }

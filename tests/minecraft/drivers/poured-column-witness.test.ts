@@ -72,7 +72,19 @@ for (const offset of [ZERO_ARENA, { x: 128, z: -512 }]) test(`framed once and in
   assert.equal(h.call().reproduced, true); assert.equal(h.call().arrived, true); assert.equal(h.state.releases, 1);
 });
 
-for (const variant of ["committed-only", "failed-run", "wrong-run", "wrong-search", "foreign", "reflex", "continuation", "outside-first", "missing-request", "missing-owner", "arrival-continue", "wrong-plan-start"])
+// A collection met by a pickup on the way stops its own route: no arrival is ever answered (seen 1 run in 5, 2026-12-28).
+for (const [runId, accepted] of [["run", true], ["later", false]] as const)
+  test(`a successful call whose ${accepted ? "first" : "only a later"} run was stopped ${accepted ? "needs no arrival" : "proves none"}`, async () => {
+    const h = rig();
+    h.state.perform = () => {
+      h.emit(started()); h.emit(finish("complete")); h.emit(committed(h));
+      h.emit({ kind: "run_settled", runId, atMs: 2, outcome: "stopped" });
+    };
+    assert.equal((await run(h.context)).status, accepted ? "succeeded" : "failed");
+    assert.equal(h.call().arrived, false, "a stopped run is not told as an arrival");
+  });
+
+for (const variant of ["committed-only","failed-run", "wrong-run", "wrong-search", "foreign", "reflex", "continuation", "outside-first", "missing-request", "missing-owner", "arrival-continue", "wrong-plan-start"])
   test(`nominal success cannot borrow evidence: ${variant}`, async () => {
     const h = rig();
     h.state.perform = () => {
