@@ -101,7 +101,7 @@ async function pairOfMembers() {
 
 test("a member's fresh stock reaches the builder though it says a line before the builder reads", async () => {
   const { ayla, theo } = await pairOfMembers();
-  theo.controller.warehouse.stocked(LOGS, LOGS);
+  theo.controller.warehouse.stocked(LOGS, LOGS, theo.memory.villagePlaces!);
   theo.controller.told(["Ayla"]);
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.memory.villagePlaces?.stock, LOGS);
@@ -109,7 +109,7 @@ test("a member's fresh stock reaches the builder though it says a line before th
 
 test("the builder's card that saw nothing newer does not undo what a member just stored", async () => {
   const { ayla, theo } = await pairOfMembers();
-  theo.controller.warehouse.stocked(LOGS, LOGS);
+  theo.controller.warehouse.stocked(LOGS, LOGS, theo.memory.villagePlaces!);
   ayla.memory.areas.push(plotRow(51, "farm", { x: 0, y: 64, z: -17 }, "Ayla"));
   ayla.controller.tellMembers();
   await theo.controller.atStatus(theo.snapshot());
@@ -118,7 +118,7 @@ test("the builder's card that saw nothing newer does not undo what a member just
 
 test("a member's store tells its stock: the builder takes it; a card that saw nothing newer does not replace it", async () => {
   const { ayla, theo } = await pairOfMembers();
-  theo.controller.warehouse.stocked(LOGS, LOGS);
+  theo.controller.warehouse.stocked(LOGS, LOGS, theo.memory.villagePlaces!);
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.memory.villagePlaces?.stock, LOGS, "the builder takes a fresh stock");
   assert.equal(ayla.memory.villagePlaces?.source, "built");
