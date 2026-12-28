@@ -176,7 +176,8 @@ for (const floorLacking of [false, true]) test(`the final check's stop for a doo
   const runtime = minkaRuntime([{ name: "dark_oak_log", count: 39 }], true);
   // the house stands but for its door, and one floor block when `floorLacking`
   const standing = plan.batches.flat().filter((cell) => cell.role !== "door" && cell.block !== "air");
-  for (const cell of standing.slice(floorLacking ? 1 : 0)) runtime.world.set(`${cell.x},${cell.y},${cell.z}`, cell.block);
+  // A dug block leaves air: dirt left under a wall would be seen by nobody and count as built.
+  for (const [index, cell] of standing.entries()) runtime.world.set(`${cell.x},${cell.y},${cell.z}`, floorLacking && index === 0 ? "air" : cell.block);
   const context = contextFor(runtime, { style: "medieval" });
   const result = await billFinalCheck(context, { plan, namedDoor: "oak_door" }, "a minka", {}, null);
   assert.ok(result !== null && result.status === "done", JSON.stringify(result));

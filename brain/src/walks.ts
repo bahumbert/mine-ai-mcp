@@ -97,7 +97,8 @@ export async function houseReserve(context: Pick<SkillContext, "runtime" | "buil
   const plan = unfinishedHousePlan(unfinished, context.templates);
   if (plan === null) return NO_HOUSE_RESERVE;
   const first = plan.stages[stageAt(plan, unfinished.part)]!;
-  const cells = await stageCellsNow(plan, { ...first, last: plan.stages.at(-1)!.last }, context.runtime);
+  // A site not yet leveled holds buried ground that nobody sees: none of it counts as built.
+  const cells = await stageCellsNow(plan, { ...first, last: plan.stages.at(-1)!.last }, unfinished.prepared === false ? null : context.runtime);
   const bill = billOfMaterials(cells).map(({ item, count }) => ({ item, count }));
   const status = await context.runtime.status();
   const scaffold = scaffoldReserve(callWorks(plan, { first: first.first, last: plan.stages.at(-1)!.last }, cells), plan.site.door.y, status.policy?.scaffoldBlocks, bill.map((entry) => entry.item));

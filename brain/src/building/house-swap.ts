@@ -1,10 +1,11 @@
 // Which house improve_house swaps (spec D3), with which roles and cells: the rules the swap line, the step menu and the step share.
 import type { KnownPlace } from "../mind.ts";
 import { isAir } from "../../../src/world/block-classification.ts";
-import { BodyDown, type BotRuntime, type Position } from "../runtime-client.ts";
+import type { BotRuntime, Position } from "../runtime-client.ts";
 import { areaKey } from "../runtime-types.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { FACING_VECTOR, type BlockRole, type WorldCell } from "./blueprint.ts";
+import { readHouse } from "./house-read.ts";
 import { improvement, temporaryRoles } from "./materials.ts";
 import { templateOfHouse } from "./templates.ts";
 
@@ -63,26 +64,8 @@ export function takenByClaim(cell: Position, house: Pick<House, "claim">): boole
 }
 
 /**
- * The block each of `cells` holds in the world, read in one box (`areaKey`); null when the read fails. A cell the read knows
- * no kind of (a chunk not loaded) is left out: it is told neither right nor wrong. A body down is thrown on: the caller's
- * step ends with it, never with a guess.
- */
-export async function readWorldOf(runtime: Pick<BotRuntime, "blocksIn">, cells: readonly Position[]): Promise<ReadonlyMap<string, string> | null> {
-  if (cells.length === 0) return new Map();
-  const min = { x: Math.min(...cells.map((cell) => cell.x)), y: Math.min(...cells.map((cell) => cell.y)), z: Math.min(...cells.map((cell) => cell.z)) };
-  const max = { x: Math.max(...cells.map((cell) => cell.x)), y: Math.max(...cells.map((cell) => cell.y)), z: Math.max(...cells.map((cell) => cell.z)) };
-  try {
-    const { blocks, kinds } = await runtime.blocksIn(min, max);
-    return new Map([...blocks].filter(([, name]) => kinds[name]?.known !== false));
-  } catch (error) {
-    if (error instanceof BodyDown) throw error;
-    return null;
-  }
-}
-
-/**
  * The cells a swap sends: of `changed`, those whose planned block is not air (a cell the plan wants empty, the room or the
- * space above the door, is spared) and whose world block is not the target. A cell the world holds as air but the plan
+ * space above the door, is spared) and whose world block, as `readHouse` counts it (`world`), is not the target. A cell the world holds as air but the plan
  * wants filled is sent: a stopped swap leaves such a hole, and asking again fills it. A starter sends only the cells at or
  * above its door's level (the ground under the door is never touched), and not the block its sign hangs on (digging it
  * drops the sign); its door is in `changed` only when a step names it (`defaultSwapRoles`). A cell the read did not return,
@@ -101,7 +84,7 @@ export function cellsToSwap(changed: readonly WorldCell[], world: ReadonlyMap<st
 }
 
 /**
- * The cells a swap of the house's offered roles sends now (`cellsToSwap` over the world read, from `dimension`, where the
+ * The cells a swap of the house's offered roles sends now (`cellsToSwap` over `readHouse`, from `dimension`, where the
  * bot is); none for a house nobody has a template for any more.
  */
 export async function swapToday(runtime: Pick<BotRuntime, "blocksIn">, house: House, dimension: string): Promise<WorldCell[]> {
@@ -111,5 +94,5 @@ export async function swapToday(runtime: Pick<BotRuntime, "blocksIn">, house: Ho
   const changed = improvement(template, house, roles).changed;
   // The blocks at these coordinates in another dimension are not this house's: none of them is taken as right.
   const here = house.dimension === undefined || sameDimension(house.dimension, dimension);
-  return cellsToSwap(changed, here ? await readWorldOf(runtime, changed) : null, house);
+  return cellsToSwap(changed, here ? ((await readHouse(runtime, changed))?.world ?? null) : null, house);
 }

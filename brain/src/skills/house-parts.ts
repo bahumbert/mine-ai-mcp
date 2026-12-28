@@ -2,6 +2,7 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import { billOfMaterials, cellsCountedOnce, isHandDoor, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
+import { readHouse } from "../building/house-read.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
@@ -167,38 +168,60 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
     const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
     const outcome = await recordingThrows(index, () => sendPart(context, partInput(cells, keep, options.region), auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
+    const buried = outcome.status === "succeeded" ? null : coveredLeft(outcome.result);
+    // Covered cells that nobody sees are as good as built (`readHouse`): the part stands.
+    const stands = outcome.status === "succeeded" || (buried !== null && ((await recordingThrows(index, () => readHouse(context.runtime, cells)))?.unseen.length ?? 0) >= buried.count);
     if (context.signal.aborted) {
       // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
-      options.leave(Math.min(outcome.status === "succeeded" ? index + 1 : index, plan.batches.length - 1));
+      options.leave(Math.min(stands ? index + 1 : index, plan.batches.length - 1));
       return { status: "stopped" };
     }
-    if (outcome.status !== "succeeded") {
-      const buried = coveredLeft(outcome.result);
+    if (!stands) {
       if (buried !== null) {
         covered.set(partIndex, buried);
         continue;
       }
-      const lost = await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
-      if (lost.status === "remade" && lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
-      if (lost.status === "remade") {
-        index -= 1;
-        continue;
-      }
-      if (lost.status === "stopped" || context.signal.aborted) {
-        options.leave(Math.min(index, plan.batches.length - 1));
-        return { status: "stopped" };
-      }
-      const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
-      // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
-      // stopped it (the body is then no more than a cell in the audit).
-      const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
-      return endFailedPart(context, what, options, { outcome, part, resumeAt: Math.min(index, plan.batches.length - 1), why, blocked, climb: { plan, withheld, toPlace } });
+      const end = await partStopped(context, what, options, { toolLosses, outcome, part, partIndex, resumeAt: Math.min(index, plan.batches.length - 1), climb: { plan, withheld, toPlace } });
+      if (end !== "again") return end;
+      index -= 1;
+      continue;
     }
     // The final check of a part finds it whole: a later part's digs opened what it had left.
     covered.delete(partIndex);
     if (covered.size === 0) options.settled?.(Math.min(index + 1, plan.batches.length));
   }
   return covered.size === 0 ? null : endCovered(what, options, covered);
+}
+
+/** A part that did not succeed, as {@link partStopped} reads it: `resumeAt` is the part the record is left at, `climb` what the climb clause reads. */
+interface StoppedPart {
+  readonly toolLosses: ToolLosses;
+  readonly outcome: ActOutcome;
+  readonly part: string;
+  readonly partIndex: number;
+  readonly resumeAt: number;
+  readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> };
+}
+
+/** "again" once a tool the part lost is made again, so the part is sent once more; else the result that ends the step. */
+async function partStopped(context: SkillContext, what: string, options: PartsOptions, { toolLosses, outcome, part, partIndex, resumeAt, climb }: StoppedPart): Promise<SkillResult | "again"> {
+  const lost = await toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, climb.plan, partIndex, options.reserved) }, means: true }) }).catch((error: unknown) => {
+    options.leave(resumeAt);
+    throw error;
+  });
+  if (lost.status === "remade") {
+    if (lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
+    return "again";
+  }
+  if (lost.status === "stopped" || context.signal.aborted) {
+    options.leave(resumeAt);
+    return { status: "stopped" };
+  }
+  const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
+  // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
+  // stopped it (the body is then no more than a cell in the audit).
+  const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
+  return endFailedPart(context, what, options, { outcome, part, resumeAt, why, blocked, climb });
 }
 
 /** One part's `build_structure` input: its cells, and what its routes keep. */

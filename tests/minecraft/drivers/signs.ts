@@ -15,6 +15,7 @@ import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioCall } from "../scenario.ts";
 import { SERVER_ANSWER_TICKS } from "../../../src/world/world-age.ts";
 import { waitServerTicks } from "./server-ticks.ts";
+import { checkHouseUnseen } from "./house-unseen.ts";
 import { buildInput, partInputs } from "./template-build.ts";
 
 const inputSchema = z.record(z.string(), z.unknown());
@@ -39,6 +40,7 @@ const stepSchemaFor = (frame: ArenaFrame) => z.union([
   z.strictObject({ check: z.literal("seenRow"), owner: z.string().min(1), kind: z.enum(["home", "farm", "pen"]).optional(), count: z.number().int().positive().default(1) }),
   z.strictObject({ remove: arenaCell(frame) }),
   z.strictObject({ check: z.literal("siteKeepsOff"), owner: z.string(), template: z.string().min(1), door: arenaCell(frame), facing: z.enum(FACINGS).default("north") }),
+  z.strictObject({ check: z.literal("houseUnseen"), block: z.string().min(1), cells: z.array(arenaCell(frame)).min(1), count: z.number().int().nonnegative() }),
 ]);
 type Step = z.output<ReturnType<typeof stepSchemaFor>>;
 
@@ -253,13 +255,14 @@ async function removeByServer(context: ScenarioContext, cell: Cell): Promise<str
   return bot.blockAt(at)?.name === "air" ? null : `The server did not clear ${cellText(cell)} within its answer ticks`;
 }
 
-/** Run the claim checks; undefined for a step that is not one. */
-async function claimStep(context: ScenarioContext, step: Step): Promise<string | null | undefined> {
+/** Run the checks that make their own reads (claims, a house's unseen cells); undefined for a step that is not one. */
+async function readingCheck(context: ScenarioContext, step: Step): Promise<string | null | undefined> {
   if (!("check" in step)) return undefined;
   if (step.check === "claim") return checkClaim(context, step);
   if (step.check === "noClaim") return checkNoClaim(context, step);
   if (step.check === "seenRow") return checkSeenRow(context, step);
   if (step.check === "siteKeepsOff") return checkSiteKeepsOff(context, step);
+  if (step.check === "houseUnseen") return checkHouseUnseen(context, step);
   return undefined;
 }
 
@@ -284,9 +287,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       if (failure !== null) return { status: "failed", detail: failure };
       continue;
     }
-    const claimFailure = await claimStep(context, step);
-    if (claimFailure !== undefined) {
-      if (claimFailure !== null) return { status: "failed", detail: claimFailure };
+    const checkFailure = await readingCheck(context, step);
+    if (checkFailure !== undefined) {
+      if (checkFailure !== null) return { status: "failed", detail: checkFailure };
       continue;
     }
     if ("firstReady" in step) {

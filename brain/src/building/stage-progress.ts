@@ -4,6 +4,7 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { areaKey, BodyDown, type BotRuntime, type ItemCount, type Position } from "../runtime-client.ts";
 import { DOORS_TAG } from "../skills/house-parts.ts";
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
+import { readHouse } from "./house-read.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
 import { STRUCTURE_WORDS } from "./structures.ts";
@@ -57,23 +58,16 @@ export function stageCells(plan: HousePlan, stage: Pick<Stage, "first" | "last">
 }
 
 /**
- * The cells a stage still has to place. With `runtime`, the stage's box is read and the cells whose block is already right
- * (a stage a stop cut in the middle) are left out; the read gives block names, not states, so a stair facing wrong counts
- * as right and `build_structure`'s audit still turns it. A read that fails gives the whole stage; a body that is down is
- * not a failed read.
+ * The cells a stage still has to place. With `runtime`, the stage is read (`readHouse`) and the cells that count as right
+ * (a stage a stop cut in the middle, a cell nobody sees) are left out; the read gives block names, not states, so a stair
+ * facing wrong counts as right and `build_structure`'s audit still turns it. A read that fails gives the whole stage; a
+ * body that is down is not a failed read.
  */
 export async function stageCellsNow(plan: HousePlan, stage: Pick<Stage, "first" | "last">, runtime: Pick<BotRuntime, "blocksIn"> | null): Promise<WorldCell[]> {
   const cells = stageCells(plan, stage);
   if (runtime === null || cells.length === 0) return cells;
-  const axis = (pick: (cell: WorldCell) => number) => [Math.min(...cells.map(pick)), Math.max(...cells.map(pick))] as const;
-  const [[minX, maxX], [minY, maxY], [minZ, maxZ]] = [axis((cell) => cell.x), axis((cell) => cell.y), axis((cell) => cell.z)];
-  try {
-    const { blocks } = await runtime.blocksIn({ x: minX, y: minY, z: minZ }, { x: maxX, y: maxY, z: maxZ });
-    return cells.filter((cell) => blocks.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block);
-  } catch (error) {
-    if (error instanceof BodyDown) throw error;
-    return cells;
-  }
+  const read = await readHouse(runtime, cells);
+  return read === null ? cells : cells.filter((cell) => read.world.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block);
 }
 
 /**

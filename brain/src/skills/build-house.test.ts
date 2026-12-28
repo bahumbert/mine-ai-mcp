@@ -2086,7 +2086,8 @@ test("a cancel during the final check's inventory read stops the build, keeps it
   // Every cell stands but a floor block: the stage it resumes at holds nothing, so the block is found by the final check's read.
   const first = builder(cancelled, "medieval", standingButItsDoor(cancelled, { materials: WALLS_OF_COBBLESTONE }));
   cancelled.world.set(DOOR_CELL, "oak_door");
-  cancelled.world.delete(cellOfStage(medievalPlan(WALLS_OF_COBBLESTONE), 0, "cobblestone"));
+  // A dug block leaves air: dirt left under a wall would be seen by nobody and count as built.
+  cancelled.world.set(cellOfStage(medievalPlan(WALLS_OF_COBBLESTONE), 0, "cobblestone"), "air");
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, { ...first.context, signal: controller.signal });
   assert.equal(aborted, true, "precondition: the cancel came with the final check's inventory read");
   assert.equal(result.status, "stopped", JSON.stringify(result));
