@@ -16,7 +16,7 @@ import { villageRowsSeenBy } from "../testing-land.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory, HOME_AREA_READ_MS } from "./agent-memory.ts";
 import { cellsIn, DIM, EAST_WALL, HOME, HOST, MEMBER_HOME, plotRow, wallUp, world } from "../village/wall-fixtures.test.ts";
-import { wallSite } from "../village/wall-read.ts";
+import { wallSite } from "../village/wall-site.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { keepNoteIds } from "../test-support/fake-note-ids.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";

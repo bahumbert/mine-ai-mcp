@@ -315,7 +315,7 @@ export interface WorkInput {
   /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
   readonly room?: string;
   /** A village move it has to make (spec 2026-12-23-collab-s1-move-in D5); absent: none, and the prompt is as without villages. */
-  readonly villageMove?: import("./village/move.ts").MoveLines;
+  readonly villageMove?: import("./village/move-lines.ts").MoveLines;
   /** The offer of a chest near, what is lent to it and what became of its asks (spec 2026-12-23-collab-s2a-chests D6); absent: none. */
   readonly chestLines?: import("./relations/chest-lines.ts").ChestWorkLines;
   /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */

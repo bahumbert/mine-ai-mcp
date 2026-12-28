@@ -164,7 +164,8 @@ async function executeTransferBatch(
     const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, { confirmPickUp: grant?.kind === "take", onPut });
+      // Under a grant every pick-up is confirmed first: what is placed then never passes what the grant allows.
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, { confirmPickUp: grant !== null, onPut });
     executions.push({ ...item, available, attempt });
   }
   // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.
@@ -278,8 +279,8 @@ async function transferResult(
   let after: ContainerObservation | undefined;
   try {
     execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, (put) => void puts.push(put), context.signal);
-    // A withdraw whose window the server closed is not read again: the window's slots are the client's prediction.
-    after = request.operation === "withdraw" && !container.isCurrent() ? before : observeAgain();
+    // A window the server closed is not read again: its slots are the client's prediction.
+    after = container.isCurrent() ? observeAgain() : before;
     context.signal?.throwIfAborted();
   } finally {
     // Also when a cut throws out of the compaction: the store says what the chest holds now, not before the withdrawal
@@ -299,7 +300,7 @@ async function transferResult(
       aborted: context.signal?.aborted === true,
     });
   }
-  if (request.operation === "withdraw" && !container.isCurrent()) attempt.forgetIfGone();
+  if (!container.isCurrent()) attempt.forgetIfGone();
   if (counts.unknown !== null) return { status: "failed", error: counts.unknown, target: transferTarget };
 
   return finishedTransfer(bot, transferTarget, request, { execution, before, after, counts });

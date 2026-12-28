@@ -283,13 +283,19 @@ export class ChestAsks {
 
   /**
    * As owner: the chat call that was shown `ask` was made, so my silence on it counts, unless it was told I have none to
-   * lend: that no is the code's and is fixed by now, though it lands only once the reply is checked.
+   * lend: a no for want of goods costs the asker nothing against me, so my silence costs none either (the code's no is
+   * fixed by now, though it lands only once the reply is checked; with all of it owed or lent no yes was offered).
    */
   heard(ask: ChestAsk | undefined): void {
     // My own ask to a player, shown to my call, is not the player reading it.
     if (ask === undefined || ask.player === true) return;
     ask.heard = true;
-    ask.noneToLend = saysNone(this.offers.get(ask)?.facts.barred?.why);
+    ask.noneToLend = saysNone(this.offers.get(ask)?.facts.barred?.why) || this.allKept(ask);
+  }
+
+  /** Whether the call that was shown `ask` was told all of it is owed or lent: it was offered no yes. */
+  private allKept(ask: ChestAsk): boolean {
+    return this.offers.get(ask)?.facts.asked?.kept === "all";
   }
 
   /** As owner: the reply's `lend`. A yes (of `counts`, where it gave some) or a no answers the ask shown; a stop takes back the open grant. */
@@ -305,8 +311,7 @@ export class ChestAsks {
       return undefined;
     }
     // With all of it owed or lent the call was offered no yes: its no is for want of goods, not the owner's choice.
-    const noneFree = this.offers.get(shown)?.facts.asked?.kept === "all";
-    return this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot, counts) : { lend, ...(noneFree && { why: "none-free" as const }) });
+    return this.give(speaker, shown, lend === "yes" ? this.yesTo(shown, snapshot, counts) : { lend, ...(this.allKept(shown) && { why: "none-free" as const }) });
   }
 
   /**

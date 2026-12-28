@@ -10,7 +10,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { isSecondWarehouse, shrinkHomes, writeCard, type CardHouse, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
-import { isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
+import { isDoorRow, isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
 import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, isEndedPlace, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
 
 export class VillageRows {
@@ -71,7 +71,7 @@ export class VillageRows {
       const kept = memberHouses({ land: own, claims: memory.claims, self, dimension, warehouses: warehousePlots(memory.areas, dimension) });
       // A seen row (a sign's land, not told to the store) is not this bot's to give back: only its owner may open it.
       for (const row of memory.areas.filter((area) => area.village === true && area.seen !== true)) {
-        if (kept.some((house) => sameOwner(house.owner, row.owner) && holdsDoor(row, house.door))) continue;
+        if (kept.some((house) => sameOwner(house.owner, row.owner) && isDoorColumnRow(row, house.door))) continue;
         await this.release(row);
       }
       this.forgetToldPlaces(); // a card queued before this one may have noted them again
@@ -248,8 +248,10 @@ function withoutTakenDoors(card: LandCard, home: HomeRecord | null, areas: reado
   return { ...rest, houses: houses.filter(isFree), ...(free !== undefined && { free: free.filter((house) => !taken.includes(house)) }) };
 }
 
-/** Whether a row is the house of `door`: a home plot centred on it, or a box holding it. */
-function holdsDoor(row: ProtectedArea, door: Position): boolean {
-  if (row.plot !== undefined) return row.plot.kind === "home" && sameCentre(row.plot.centre, door);
-  return door.x >= row.min.x && door.x <= row.max.x && door.z >= row.min.z && door.z <= row.max.z;
+/**
+ * `isDoorRow`, but a row with no plot holds the door by its columns alone, the door's height not asked: the rule by which
+ * a dropped move keeps a house's row.
+ */
+function isDoorColumnRow(row: ProtectedArea, door: Position): boolean {
+  return isDoorRow(row, row.plot === undefined ? { ...door, y: row.min.y } : door);
 }

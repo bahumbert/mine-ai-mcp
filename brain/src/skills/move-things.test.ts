@@ -598,6 +598,7 @@ test("a claimed house's carried chest is set inside its walls, on a solid floor,
 /** A second house of Dirk's begun on a plot joined to the old home's, east of its door. */
 const HALF_BUILT: UnfinishedHouse = { kind: "small medieval house", site: { door: { x: 21, y: 64, z: 0 }, facing: "north" }, part: 1, prepared: true, materials: {}, owner: "Dirk", dimension: "overworld" };
 const withSecondPlot = (): ProtectedArea[] => [...rows(), plotRow(3, "home", HALF_BUILT.site.door, "Dirk")];
+const GAVE_UP_HALF_BUILT = "gave up your unfinished small medieval house at x=21 y=64 z=0, on the land given back: it is no longer tracked, what stands there stays";
 
 // Review S3: the bot walked back to land it had given up and went on building there.
 test("giving the old land back gives up an unfinished house of the bot's own on it, noted now or kept as the previous one", async () => {
@@ -812,7 +813,16 @@ test("a trip that releases nothing journals no old_land_released line", async ()
   assert.deepEqual(unprotected(world.runtime), []);
 });
 
-test("a stop during the give-back ends the trip as stopped: the plot after the cut is not released", async () => {
+test("a plot refused after a box was released counts the box in what was released so far", async () => {
+  const world = trip({ areas: [...rows(), BOX(3)] });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => (regionId === 3 ? await release(regionId) : { status: "failed", error: "[NOT_OWNER] the region is not yours." });
+  const result = await run(world);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /could not give back your old land \(released so far: 1 box\): \[NOT_OWNER\]/u);
+});
+
+test("a stop during the give-back ends the trip as stopped and says what was released: the plot after the cut stays, and the next trip releases it", async () => {
   const controller = new AbortController();
   const world = trip({ areas: [...rows(), BOX(3)], signal: controller.signal });
   const release = world.runtime.unprotectRegion.bind(world.runtime);
@@ -822,6 +832,75 @@ test("a stop during the give-back ends the trip as stopped: the plot after the c
     return outcome;
   };
   const result = await run(world);
-  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(result, { status: "stopped", gaveUp: "stopped giving back your old land (released so far: 1 box): send move_things again" });
   assert.deepEqual(regionIds(world.runtime), [1, 2]);
+  const again = trip({ areas: world.runtime.areas, note: world.note() });
+  const next = await run(again);
+  assert.equal(next.status, "done", detailOf(next));
+  assert.deepEqual(regionIds(again.runtime), [2]);
+});
+
+// Task 4 review note: the house was given up and the model was told nothing.
+test("a stop during the give-back says the plots released so far and the unfinished house given up with them", async () => {
+  const controller = new AbortController();
+  const world = trip({ areas: withSecondPlot(), signal: controller.signal });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    const outcome = await release(regionId);
+    controller.abort();
+    return outcome;
+  };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: HALF_BUILT };
+  const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+  assert.deepEqual(result, { status: "stopped", gaveUp: `stopped giving back your old land (released so far: 1 plot): send move_things again; ${GAVE_UP_HALF_BUILT}` });
+  assert.equal(building.unfinished, null);
+});
+
+/** A second house of Dirk's, begun on the old home plot itself. */
+const ON_OLD_PLOT: UnfinishedHouse = { ...HALF_BUILT, kind: "wooden house", site: { door: { x: 3, y: 64, z: 3 }, facing: "north" } };
+
+test("two unfinished houses given up together are both named", async () => {
+  const world = trip({ areas: withSecondPlot() });
+  const { previous: _none, ...second } = ON_OLD_PLOT;
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: { ...HALF_BUILT, previous: second } };
+  const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(building.unfinished, null);
+  assert.match(detailOf(result), /; gave up your unfinished small medieval house at x=21 y=64 z=0 and your unfinished wooden house at x=3 y=64 z=3, on the land given back: they are no longer tracked, what stands there stays$/u);
+});
+
+test("an areas read that fails once the last plot is released does not keep the unfinished house there", async () => {
+  const world = trip({ areas: withSecondPlot() });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  world.runtime.unprotectRegion = async (regionId) => {
+    const outcome = await release(regionId);
+    if (regionId === 1) world.runtime.protectedRegions = async () => { throw new Error("bot data is down"); };
+    return outcome;
+  };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: HALF_BUILT };
+  const result = await runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).endsWith(GAVE_UP_HALF_BUILT), detailOf(result));
+  assert.equal(building.unfinished, null);
+});
+
+test("a door plot released with its answer cut and no read after it: the next trip finishes the house note", async () => {
+  const world = trip({ areas: rows() });
+  const release = world.runtime.unprotectRegion.bind(world.runtime);
+  const read = world.runtime.protectedRegions;
+  world.runtime.unprotectRegion = async (regionId) => {
+    await release(regionId);
+    world.runtime.protectedRegions = async () => { throw new Error("bot data is down"); };
+    throw new Error("the answer was lost");
+  };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: ON_OLD_PLOT };
+  const step = () => runStep(stepSchema.parse({ skill: "move_things" }), { ...world.context, building });
+  const first = await step();
+  assert.equal(first.status, "failed", detailOf(first));
+  assert.equal(building.unfinished, ON_OLD_PLOT, "not known to be released");
+
+  world.runtime.protectedRegions = read;
+  const second = await step();
+  assert.deepEqual(second, { status: "done", detail: "gave up your unfinished wooden house at x=3 y=64 z=3, on the land given back: it is no longer tracked, what stands there stays" });
+  assert.equal(building.unfinished, null);
 });

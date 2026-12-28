@@ -12,7 +12,7 @@ import { createVillage } from "./controller.ts";
 import { landBoxes, onVillageLand, villageMembers, writeMemberHouses } from "./land.ts";
 import { VillageRows } from "./rows.ts";
 import { agreed, AYLA_DOOR, claimAt, DIM, DIRK_DOOR, friends, homeAt, World, type Villager } from "./village-fixtures.test.ts";
-import { wallSite } from "./wall-read.ts";
+import { wallSite } from "./wall-site.ts";
 
 /** Where the mover builds: south of the host's home, its normal home's plot touching the host's normal one. */
 const BESIDE: Position = { x: 0, y: 64, z: 21 };

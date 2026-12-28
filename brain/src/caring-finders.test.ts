@@ -363,6 +363,24 @@ test("the old house's need names at most three kinds of its things, the most fir
 const OLD_DOOR = { x: 0, y: 64, z: 0 };
 const NEW_DOOR = { x: 200, y: 64, z: 0 };
 
+// A claimed house may have nowhere to put a load (`homeLack`): the need must not promise one comes home.
+test("caringFor's old-house need says at a claimed home, one with no plan, that it may take no load", async () => {
+  const textAt = async (house: HomeRecord["house"]) => {
+    const runtime = new FakeRuntime();
+    const persona = testPersona();
+    const memory = new AgentMemory({ runtime, log: () => undefined, persona }, new Body(runtime, () => undefined, INSTANT_TYPING));
+    memory.home = { ...homeAt(NEW_DOOR), moved: true, house };
+    memory.areas.push(plotRow(1, "home", OLD_DOOR, persona.username), { ...plotRow(2, "home", NEW_DOOR, persona.username), landId: 2 });
+    const note: HaulNote = { kind: "haul", oldDoor: OLD_DOOR, carried: [], released: { doors: [], centres: [] } };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, haulNote: () => note };
+    const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: persona.username, village }, snapshotWith([]), 1);
+    return needs.find((entry) => entry.kind === "old_home")?.text;
+  };
+  const { template: _template, size: _size, style: _style, ...claimed } = homeAt(NEW_DOOR).house;
+  assert.equal(await textAt(claimed), `${OLD_LAND_TEXT}; move_things says what to do if your claimed house cannot take a load`);
+  assert.equal(await textAt(homeAt(NEW_DOOR).house), OLD_LAND_TEXT);
+});
+
 test("caringFor finds the old house's need only with a moved home, a noted old door and old land in this dimension (plan 2026-12-23-collab-s2b-needs Task 16)", async () => {
   const oldNeed = async (home: HomeRecord, oldDoor: Position | null | undefined, dimension = "overworld") => {
     const runtime = new FakeRuntime();
