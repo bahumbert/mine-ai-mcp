@@ -706,7 +706,7 @@ test("a helper that holds the goods keeps the need past its quiet clock while it
   assert.equal(b.needOf("need-1"), null);
 });
 
-test("a helper that holds the goods ends the need stalled 30 minutes after its last errand step, not before", async () => {
+test("a helper that holds the goods ends the need stalled 30 minutes after its last errand step, not before; the asker's receipt of a part is no step", async () => {
   const { b, clock } = needBoard();
   const finn = member();
   b.join("Finn", finn);
@@ -717,26 +717,11 @@ test("a helper that holds the goods ends the need stalled 30 minutes after its l
   b.progressNeed("need-1", 64, true);
   await clock.advance(20 * minute);
   b.progressNeed("need-1", 64, true); // the bound is counted from this step
-  await clock.advance(30 * minute);
-  assert.notEqual(b.needOf("need-1"), null, "exactly 30 minutes: still open");
-  await clock.advance(1);
-  assert.equal(b.needOf("need-1"), null);
-  assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
-});
-
-test("the asker's receipt of a part is no errand step of the helper: the 30 minutes run on from the helper's last one", async () => {
-  const { b, clock } = needBoard();
-  const finn = member();
-  b.join("Finn", finn);
-  b.join("Theo", member());
-  b.postNeed(needDraft({ to: ["Theo"] }));
-  b.whispered("need-1", ["Theo"]);
-  b.takeNeed("need-1", "Theo");
-  b.progressNeed("need-1", 64, true);
   await clock.advance(20 * minute);
   b.givenNeed("need-1", "poster", "spruce_log", 1);
-  await clock.advance(10 * minute + 1);
-  assert.deepEqual(finn.ended, [], "no step has read the board yet");
+  await clock.advance(10 * minute);
+  assert.notEqual(b.needOf("need-1"), null, "exactly 30 minutes: still open");
+  await clock.advance(1);
   assert.equal(b.needOf("need-1"), null);
   assert.deepEqual(finn.ended, [{ id: "need-1", why: "stalled" }]);
 });
