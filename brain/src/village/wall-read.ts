@@ -92,9 +92,13 @@ function unitsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][], comp
   return [...lines, ...gates, ...inner];
 }
 
+/** The keys a unit's last try is kept under. A run's are apart: a run of one column would else share its column's key. */
+function triedKeys(unit: Unit): string[] {
+  return unit.kind === "run" ? [`inner ${runColumnsOf(unit.columns)}`] : unit.columns.map(columnKey);
+}
+
 function triedOf(unit: Unit, memo: WallMemo): number {
-  if (unit.kind === "run") return memo.tried.get(runColumnsOf(unit.columns)) ?? 0;
-  return Math.min(...unit.columns.map((column) => memo.tried.get(columnKey(column)) ?? 0));
+  return Math.min(...triedKeys(unit).map((key) => memo.tried.get(key) ?? 0));
 }
 
 /** Never read line units, then never read inner runs, then the unread longest, then the nearest (spec D5). */
@@ -107,8 +111,7 @@ function rankOf(unit: Unit, memo: WallMemo, at: Position): [number, number, numb
 /** Reads one unit into the memo; false when the call failed or a part of it is not loaded. */
 async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit: Unit, lightForms: ReadonlySet<string>, edges: ReadonlySet<string>): Promise<boolean> {
   const box = boxOfUnit(site, unit.columns);
-  const keys = unit.kind === "run" ? [runColumnsOf(unit.columns)] : unit.columns.map(columnKey);
-  for (const key of keys) memo.tried.set(key, memo.seq);
+  for (const key of triedKeys(unit)) memo.tried.set(key, memo.seq);
   const read = await source.blocksIn(box.min, box.max).catch(() => undefined);
   if (read === undefined) return false;
   if (unit.kind === "run") return keepRun(read, site, unit, memo, edges);

@@ -28,7 +28,7 @@ export type WallMemo = {
   readonly opens: Map<string, OpenRecord>;
   /** The noted cells of the inner columns (spec D9). */
   readonly old: OldKept;
-  /** The pass number of the last attempt at each column or run ({@link runColumnsOf}; 0 or absent: never tried). */
+  /** The pass number of the last attempt at each column (its key) or run (`inner `, then {@link runColumnsOf}); 0 or absent: never tried. */
   readonly tried: Map<string, number>;
   seq: number;
   /** The monotonic time of the last pass; absent after {@link markWallStale}. */
