@@ -4,7 +4,7 @@ import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { CarriedStack, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { keepLastOfKind } from "./drop-items.ts";
+import { keepLastOfKind, oneEntryPerItem } from "./drop-items.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { ActOutcome } from "../body.ts";
 import { GO_TO_RANGE, navigateInput } from "./positions.ts";
@@ -60,14 +60,8 @@ export function itemsToStore(items: readonly { item: string; count?: number | un
  * goods). Entries of one item are judged together: owed 5 of 8 carried, entries 2 and 3 store 3 in all.
  */
 export function sparedEntries(owed: readonly OwedItem[], items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number | undefined }[]; kept: string[] } {
-  const merged = new Map<string, { item: string; count?: number | undefined }>();
-  for (const entry of items) {
-    const prior = merged.get(entry.item);
-    const count = prior === undefined ? entry.count : prior.count === undefined || entry.count === undefined ? undefined : prior.count + entry.count;
-    merged.set(entry.item, { item: entry.item, count });
-  }
   // An item not carried is passed on uncut: `itemsToStore` names it ("you carry no ..."), where a "kept 0" line would hide that.
-  const cut = [...merged.values()].map((entry) => (carriedOf(inventory, entry.item) === 0 ? { entry, kept: null } : spareEntry(owed, inventory, entry, "store")));
+  const cut = oneEntryPerItem(items).map((entry) => (carriedOf(inventory, entry.item) === 0 ? { entry, kept: null } : spareEntry(owed, inventory, entry, "store")));
   return { entries: cut.flatMap((spare) => (spare.entry === null ? [] : [spare.entry])), kept: cut.flatMap((spare) => (spare.kept === null ? [] : [spare.kept])) };
 }
 
