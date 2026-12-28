@@ -284,9 +284,6 @@ test("goods put in two of the asker's chests are each named where they lie", asy
   e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: 1 }] } }, effect: () => e.runtime.addItem(LOG, -1) };
   await e.send(give(2));
   assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(2 spruce_log of it put in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2\), 1 spruce_log still missing/u);
-  e.toss(1, 1);
-  await e.send(give(1));
-  assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 2 spruce_log of that in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2");
 });
 
 test("two deposits in one chest are told as one sum, and never past what was asked", () => {

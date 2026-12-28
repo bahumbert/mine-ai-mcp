@@ -55,19 +55,6 @@ test("an asker its helper has not listed for more than two minutes ends the need
   assert.deepEqual(errandEnd(), [["failed", `the ask of "Ayla" is over: they were out of the game for more than 2 min; anything you still carry for it is yours`]]);
 });
 
-test("an asker listed again within two minutes keeps the need, and a later absence is counted from its own start", async () => {
-  const { listsAyla, after, open } = dirkHoldsForAyla();
-  listsAyla(false);
-  await after(MINUTE);
-  listsAyla(true);
-  await after(10 * MINUTE);
-  listsAyla(false);
-  await after(2 * MINUTE);
-  assert.notEqual(open(), null);
-  await after(1);
-  assert.equal(open(), null);
-});
-
 // The helper's step may run for many minutes: its relations poll is what keeps reading who is in the game.
 test("the helper's poll reads who is in the game while the need is its to fetch, so one absent status ends nothing", async () => {
   const { world, dirk, listsAyla, after, open } = dirkHoldsForAyla();

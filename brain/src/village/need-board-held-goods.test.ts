@@ -38,11 +38,12 @@ test("a taken need ends lapsed once the poster no longer counts its taker a part
   }
 });
 
-/** Finn's need of 4 spruce_log and 2 stone, taken by Theo, who carries it all; `here`: whether Finn's status lists Theo. */
-function heldByTheo(here: { listed: boolean }) {
+/** Finn's need of 4 spruce_log and 2 stone, taken by Theo, who carries it all; `here`: whether the other side's status lists the `away` one. */
+function heldByTheo(here: { listed: boolean }, away: "helper" | "asker" = "helper") {
   const made = needBoard();
-  made.b.join("Finn", { ...member(), sees: () => here.listed });
-  made.b.join("Theo", member());
+  const watching = { ...member(), sees: () => here.listed };
+  made.b.join("Finn", away === "helper" ? watching : member());
+  made.b.join("Theo", away === "asker" ? watching : member());
   made.b.postNeed(needDraft({ to: ["Theo"], items: [...gained("spruce_log", 4), ...gained("stone", 2)] }));
   made.b.whispered("need-1", ["Theo"]);
   made.b.takeNeed("need-1", "Theo");
@@ -99,19 +100,23 @@ for (const { given, undone } of [{ given: 0, undone: true }, { given: 1, undone:
   });
 }
 
-test("a helper back within two minutes keeps the need, and a later absence is counted from its own start", async () => {
-  const here = { listed: false };
-  const { b, clock } = heldByTheo(here);
-  b.lapse();
-  await clock.advance(minute);
-  here.listed = true;
-  b.lapse();
-  await clock.advance(10 * minute);
-  here.listed = false;
-  b.lapse();
-  await clock.advance(2 * minute);
-  assert.notEqual(b.needOf("need-1"), null);
-});
+for (const away of ["helper", "asker"] as const) {
+  test(`the ${away} back within two minutes keeps the need, and a later absence is counted from its own start`, async () => {
+    const here = { listed: false };
+    const { b, clock } = heldByTheo(here, away);
+    b.lapse();
+    await clock.advance(minute);
+    here.listed = true;
+    b.lapse();
+    await clock.advance(10 * minute);
+    here.listed = false;
+    b.lapse();
+    await clock.advance(2 * minute);
+    assert.notEqual(b.needOf("need-1"), null);
+    await clock.advance(1);
+    assert.equal(b.needOf("need-1"), null);
+  });
+}
 
 test("what a helper that left had put at the asker's feet is still awaited", async () => {
   const here = { listed: true };
