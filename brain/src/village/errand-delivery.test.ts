@@ -11,6 +11,7 @@ import { errandOf, give, LOG, MIN, type ErrandSetup } from "./errand-fixtures.te
 import { handOver, type GiveStep } from "./errand-hand-over.ts";
 import { openNeedText } from "./help-notice.ts";
 import { cameSoFar } from "./need.ts";
+import { AYLA_DOOR, DIRK_DOOR, plotRow, villager, World } from "./village-fixtures.test.ts";
 
 const MOVING = "[DROP_RECIPIENT_MOVING] Ayla did not stand still within 2 blocks for 10 s; nothing was tossed. Hand over again once they stop.";
 const detailOf = (result: { readonly status: string; readonly detail?: string }): string => result.detail ?? "";
@@ -271,6 +272,46 @@ test("an open need with a part in a deposit nobody counted and a part still owed
   e.board.givenNeed("n1", "taker", LOG, 1);
   e.board.unsureNeed(e.need()!, { x: 2, y: 64, z: 2, dimension: "overworld" }, LOG, 1);
   assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /ago; 1 spruce_log came, 2 spruce_log still missing; "Theo" may have put 1 spruce_log in your chest at 2 64 2: the deposit was not counted; "Theo" said yes and is fetching it\./u);
+});
+
+const FAR_CHEST = { x: 20, y: 64, z: 2 } as const;
+
+test("goods put in two of the asker's chests are each named where they lie", async () => {
+  const chests = [CHEST, FAR_CHEST];
+  const e = withChest(4, 2, { peer: { chestFor: async () => chests.shift() ?? null } });
+  e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] }, { status: "failed", error: MOVING, dropped: [] });
+  await e.send(give(4));
+  e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: 1 }] } }, effect: () => e.runtime.addItem(LOG, -1) };
+  await e.send(give(2));
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(2 spruce_log of it put in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2\), 1 spruce_log still missing/u);
+  e.toss(1, 1);
+  await e.send(give(1));
+  assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 2 spruce_log of that in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2");
+});
+
+test("two deposits in one chest are told as one sum, and never past what was asked", () => {
+  const e = errandOf(4, 4);
+  e.board.storedNeed(e.need()!, { ...CHEST, dimension: "minecraft:overworld" }, LOG, 1);
+  e.board.storedNeed(e.need()!, { ...CHEST, dimension: "overworld" }, LOG, 2);
+  assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(3 spruce_log of it put in your chest at 2 64 2\)/u);
+  e.board.storedNeed(e.need()!, { ...FAR_CHEST, dimension: "overworld" }, LOG, 9);
+  assert.equal(e.helped(), "fetched 4 spruce_log for you, and put 3 spruce_log of that in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2");
+});
+
+test("goods that uncounted deposits may hold are named in each chest, while the need is open and when it ends", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  villager(world, "Dirk", { door: DIRK_DOOR });
+  ayla.memory.areas.push(plotRow(300, "home", DIRK_DOOR, "Dirk", { village: true })); // a partner of Ayla
+  world.board.postNeed({ id: "n1", poster: "Ayla", items: [{ item: LOG, count: 4 }], activity: "woodcutting", to: ["Dirk"], bounds: { answerMs: 2 * MIN, startMs: 10 * MIN, quietMs: 15 * MIN } });
+  world.board.whispered("n1", ["Dirk"]);
+  world.board.takeNeed("n1", "Dirk");
+  world.board.unsureNeed(world.board.needOf("n1")!, { ...CHEST, dimension: "overworld" }, LOG, 1);
+  world.board.unsureNeed(world.board.needOf("n1")!, { ...FAR_CHEST, dimension: "overworld" }, LOG, 2);
+  const where = "1 spruce_log in your chest at 2 64 2 and 2 spruce_log in your chest at 20 64 2";
+  assert.match(openNeedText(world.board.needOf("n1")!, world.time, "overworld"), new RegExp(`"Dirk" may have put ${where}: those deposits were not counted`, "u"));
+  world.board.endNeed("n1", "cancelled");
+  assert.equal(ayla.told.at(-1), `"Dirk" may have put ${where}: those deposits were not counted, so nobody has seen whether they are there.`);
 });
 
 /** The next deposit moves `count` logs out of the bag, and neither it nor any look at the chest gets an answer. */

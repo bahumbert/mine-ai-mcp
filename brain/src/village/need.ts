@@ -6,7 +6,7 @@ import type { Activity } from "../activities.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { describeItemList } from "../actions.ts";
 import type { Spot } from "../give-result.ts";
-import type { ItemCount, Position } from "../runtime-client.ts";
+import type { ItemCount } from "../runtime-client.ts";
 
 /** Why a need ended. `stalled`: the helper held the goods and took no errand step for {@link HELD_IDLE_MS}. `poster_left`:
  *  the taker has not seen the poster in the game for {@link SIDE_AWAY_MS}. */
@@ -31,6 +31,12 @@ export interface NeedDraft {
   /** The members the need is asked of, before any whisper is refused. */
   readonly to: readonly string[];
   readonly bounds: NeedBounds;
+}
+
+/** Goods a taker put, or may have put, in one of the poster's chests. */
+export interface ChestGoods {
+  readonly at: Spot;
+  readonly items: readonly ItemCount[];
 }
 
 /**
@@ -62,10 +68,10 @@ export interface Need extends NeedDraft {
   readonly atFeetAt?: Spot;
   readonly atFeetSince?: number;
   readonly atFeetAge?: number | undefined;
-  /** The poster's own chest the taker put items in, when the poster was not there to take them, and what it put there. */
-  readonly chest?: { readonly at: Position; readonly items: readonly ItemCount[] };
-  /** What a deposit nobody counted may have put in the poster's chest: not given, and not asked of the taker again ({@link stillToGive}). */
-  readonly unsure?: { readonly at: Position; readonly items: readonly ItemCount[] };
+  /** The poster's own chests the taker put items in, when the poster was not there to take them, and what it put in each. */
+  readonly chests?: readonly ChestGoods[];
+  /** What deposits nobody counted may have put in the poster's chests: not given, and not asked of the taker again ({@link stillToGive}). */
+  readonly unsure?: readonly ChestGoods[];
   /** The taker's errand is over with items still lying: the need ends once they are picked up or gone. */
   readonly givenUp?: true;
   /** Since when the poster's status has not listed the taker; absent while it does ({@link notedAway}). */
@@ -195,7 +201,7 @@ export function countOf(list: readonly ItemCount[], item: string): number {
 
 /** What of `item` the taker put in the poster's chest: it never shows in the poster's bag as something that came. */
 export function storedOf(need: Need, item: string): number {
-  return countOf(need.chest?.items ?? [], item);
+  return inChests(need.chests, item);
 }
 
 /** What either side reports given of `item` hand to hand, the higher of the two (the poster's bag shows this much). */
@@ -215,7 +221,7 @@ export function cameSoFar(need: Need): ItemCount[] {
 
 /** What of the need neither side has reported given, nor may lie in the poster's chest from a deposit nobody counted. */
 export function stillOwed(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) - countOf(need.unsure?.items ?? [], item) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - givenOf(need, item) - inChests(need.unsure, item) })).filter(({ count }) => count > 0);
 }
 
 /**
@@ -236,38 +242,41 @@ export function lyingAtFeet(need: Need): ItemCount[] {
 
 /** What of the need the taker has still to hand over: neither given, left at the poster's feet nor maybe in its chest. */
 export function stillToGive(need: Need): ItemCount[] {
-  return need.items.map(({ item, count }) => ({ item, count: count - countOf(need.unsure?.items ?? [], item) -Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
+  return need.items.map(({ item, count }) => ({ item, count: count - inChests(need.unsure, item) - Math.max(givenOf(need, item), storedOf(need, item) + countOf(need.dueAtFeet ?? [], item)) })).filter(({ count }) => count > 0);
 }
 
 /** The need with `count` more of `item` that may be in the poster's chest at `at`, never past the need's count. */
-export function withUnsure(need: Need, at: Position, item: string, count: number): Need {
-  const items = need.unsure?.items ?? [];
-  return { ...need, unsure: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
+export function withUnsure(need: Need, at: Spot, item: string, count: number): Need {
+  return { ...need, unsure: withMoreAt(need, need.unsure ?? [], at, item, count) };
 }
 
-/** What came (and how much of it is in the poster's chest) with what is still missing; empty when nothing came. */
+/** What came (and how much of it is in the poster's chests) with what is still missing; empty when nothing came. */
 export function cameText(need: Need): string {
   const came = cameSoFar(need);
   if (came.length === 0) return "";
-  const { chest } = need;
-  const stored = chest === undefined ? "" : ` (${describeItemList(chest.items)} of it put in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z})`;
+  const stored = need.chests === undefined ? "" : ` (${inChestsText(need.chests, " of it put")})`;
   const owed = stillOwed(need);
   const missing = owed.length === 0 ? "" : `, ${describeItemList(owed)} still missing`;
   return `${describeItemList(came)} came${stored}${missing}`;
 }
 
-/** {@link cameText}, then what a deposit nobody counted may have put in the poster's chest, to follow the items asked for. */
+/** {@link cameText}, then what deposits nobody counted may have put in the poster's chests, to follow the items asked for. */
 export function progressText(need: Need): string {
   const { unsure } = need;
-  const uncounted = unsure === undefined ? "" : `${JSON.stringify(need.taker)} may have put ${describeItemList(unsure.items)} in your chest at ${unsure.at.x} ${unsure.at.y} ${unsure.at.z}: the deposit was not counted`;
+  const deposits = unsure !== undefined && unsure.length > 1 ? "those deposits were" : "the deposit was";
+  const uncounted = unsure === undefined ? "" : `${JSON.stringify(need.taker)} may have put ${inChestsText(unsure)}: ${deposits} not counted`;
   return [cameText(need), uncounted].filter((text) => text !== "").join("; ");
 }
 
 /** Why the taker's help scores, as its score event records it. */
 export function helpedText(need: Need): string {
-  const { chest } = need;
-  const stored = chest === undefined ? "" : `, and put ${describeItemList(chest.items)} of that in your chest at ${chest.at.x} ${chest.at.y} ${chest.at.z}`;
+  const stored = need.chests === undefined ? "" : `, and put ${inChestsText(need.chests, " of that")}`;
   return `fetched ${describeItemList(cameSoFar(need))} for you${stored}`;
+}
+
+/** Each chest's goods where they lie, as "3 oak_log in your chest at x y z and ..."; `first` follows the first count. */
+export function inChestsText(chests: readonly ChestGoods[], first = ""): string {
+  return chests.map(({ at, items }, n) => `${describeItemList(items)}${n === 0 ? first : ""} in your chest at ${at.x} ${at.y} ${at.z}`).join(" and ");
 }
 
 /** The list with `item` raised to `count` when that is higher than it was, never past the need's count for the item. */
@@ -280,9 +289,23 @@ export function raiseCount(need: Need, list: readonly ItemCount[], item: string,
 }
 
 /** The need with `count` more of `item` in the poster's chest at `at`, never past the need's count. */
-export function putInChest(need: Need, at: Position, item: string, count: number): Need {
-  const items = need.chest?.items ?? [];
-  return { ...need, chest: { at, items: raiseCount(need, items, item, countOf(items, item) + count) } };
+export function putInChest(need: Need, at: Spot, item: string, count: number): Need {
+  return { ...need, chests: withMoreAt(need, need.chests ?? [], at, item, count) };
+}
+
+/** The total of `item` over `chests`. */
+function inChests(chests: readonly ChestGoods[] | undefined, item: string): number {
+  return (chests ?? []).reduce((sum, chest) => sum + countOf(chest.items, item), 0);
+}
+
+/** `chests` with `count` more of `item` in the one at `at`, never past the need's count over all of them. */
+function withMoreAt(need: Need, chests: readonly ChestGoods[], at: Spot, item: string, count: number): ChestGoods[] {
+  const here = chests.findIndex((chest) => chest.at.x === at.x && chest.at.y === at.y && chest.at.z === at.z && sameDimension(chest.at.dimension, at.dimension));
+  const held = chests[here]?.items ?? [];
+  const room = countOf(need.items, item) - inChests(chests, item);
+  const items = raiseCount(need, held, item, countOf(held, item) + Math.min(count, room));
+  if (items.length === 0) return [...chests];
+  return here < 0 ? [...chests, { at, items }] : chests.with(here, { at: chests[here]!.at, items });
 }
 
 /**

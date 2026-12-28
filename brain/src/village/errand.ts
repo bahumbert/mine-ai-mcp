@@ -15,7 +15,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { carriedOf } from "../relations/items.ts";
 import { band } from "../relations/score.ts";
 import type { Band } from "../relations/types.ts";
-import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "./board.ts";
 import type { VillageController } from "./controller.ts";
@@ -23,7 +23,7 @@ import { countHandOver, handOver, told } from "./errand-hand-over.ts";
 import { askHelpForm, coveredWork, isPartner, quoted, type HelpHost } from "./help.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { villageMembers } from "./land.ts";
-import { cameSoFar, cameText, endedUndone, givenOf, HELD_IDLE_MS, helpedText, lyingAtFeet, partGiven, SIDE_AWAY_MS, stillOwed, stillToGive, type Need, type NeedEnd } from "./need.ts";
+import { cameSoFar, cameText, endedUndone, givenOf, HELD_IDLE_MS, helpedText, inChestsText, lyingAtFeet, partGiven, SIDE_AWAY_MS, stillOwed, stillToGive, type ChestGoods, type Need, type NeedEnd } from "./need.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 
 const MINUTE_MS = 60_000;
@@ -93,7 +93,7 @@ export class NeedPart {
     this.notes.noteCovered(need, why);
     if (why === "stalled") this.deps.memory.rememberOwnOutcome(stalledText(need));
     if (why === "poster_left") this.deps.memory.rememberOwnOutcome(posterLeftText(need));
-    if (why !== "delivered" && need.unsure !== undefined) this.tellUncounted(need.taker!, need.unsure.at, need.unsure.items);
+    if (why !== "delivered" && need.unsure !== undefined) this.tellUncounted(need.taker!, need.unsure);
     if (need.taker === null || (why !== "delivered" && !partGiven(need))) return;
     this.deps.helped?.(need.taker, helpedText(need));
     this.deps.paid?.(need.taker, cameSoFar(need).map(({ item }) => item));
@@ -104,11 +104,12 @@ export class NeedPart {
    * (one known before is told at the end, {@link ended}).
    */
   journalled({ event, id, by, spot, items }: NeedJournalEvent): void {
-    if (event === "need_uncounted" && this.endings.has(id)) this.tellUncounted(by!, spot!, items!);
+    if (event === "need_uncounted" && this.endings.has(id)) this.tellUncounted(by!, [{ at: spot!, items: items! }]);
   }
 
-  private tellUncounted(taker: string, at: Position, items: readonly ItemCount[]): void {
-    this.deps.memory.rememberOwnOutcome(`${quoted([taker])} may have put ${describeItemList(items)} in your chest at ${at.x} ${at.y} ${at.z}: that deposit was not counted, so nobody has seen whether they are there.`);
+  private tellUncounted(taker: string, deposits: readonly ChestGoods[]): void {
+    const uncounted = deposits.length > 1 ? "those deposits were" : "that deposit was";
+    this.deps.memory.rememberOwnOutcome(`${quoted([taker])} may have put ${inChestsText(deposits)}: ${uncounted} not counted, so nobody has seen whether they are there.`);
   }
 
   /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
