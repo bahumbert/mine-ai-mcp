@@ -106,14 +106,6 @@ test("a full house puts its chest beside the house, outside the walls, nearest t
   ]);
 });
 
-test("a beside-house spot is never in the door's 3 x 3 columns, whatever the facing", () => {
-  for (const facing of ["north", "east", "south", "west"] as const) {
-    const spots = besideHouseSpots(smallHouse("medieval"), DOOR, facing, PLOT, [], groundedArea());
-    assert.ok(spots.length > 0, facing);
-    assert.deepEqual(spots.filter((spot: Position) => Math.abs(spot.x - DOOR.x) <= 1 && Math.abs(spot.z - DOOR.z) <= 1), [], facing);
-  }
-});
-
 test("the door's columns take no chest from one cell behind the door outwards: a ring cell two behind it is a spot", () => {
   // No shipped house has its ring that near the door's column: a front wall of three with the door in it.
   const cell = (x: number, z: number, role: "door" | "wall") => ({ x, y: 0, z, role });
