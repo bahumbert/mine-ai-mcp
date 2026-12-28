@@ -6,9 +6,10 @@ import { TEMPLATES } from "./building/templates.ts";
 import type { WorkInput } from "./mind.ts";
 import { personaSkills, type Persona } from "./persona.ts";
 import { offeredLines, type OfferedLines } from "./prompt-parts.ts";
-import { freeUsage, warehouseUsage } from "./village/build-as.ts";
+import { freeUsage } from "./village/free-house.ts";
 import { moveUsage } from "./village/move.ts";
 import { claimUsage } from "./village/offer.ts";
+import { warehouseUsage } from "./village/warehouse-build.ts";
 import { storeUsage } from "./village/warehouse.ts";
 
 /**

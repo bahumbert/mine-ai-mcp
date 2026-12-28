@@ -7,7 +7,7 @@ import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
-import type { VillageWarehouse } from "../village/build-as.ts";
+import type { VillageWarehouse } from "../village/warehouse-build.ts";
 import { plotBox, plotGap } from "../../../src/world/plots.ts";
 import { plotRow } from "../village/village-fixtures.test.ts";
 import { ownSiteRule, replacedHouseNote } from "./new-site.ts";

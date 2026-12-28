@@ -25,7 +25,7 @@ import { findOpportunities, type Opportunity, type OpportunityFacts } from "../o
 import type { BlockCell, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
 import { hiddenByMove, unfinishedHiddenByMove, type MoveFacts, type PendingVillageMove } from "../village/move.ts";
-import type { VillageWarehouse } from "../village/build-as.ts";
+import type { VillageWarehouse } from "../village/warehouse-build.ts";
 import type { HaulNote } from "../village/notes.ts";
 import { housesLeftBehind, oldLand, readOldChests } from "../village/old-land.ts";
 import type { AgentMemory } from "./agent-memory.ts";

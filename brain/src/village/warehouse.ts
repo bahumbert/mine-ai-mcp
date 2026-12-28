@@ -10,7 +10,7 @@ import { freeInventory, type OwedItem } from "../relations/items.ts";
 import type { BotRuntime, CarriedStack, ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { keepLastOfKind } from "../skills/drop-items.ts";
-import type { VillageWarehouse } from "./build-as.ts";
+import type { VillageWarehouse } from "./warehouse-build.ts";
 import type { Need } from "./need.ts";
 import type { WarehouseNote } from "./places-note.ts";
 
