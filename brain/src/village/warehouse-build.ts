@@ -17,7 +17,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse, ownWordTime, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -106,10 +106,16 @@ export class BuilderWarehouse implements VillageWarehouse {
     return note !== null && isSameWarehouse(note, { door, builder: this.deps.self }) ? note : null;
   }
 
+  /** When a new word of this bot's own warehouse is told: wall time, saved and compared between bots ({@link ownWordTime}). */
+  private wordTime(): number {
+    const { self, memory: { villagePlaces, villageWarehouseEnded }, wallNow } = this.deps;
+    return ownWordTime(self, villagePlaces, villageWarehouseEnded, (wallNow ?? Date.now)());
+  }
+
   reserved(told: WarehouseTold, dimension?: string): void {
     const own = this.ownAt(told.door);
-    // A resume keeps when its plot was first reserved. Wall time: saved, and compared between bots.
-    const begun = own?.begun ?? (this.deps.wallNow ?? Date.now)();
+    // A resume keeps when its plot was first reserved.
+    const begun = own?.begun ?? this.wordTime();
     // Resumed after it was told ready (a stop at its sign): it stays ready, with what it stores.
     const stands = own?.ready === true ? { ready: true, stock: own.stock ?? [], ...(own.stockAt !== undefined && { stockAt: own.stockAt }) } : {};
     this.rows.keep(warehouseNoteOf({ ...told, ...stands, begun }, "built", dimension), null);
@@ -125,8 +131,8 @@ export class BuilderWarehouse implements VillageWarehouse {
   released(door: Position): void {
     // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
     // hold one it no longer notes. Another's noted stays. The end says when it was released, not the `begun` a note holds:
-    // it covers every one begun there before now (wall time, as `begun` is).
-    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: (this.deps.wallNow ?? Date.now)() });
+    // it covers every one begun there before now.
+    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: this.wordTime() });
     this.endJob();
   }
 

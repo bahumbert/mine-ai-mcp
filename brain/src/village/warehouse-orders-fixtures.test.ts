@@ -10,7 +10,7 @@ import { BUILDER_TASTES, detail } from "./build-as-fixtures.test.ts";
 import type { WarehouseTold } from "./card.ts";
 import type { WarehouseNote } from "./places-note.ts";
 import { DIM, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
-import { startWarehouse } from "./warehouse-build.ts";
+import { startWarehouse, turnedUpWarehouseRefusal } from "./warehouse-build.ts";
 import { usableWarehouse } from "./warehouse.ts";
 
 const STEPS = 30;
@@ -22,19 +22,28 @@ export interface Setting {
   readonly name: string;
   readonly leaving: boolean;
   readonly restarts: boolean;
+  /**
+   * The events of the second look as well: the wall clock set back, a day passing in the middle, a fourth bot that joins
+   * the village late, and the second ask before a warehouse's plot is reserved. Apart, so the other settings' seeds keep
+   * what they draw.
+   */
+  readonly widened?: true;
 }
 
 export const SETTINGS = {
   stay: { name: "nobody leaves", leaving: false, restarts: false },
   leave: { name: "bots removed and added back", leaving: true, restarts: false },
   restart: { name: "bots removed and added back, with brain restarts", leaving: true, restarts: true },
+  widened: { name: "with a clock set back, a day in the middle and a late member", leaving: true, restarts: true, widened: true },
 } as const satisfies Record<string, Setting>;
+
+const DAY_MS = 1_440 * 60_000;
 
 /** One event: what happens, to whom, and a number that picks among its ways (a door, a teller, a chat on the way). */
 export type Op = readonly [kind: string, name: string, pick: number];
 
-const kindsOf = ({ leaving, restarts }: Setting) => ["start", "start", "reserve", "reserve", "reserve", "finish", "finish", "stop", "resume", "status", "status", "status", "status", "chat", "chat", "store", "release", "release", "abandon", "refuse",
-  ...(leaving ? ["remove", "back", "back", "begin", "begin"] : []), ...(restarts ? ["restart"] : [])];
+const kindsOf = ({ leaving, restarts, widened }: Setting) => ["start", "start", "reserve", "reserve", "reserve", "finish", "finish", "stop", "resume", "status", "status", "status", "status", "chat", "chat", "store", "release", "release", "abandon", "refuse",
+  ...(leaving ? ["remove", "back", "back", "begin", "begin"] : []), ...(restarts ? ["restart"] : []), ...(widened ? ["clock", "day", "join", "join"] : [])];
 
 /** The events of one seed (mulberry32); one that cannot be now is skipped by the run. */
 function* drawn(seed: number, names: readonly string[], setting: Setting): Generator<Op> {
@@ -79,6 +88,9 @@ interface Seat {
 
 interface Run {
   readonly names: readonly string[];
+  readonly setting: Setting;
+  /** The bot not yet a member of the village: it gets the cards all the same, and holds no row. Null once it joined. */
+  outsider: string | null;
   world: World;
   truth: Standing[];
   readonly seats: Map<string, Seat>;
@@ -136,11 +148,15 @@ function rejoin(run: Run, name: string): void {
   bot.controller.load(kept.village, kept);
 }
 
+/** What a build of `name`'s reads of its village. */
+function contextOf(run: Run, name: string): SkillContext {
+  const { bot } = seatOf(run, name);
+  return { villageMove: bot.controller, areas: bot.memory.areas, self: name, building: bot.memory.building } as unknown as SkillContext;
+}
+
 /** Why `name` may not start or resume the warehouse, or null with its job taken. */
 function refusal(run: Run, name: string, unfinished: UnfinishedHouse | null): string | null {
-  const { bot } = seatOf(run, name);
-  const context = { villageMove: bot.controller, areas: bot.memory.areas, self: name, building: bot.memory.building } as unknown as SkillContext;
-  const refused = startWarehouse(context, TEMPLATES.get("tithe-barn")!, { unfinished, resumed: unfinished, dimension: DIM });
+  const refused = startWarehouse(contextOf(run, name), TEMPLATES.get("tithe-barn")!, { unfinished, resumed: unfinished, dimension: DIM });
   return refused === null ? null : detail(refused);
 }
 
@@ -168,6 +184,11 @@ async function reserve(run: Run, name: string, pick: number): Promise<boolean> {
   const seat = seatOf(run, name);
   const { bot } = seat;
   if (seat.phase !== "walking") return false;
+  // The build's second ask, another's warehouse having come to be known on the walk.
+  if (run.setting.widened && turnedUpWarehouseRefusal(contextOf(run, name)) !== null) {
+    endStep(run, name);
+    return true;
+  }
   const free = run.names.flatMap((of) => [17, -17].map((z) => ({ ...home(of), z }))).filter((door) => !run.truth.some((other) => other.door.x === door.x && other.door.z === door.z));
   const door = free[pick % free.length]!;
   if ((await bot.runtime.protectPlot({ kind: "warehouse", centre: door, label: "house", reason: "", owner: name })).status === "failed") {
@@ -246,7 +267,7 @@ const ACTS: Readonly<Record<string, Act>> = {
  * (which it takes as standing once it notes nothing and the builder is in no list), and does not note it as unfinished.
  */
 function isHeard(run: Run, warehouse: Standing): boolean {
-  return run.names.filter((name) => name !== warehouse.builder).some((name) => {
+  return run.names.filter((name) => name !== warehouse.builder && name !== run.outsider).some((name) => {
     const { bot } = seatOf(run, name);
     const note = noteOf(bot);
     if (note !== null && key(note) === key(warehouse)) return note.ready === true;
@@ -264,11 +285,41 @@ function restart(run: Run): void {
   for (const seat of run.seats.values()) if (seat.on) Object.assign(seat, { on: false, queued: true });
 }
 
+/** A home row of `of`'s on the village land, as `bot`'s land holds it. */
+function memberRow(run: Run, bot: string, of: string): void {
+  seatOf(run, bot).bot.runtime.areas.push(plotRow(9000 + run.names.indexOf(of), "home", home(of), of, { village: true }));
+}
+
+/** The outsider becomes a member: its land holds the others' homes and theirs hold its own. False with none. */
+function join(run: Run): boolean {
+  const joiner = run.outsider;
+  if (joiner === null) return false;
+  run.outsider = null;
+  for (const name of run.names.filter((other) => other !== joiner)) {
+    memberRow(run, name, joiner);
+    memberRow(run, joiner, name);
+  }
+  return true;
+}
+
+/** An event of the whole village, not of one bot; false when it cannot be now. */
+const VILLAGE_ACTS: Readonly<Record<string, (run: Run, pick: number) => boolean | void>> = {
+  restart,
+  /** The wall clock goes back some hours; the monotonic one does not. */
+  clock: (run, pick) => { run.world.wall -= (1 + (pick % 6)) * 3_600_000; },
+  day: (run) => {
+    run.world.wall += DAY_MS;
+    run.world.time += DAY_MS;
+  },
+  join,
+};
+
 /** One event; false when it cannot be now. A step is decided on a status just read, as the agent reads one before it. */
 async function step(run: Run, [kind, name, pick]: Op): Promise<boolean | void> {
   run.world.wall += 30_000 + pick;
   run.world.time += 30_000 + pick;
-  if (kind === "restart") return restart(run);
+  const village = VILLAGE_ACTS[kind];
+  if (village) return village(run, pick);
   const seat = seatOf(run, name);
   if (seat.queued || (kind === "back" && !seat.on)) return rejoin(run, name);
   if (!seat.on || kind === "back" || (seat.begun && kind === "begin")) return false;
@@ -326,9 +377,9 @@ function wrongsOf(run: Run, name: string, dayPassed: boolean): string[] {
   return found;
 }
 
-/** What is wrong with the village as it now stands; nothing to say with fewer than two bots in the game. */
+/** What is wrong with the village as it now stands; nothing to say with fewer than two members in the game. */
 function check(run: Run, dayPassed: boolean): string[] {
-  const on = run.names.filter((name) => seatOf(run, name).on);
+  const on = run.names.filter((name) => seatOf(run, name).on && name !== run.outsider);
   if (on.length < 2) return [];
   const notes = on.map((name) => noteOf(seatOf(run, name).bot));
   const waits = !dayPassed && notes.some((note) => note && !note.ready && !on.includes(note.builder)); // a removed builder is awaited for a day
@@ -339,19 +390,29 @@ function check(run: Run, dayPassed: boolean): string[] {
   return [...found];
 }
 
-/** The village of `names`, each a member of every other's land. */
-function opened(names: readonly string[]): Run {
-  const run: Run = { names, world: newWorld(names), truth: [], seats: new Map() };
-  for (const name of names) seated(run, name, true).runtime.areas.push(...names.filter((other) => other !== name).map((other, index) => plotRow(9000 + index, "home", home(other), other, { village: true })));
+/** The village of `names`, each a member of every other's land; in a widened setting a fourth bot is not one yet. */
+function opened(names: readonly string[], setting: Setting): Run {
+  const outsider = setting.widened && names.length === NAMES.length ? names.at(-1)! : null;
+  const run: Run = { names, setting, outsider, world: newWorld(names), truth: [], seats: new Map() };
+  for (const name of names) seated(run, name, true);
+  const members = names.filter((name) => name !== outsider);
+  for (const name of members) for (const other of members) if (other !== name) memberRow(run, name, other);
   return run;
+}
+
+/** How a run is played: its setting, where the events that happened go, and what each state is told to. */
+export interface PlayOptions {
+  readonly setting?: Setting;
+  readonly done?: Op[];
+  readonly trace?: (state: string) => void;
 }
 
 /**
  * Plays `ops` until {@link STEPS} of them happened, lets the bots in the game read each other's cards and returns what is
- * then wrong; with a bot removed, two days later once more. `done` takes the events that happened, `trace` each state.
+ * then wrong; with a bot removed, two days later once more ({@link UNHEARD} alone does not stop it there).
  */
-export async function play(names: readonly string[], ops: Iterable<Op>, { done = [], trace }: { readonly done?: Op[]; readonly trace?: (state: string) => void } = {}): Promise<string[]> {
-  const run = opened(names);
+export async function play(names: readonly string[], ops: Iterable<Op>, { setting = SETTINGS.stay, done = [], trace }: PlayOptions = {}): Promise<string[]> {
+  const run = opened(names, setting);
   for (const op of ops) {
     if ((await step(run, op)) === false) continue;
     trace?.(show(run, op.join(" ")));
@@ -370,24 +431,24 @@ export async function play(names: readonly string[], ops: Iterable<Op>, { done =
   await rounds(run, 3);
   trace?.(show(run, "settled"));
   const first = check(run, false);
-  if (first.length > 0 || names.every((name) => seatOf(run, name).on)) return first;
-  for (const ms of [0, 2 * 1_440 * 60_000, 0]) {
+  if (first.some((wrong) => wrong !== UNHEARD) || names.every((name) => seatOf(run, name).on)) return first;
+  for (const ms of [0, 2 * DAY_MS, 0]) {
     run.world.time += ms;
     run.world.wall += ms;
     await rounds(run, 1);
   }
   await rounds(run, 3);
   trace?.(show(run, "two days later"));
-  return check(run, true).map((wrong) => `later: ${wrong}`);
+  return [...new Set([...first, ...check(run, true).map((wrong) => (wrong === UNHEARD ? wrong : `later: ${wrong}`))])];
 }
 
 /** The shortest order found that still shows `wrong`: runs of 4 events or fewer are left out while it stays. */
-async function shortest(names: readonly string[], ops: readonly Op[], wrong: string): Promise<readonly Op[]> {
+async function shortest(setting: Setting, names: readonly string[], ops: readonly Op[], wrong: string): Promise<readonly Op[]> {
   let best = ops;
   for (const size of [4, 3, 2, 1, 2, 1]) {
     for (let at = 0; at + size <= best.length;) {
       const less = [...best.slice(0, at), ...best.slice(at + size)];
-      if ((await play(names, less)).includes(wrong)) best = less;
+      if ((await play(names, less, { setting })).includes(wrong)) best = less;
       else at += 1;
     }
   }
@@ -409,7 +470,7 @@ export async function playSeeds(setting: Setting, seeds: readonly number[]): Pro
   for (const seed of seeds) {
     const names = NAMES.slice(0, 3 + (seed % 2));
     const done: Op[] = [];
-    const wrongs = await play(names, drawn(seed, names, setting), { done });
+    const wrongs = await play(names, drawn(seed, names, setting), { setting, done });
     if (wrongs.length > 0) failed.push(seed);
     for (const wrong of wrongs) {
       const known = seen.get(wrong);
@@ -418,6 +479,6 @@ export async function playSeeds(setting: Setting, seeds: readonly number[]): Pro
     }
   }
   const found: Found[] = [];
-  for (const [wrong, { count, seed, names, ops }] of seen) found.push({ wrong, count, seed, order: `${names.length} bots ${JSON.stringify(await shortest(names, ops, wrong))}` });
+  for (const [wrong, { count, seed, names, ops }] of seen) found.push({ wrong, count, seed, order: `${names.length} bots ${JSON.stringify(await shortest(setting, names, ops, wrong))}` });
   return { failed, found };
 }

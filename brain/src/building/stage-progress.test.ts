@@ -108,6 +108,22 @@ test("a wall's stops say 'start' and 'choose another wall'", () => {
   assert.match(stagesBuilt(wall, 0, 1, items), /^stages 1-1 of 2 of the stone wall are built \(start at 10 64 3\): the [^(]+ \(stage 2\) needs .*; or choose another wall \(\{"skill":"abandon_house"\} gives this one up\)$/u);
 });
 
+// A house is refused for a warehouse, so "another house" would cost a refused step (look at the warehouse notes, N1).
+test("a warehouse design's stops offer another warehouse design, never another house", () => {
+  const warehouse = planTemplate(templateFor("tithe-barn")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const items = { missing: [{ item: "cobblestone", count: 28 }], owedNote: "", scaffold: null };
+  const stops = [
+    missingForStage(warehouse, 0, "a village tithe barn", items, { fresh: true }),
+    missingForStage(warehouse, 0, "a village tithe barn", items, { fresh: false }),
+    stagesBuilt(warehouse, 0, 1, items),
+  ];
+  assert.deepEqual(stops.map((stop) => stop.slice(stop.lastIndexOf("choose another"))), [
+    "choose another warehouse design",
+    'choose another warehouse design ({"skill":"abandon_house"} gives this one up)',
+    'choose another warehouse design ({"skill":"abandon_house"} gives this one up)',
+  ]);
+});
+
 test("scaffoldReserve counts the blocks a walk must keep of every admitted kind: what the cells out of reach take, whatever is carried", () => {
   const reserve = (cells: WorldCell[], options: { kept?: string[]; unread?: true } = {}) => scaffoldReserve([{ cells, built: [] }], DOOR_Y, options.unread === true ? undefined : DEFAULT_SCAFFOLD_BLOCKS, options.kept ?? []);
   const each = (count: number, blocks: readonly string[] = DEFAULT_SCAFFOLD_BLOCKS) => blocks.map((item) => ({ item, count }));

@@ -259,6 +259,57 @@ for (const order of [["Ann", "Bo", "Tom"], ["Ann", "Tom", "Bo"], ["Bo", "Ann", "
   });
 }
 
+// The last card of a builder that left is older than an end told since at its door (look at the warehouse notes, S1); one at
+// the same `begun` is a drop's, and the builder finished that one before it left.
+for (const { end, begun, taken } of [{ end: "later than its card", begun: 2, taken: false }, { end: "with no time", begun: undefined, taken: false }, { end: "at the same begun", begun: 1, taken: true }]) {
+  test(`a gone builder's old card, an end ${end} known: the warehouse is ${taken ? "noted" : "not noted again"}`, async () => {
+    const { board, memory, read } = reader([HERE]);
+    board.join("Bo", {});
+    board.tell("Tom", "Dirk", cardOf("Tom", { warehouse: toldOf("Tom", HERE, { begun: 1 }) }));
+    board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Tom", ...(begun !== undefined && { begun }) }] }));
+    for (const order of [["Bo", "Tom"], ["Tom", "Bo"], ["Bo", "Tom"]]) await read(...order);
+    assert.equal(memory.villagePlaces?.builder, taken ? "Tom" : undefined);
+  });
+}
+
+// A drop tells its end with the `begun` of the warehouse, and its builder come back goes on with that one (S3).
+for (const { end, begun, here, kept } of [
+  { end: "at its begun, its builder on the board", begun: 1, here: true, kept: true },
+  { end: "of a later release, its builder on the board", begun: 2, here: true, kept: false },
+  { end: "at its begun, its builder gone", begun: 1, here: false, kept: false },
+]) {
+  test(`a member's end ${end}: the warehouse its builder's card tells ${kept ? "stays noted, with its row" : "ends"}`, async () => {
+    const { board, memory, read, areas } = reader([HERE], { ...toldOf("Ann", HERE, { begun: 1 }), source: "told", dimension: DIM });
+    for (const name of here ? ["Ann", "Bo"] : ["Bo"]) board.join(name, {});
+    board.tell("Ann", "Dirk", cardOf("Ann", { warehouse: toldOf("Ann", HERE, { begun: 1 }) }));
+    await read("Ann");
+    board.tell("Bo", "Dirk", cardOf("Bo", { warehouseEnded: [{ ended: HERE, builder: "Ann", begun }] }));
+    await read("Ann", "Bo");
+    assert.equal(memory.villagePlaces?.builder, kept ? "Ann" : undefined);
+    assert.equal(areas.some((area) => area.plot?.kind === "warehouse"), kept);
+  });
+}
+
+// The wall clock may be set back: what a bot tells of its own warehouse stays in the order it told it (S2).
+test("released after the wall clock went back: the members drop it, and their word does not give it back", async () => {
+  const { world, ayla, theo } = await threeWithAylas();
+  world.wall -= 3_600_000;
+  ayla.controller.warehouse.released(AYLAS);
+  await status(theo, ayla);
+  await status(theo, ayla);
+  assert.deepEqual([noted(theo), noted(ayla)], [null, null]);
+});
+
+test("built anew after the clock went back: unfinished to all, whatever a member still tells of the first one", async () => {
+  const { world, ayla, theo } = await threeWithAylas();
+  ayla.controller.warehouse.released(AYLAS);
+  world.wall -= 3_600_000;
+  ayla.controller.warehouse.reserved(toldOf("Ayla", AYLAS, { ready: false }), DIM);
+  await status(theo);
+  await status(theo, ayla);
+  assert.deepEqual([noted(theo)?.ready, noted(ayla)?.ready], [false, false]);
+});
+
 /** The chest of another's in a warehouse, not placed by the reader: what it stored there. Null: it may take from it. */
 function chestOwner(owner: string, door: { x: number; y: number; z: number }, areas: readonly ProtectedArea[]): string | null {
   const claim = { ...claimAt(owner, door), door, own: false, claimedAt: "2026-12-24T00:00:00.000Z" };
@@ -375,6 +426,15 @@ for (const { when, arrange } of [
     assert.equal(noted(theo), null);
   });
 }
+
+test("its own warehouse noted again after the clock went back is named past the ends it told", async () => {
+  const { world, ayla, theo, older } = await theoSuperseded();
+  const ahead = world.wall + 3_600_000;
+  theo.memory.villageWarehouseEnded = [{ ended: NEW, builder: "Theo", begun: ahead }];
+  ayla.controller.warehouse.released(older);
+  await status(theo);
+  assert.equal(noted(theo)?.begun, ahead + 1);
+});
 
 test("its own superseded warehouse, released, is told ended, whatever places it still remembers", async () => {
   const { world, theo, own, plot } = await theoSuperseded();

@@ -179,6 +179,16 @@ export function withoutOutdatedEnds(ends: readonly EndedWarehouse[], known: read
   return ends.filter((ended) => !known.some((place) => isSamePlace(place, { door: ended.ended, builder: ended.builder }) && !isEndedPlace(place, ended)));
 }
 
+/**
+ * The time a new word of this bot's own warehouse is told with (wall time): `now`, or just past the latest `begun` it knows
+ * it told where the clock was set back, so its release and what it builds next are not read as earlier than what they follow.
+ */
+export function ownWordTime(self: string, noted: WarehouseNote | null, ends: readonly EndedWarehouse[], now: number): number {
+  const told = [...(noted === null ? [] : [noted]), ...ends].flatMap((word) => (sameOwner(word.builder, self) ? (word.begun ?? []) : []));
+  const latest = Math.max(0, ...told);
+  return now < latest ? latest + 1 : now;
+}
+
 /** The houses among `places` that this bot finished as the village's warehouse. */
 function finishedWarehouses(places: readonly KnownPlace[]): NonNullable<KnownPlace["house"]>[] {
   return places.flatMap(({ house }) => (house?.as === "warehouse" ? [house] : []));

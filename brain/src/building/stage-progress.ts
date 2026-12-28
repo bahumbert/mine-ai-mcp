@@ -200,6 +200,9 @@ export function fetchClause({ missing, scaffold }: Pick<StageShortfall, "missing
 /** The phrase naming stage `index` ("the walls (stage 2)"). */
 const stageName = (plan: HousePlan, index: number) => `the ${plan.stages[index]!.name} (stage ${index + 1})`;
 
+/** What may be chosen instead of `plan`: of a village warehouse only another design, any house being refused for it. */
+const otherNoun = (plan: HousePlan) => (plan.template.warehouse === true ? "warehouse design" : STRUCTURE_WORDS[plan.template.structure].noun);
+
 /** The other ways out of a stop besides fetching: another structure of its noun, which a resumed one's record the model gives up first. */
 const otherChoice = (noun: string) => `; or choose another ${noun} ({"skill":"abandon_house"} gives this one up)`;
 /** A new structure's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed one, except a door that can be had now). */
@@ -215,7 +218,7 @@ const otherBlocksChoice = (noun: string) => `; or build that stage from blocks y
  */
 export function missingForStage(plan: HousePlan, index: number, what: string, shortfall: StageShortfall, how: { readonly fresh: boolean; readonly newSite?: string; readonly again?: FirstStepChoices }): string {
   const { owedNote } = shortfall;
-  const noun = STRUCTURE_WORDS[plan.template.structure].noun;
+  const noun = otherNoun(plan);
   return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan, how.again)} again${how.fresh && shortfall.scaffold === null ? otherBlocksChoice(noun) : otherChoice(noun)}`;
 }
 
@@ -227,6 +230,6 @@ export function missingForStage(plan: HousePlan, index: number, what: string, sh
 export function stagesBuilt(plan: HousePlan, from: number, index: number, shortfall: StageShortfall, again?: FirstStepChoices): string {
   const { door } = plan.site;
   const { owedNote } = shortfall;
-  const { entry, noun } = STRUCTURE_WORDS[plan.template.structure];
-  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(noun)}`;
+  const { entry } = STRUCTURE_WORDS[plan.template.structure];
+  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(otherNoun(plan))}`;
 }
