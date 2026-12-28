@@ -128,6 +128,8 @@ test("writeHouses: a claim box is written cut clear of the bot's own land, once,
   assert.equal(runtime.submitted.length, calls, "a second status writes nothing");
 
   const onMine: HouseSeen = { owner: "Ayla", door: { x: 4, y: 64, z: 0 }, min: { x: -5, y: 55, z: -9 }, max: { x: 13, y: 73, z: 9 } };
+  await runtime.protectRegion({ min: onMine.min, max: onMine.max, owner: "Ayla", label: "house of Ayla", reason: "test", village: true });
+  writer.areas.push(runtime.areas.at(-1)!);
   assert.deepEqual((await writeHouses(writer, [onMine])).map((entry) => entry.written), ["refused"]);
   assert.equal(writer.areas.some((area) => area.owner === "Ayla"), false);
   assert.match(notes.at(-1)!, /Ayla's house at .* is refused: its door is on your own land/);

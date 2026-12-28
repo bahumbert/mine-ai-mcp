@@ -588,6 +588,12 @@ test("a row is kept while any chunk of its box is unloaded: a home with no sign,
   }
 });
 
+test("a seen box over the bot's own row is dropped with a chunk of it unloaded (review 2026-12-28 B1)", () => {
+  const door = p(30, 64, 0);
+  const regions = [stored(1, SELF, p(0, 64, 0)), storedBox(2, "Ayla", p(6, 55, -9), p(33, 73, 9), { seen: true, door })];
+  assert.deepEqual(pass(botWithChunks(WITHOUT_X1), { regions }).drop, [2]);
+});
+
 test("an unloaded door never drops: the free house and the farm linked only to it stay", () => {
   const regions = [seenHouse(1, "Ayla", p(21, 64, 0)), seen(2, "Ayla", p(38, 63, 0), "farm")];
   const signs = [signOf(AYLA), freeSign(p(21, 64, 0))];
