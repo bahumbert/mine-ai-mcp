@@ -151,7 +151,8 @@ test("a move agreed again after a give-up is kept", async () => {
   await after(world, ayla, BOUND + 1);
   world.removed.delete("Dirk");
   await after(world, dirk, 0);
-  assert.equal(dirk.note().pending, null, "the host's move is over, so its own is too");  await agreed(world, ayla, dirk);
+  assert.equal(dirk.note().pending, null, "the host's move is over, so its own is too");
+  await agreed(world, ayla, dirk);
   await after(world, dirk, 0);
   await after(world, ayla, 0);
   assert.equal(dirk.note().pending?.partner, "Ayla");
@@ -182,7 +183,9 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   await after(world, ayla, BOUND - 1);
   assert.equal(ayla.controller.warehouse.known()?.builder, "Theo");
   assert.equal(ayla.controller.warehouse.offered(), false);
-  await after(world, ayla, 2);
+  world.time += 2;
+  world.wall += 2;
+  await Promise.all([ayla.controller.atStatus(ayla.snapshot()), ayla.controller.atStatus(ayla.snapshot())]); // both find the builder gone
   await after(world, ayla, 0); // the builder's last card is still on the board
   assert.equal(ayla.controller.warehouse.known(), null);
   assert.deepEqual(ayla.villageRows().filter((row) => row.plot?.kind === "warehouse"), []);
@@ -190,17 +193,6 @@ test("a warehouse left unfinished by a builder gone for good is dropped with its
   assert.deepEqual(ayla.memory.villageWarehouseEnded, { ended: WAREHOUSE, builder: "Theo" });
   assert.equal(ayla.controller.warehouse.offered(), true);
   assert.deepEqual(ayla.built, [{ kind: "village", event: "warehouse_dropped", detail: "Theo's, unfinished, at x=21 y=64 z=17" }]);
-});
-
-test("two statuses that both find the builder gone drop its warehouse once, with one journal line", async () => {
-  const { world, ayla } = await toldOfWarehouse(false);
-  world.remove("Theo");
-  await after(world, ayla, 0);
-  world.time += BOUND + 1;
-  world.wall += BOUND + 1;
-  await Promise.all([ayla.controller.atStatus(ayla.snapshot()), ayla.controller.atStatus(ayla.snapshot())]);
-  assert.equal(ayla.controller.warehouse.known(), null);
-  assert.deepEqual(ayla.built.map((event) => event.event), ["warehouse_dropped"]);
 });
 
 /** `relayed`: the builder told Ayla it was not ready; only another member passes the ready word on. */

@@ -435,6 +435,7 @@ async function addedBackAfterAnother(begun: boolean) {
   const recalled = recalledAfter(ayla, made.building.unfinished!);
   back.memory.villagePlaces = recalled.villagePlaces;
   await back.controller.startRun(back.snapshot());
+  await theo.controller.atStatus(theo.snapshot()); // reads what Ayla told on coming back
   const again = builder(back);
   again.building.unfinished = recalled.unfinished;
   return { world, back, theo, again, plot: plot! };
