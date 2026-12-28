@@ -107,10 +107,36 @@ export class ScriptedModel implements ChatModel {
     return this;
   }
 
+  /**
+   * The second-look checks of chat answers (`family-check`, spec 2026-12-27-fix-family-chat), told by their system text and
+   * kept apart: `requests` and the others stay those of the chat answers. Each is answered from {@link checkReply}, else "fit".
+   */
+  readonly checks: { readonly turns: readonly ChatTurn[]; readonly options: CompleteOptions | undefined }[] = [];
+  private readonly checkReplies: (string | null)[] = [];
+
+  /** Queue answers to the next checks, as objects (sent as JSON) or raw text. Past the queue a check says "fit". */
+  checkReply(...answers: (string | object)[]): this {
+    this.checkReplies.push(...answers.map((answer) => (typeof answer === "string" ? answer : JSON.stringify(answer))));
+    return this;
+  }
+
+  /** The next check finds the model server away, as the real client reports it. */
+  checkAway(): this {
+    this.checkReplies.push(null);
+    return this;
+  }
+
   async complete(turns: readonly ChatTurn[], _signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
     if (turns.at(-1)?.content.includes("\nBefore your answer goes out: ") === true) {
       this.giftAsks.push({ turns: [...turns], options });
       return { text: this.giftReplies.shift() ?? '{"gift":null}', ...NO_COUNTS };
+    }
+    if (turns[0]?.content.startsWith(CHECK_START) === true) {
+      this.checks.push({ turns: [...turns], options });
+      const queued = this.checkReplies.shift();
+      const answer = queued === undefined ? FIT_CHECK : queued;
+      if (answer === null) throw new ModelUnavailable(`[LLM_UNAVAILABLE] ${this.name}: the model server did not answer`);
+      return { text: answer, ...NO_COUNTS };
     }
     // A swap is judged in a call of its own before a yes to it counts: "fair", outside the script and the records, unless the test scripts a verdict next.
     if (turns[0]?.content.includes('"hand_over"') === true && this.replies[0]?.text.includes('"verdict"') !== true) return { text: FAIR_SWAP, ...NO_COUNTS };
@@ -140,6 +166,9 @@ export interface ReplyCounts {
 const NO_COUNTS: ReplyCounts = { promptTokens: null, contextTokens: null };
 const FAIR_SWAP = JSON.stringify({ hand_over: "", receive: "", verdict: "fair" });
 const SAFE_ORDER = JSON.stringify({ danger: "none", ready: "", verdict: "safe" });
+/** The first words of the second look's system text (`second-look.ts`): a check call is told by them. */
+const CHECK_START = "Children may play in this Minecraft world. You check";
+const FIT_CHECK = JSON.stringify({ unfit: false, why: "" });
 
 /** One scripted model per tier, plus the mind using them. */
 export function scriptedMind(localizedChat?: LocalizedChat) {

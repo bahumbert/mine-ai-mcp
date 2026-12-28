@@ -24,7 +24,8 @@ const done = { done: "ok" };
 function mindOver(logged = true) {
   const models = { chat: new ScriptedModel("chat"), action: new ScriptedModel("action"), planner: new ScriptedModel("planner") };
   const calls: ModelCall[] = [];
-  return { ...models, calls, mind: new LlmMind(models, logged ? (call) => calls.push(call) : undefined) };
+  // The second look's check (`family-check`) is no chat call: it is left out of the records these tests count.
+  return { ...models, calls, mind: new LlmMind(models, logged ? (call) => { if (call.event !== "family-check") calls.push(call); } : undefined) };
 }
 
 /** Characters of the median work prompt as the first call sends it: system and user message. */

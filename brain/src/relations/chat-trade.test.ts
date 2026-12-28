@@ -36,13 +36,13 @@ const give = (n: number): ChatDecision => ({ say: "ok", route: "talk", request: 
 const plain: ChatDecision = { say: "fine", route: "talk", request: "" };
 
 /** `trades`: kept in the book before the run; `speaker`: whose line the reply answers (Theo by default); `judge`: how the swap is judged (not at all by default). */
-function refusal(first: ChatDecision, o: { chat: BotSnapshot; fresh: () => Promise<BotSnapshot>; second?: ChatDecision; signal?: AbortSignal; trades?: readonly Trade[]; speaker?: string; heardAt?: number; judge?: RefusedTrade["judge"] }) {
+function refusal(first: ChatDecision, o: { chat: BotSnapshot; fresh: () => Promise<BotSnapshot>; second?: ChatDecision; signal?: AbortSignal; trades?: readonly Trade[]; speaker?: string; heardAt?: number; judge?: RefusedTrade["judge"]; mind?: RefusedTrade["mind"]; input?: ChatInput }) {
   const logs: string[] = [];
   const asked: ChatInput[] = [];
   const book = new RelationBook({ save: async () => {}, remove: async () => {}, now: () => 0, log: () => {}, scoring: testScoring() });
   const trades = new TradeController({ self: "Ayla", persona: testPersona(), book, settings: testPersona().settings.relations, now: () => 0, wallNow: () => 0, takeHandoff: () => {}, journal: () => {}, log: () => {} });
-  const mind = { chat: async (input: ChatInput) => { asked.push(input); return o.second ?? plain; } };
-  const input = { relations: { block: "b", tradeOn: true } } as unknown as ChatInput;
+  const mind = o.mind ?? { chat: async (input: ChatInput) => { asked.push(input); return o.second ?? plain; } };
+  const input = o.input ?? ({ relations: { block: "b", tradeOn: true } } as unknown as ChatInput);
   const run = async () => {
     for (const trade of o.trades ?? []) await book.update(trade.partner, (r) => withTrade(r, trade));
     return resendRefusedTrade({ mind, input, first, trades, speaker: o.speaker ?? "Theo", ...(o.heardAt !== undefined && { heardAt: o.heardAt }), snapshot: o.chat, fresh: o.fresh, ...(o.judge !== undefined && { judge: o.judge }), signal: o.signal ?? new AbortController().signal, log: (line) => logs.push(line) });
@@ -252,6 +252,20 @@ test("another partner's terms with an offer or trade open with the speaker are r
   const r = refusal(accepting(), { chat: world, fresh: async () => world, trades: [agreedWith("Tester"), proposedToLena], speaker: "Lena" });
   await r.run();
   assert.equal(r.asked.length, 1);
+});
+
+test("a trade answered again whose answer is unfit twice says nothing and makes no trade (the second look holds it)", async () => {
+  const world = nearBoth(8);
+  const different = accepting({ get: [{ item: "bread", count: 5 }] });
+  const unfit = { spoken_to: ["Theo"], asks: "", language: "English", say: "You are ugly, Theo.", route: "talk", request: "", trade: { action: "accept", ...COBBLESTONE_FOR_BREAD } };
+  const chat = new ScriptedModel("chat").reply(unfit, unfit).checkReply({ unfit: true, why: "an insult" }, { unfit: true, why: "an insult" });
+  const mind = new LlmMind({ chat, action: chat, planner: chat }, undefined, undefined, () => {});
+  const message = { username: "Theo", channel: "chat", message: "Ayla, 5 bread for 8 cobblestone?", addressed: true };
+  const input = { persona: testPersona(), message, history: [], snapshot: world, activity: "idle", places: [], areas: [], relations: { block: "b", tradeOn: true } } as unknown as ChatInput;
+  const r = refusal(different, { chat: world, fresh: async () => world, trades: [agreedWith("Theo")], mind, input });
+  const { decision } = await r.run();
+  assert.deepEqual([chat.requests.length, chat.checks.length], [2, 2]);
+  assert.deepEqual([decision.say, decision.trade], ["", undefined]);
 });
 
 test("a different count is resent and dropped as today", async () => {

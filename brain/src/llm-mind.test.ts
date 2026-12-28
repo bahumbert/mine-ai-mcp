@@ -85,7 +85,7 @@ const signInput = { persona: testPersona(), occasion: "claim" as const, owner: "
 test("signLines: persona first, the owner named, tier sign logged", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.chat.reply({ lines: ["Welcome"] });
   assert.deepEqual(await mind.signLines(signInput, signal), ["Welcome"]);
   assert.ok(models.chat.requests[0]?.[0]?.content.startsWith(personaPrompt(signInput.persona)));
@@ -704,7 +704,7 @@ test("\"later\" is offered only while working for someone else; said anyway, the
 test("every model call is reported with its tier, prompt, raw replies and decision, a repaired one included", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.chat.reply("not json", { say: "Hi!", route: "talk", request: "" });
   await mind.chat(chatInput("hello"), signal);
   assert.equal(calls.length, 1);
@@ -725,7 +725,7 @@ test("reply tokens sum attempts only when every count is known, including failed
   for (const [counts, expected] of [[[7, 5], 12], [[7, null], null], [[null, 5], null], [[0], 0], [[null], null], [[7, "error"], 7]] as const) {
     const models = scriptedMind();
     const calls: ModelCall[] = [];
-    const mind = new LlmMind(models, (call) => calls.push(call));
+    const mind = new LlmMind(models, chatRecords(calls));
     for (const [index, count] of counts.entries()) {
       if (count === "error") continue;
       models.chat.replyCounted({ promptTokens: null, contextTokens: null, replyTokens: count }, index === counts.length - 1 ? { lines: ["hi"] } : "not json");
@@ -739,7 +739,7 @@ test("reply tokens sum attempts only when every count is known, including failed
 test("a work call logs its condition line; a narrate call logs none", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.action.reply({ done: "finished" });
   await mind.next(workInput("work", { snapshot: { ...new FakeRuntime().snapshot, health: 2.7 } }), signal);
   assert.equal(calls[0]?.condition, "- Condition: health 2.7/20, food 20/20, no food carried; no home.");
@@ -2154,7 +2154,7 @@ test("no name is asked of an opening that does not open or says nothing", async 
 test("a repaired reply reports the sum of both attempts' waits in the model row", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.chat.reply("not json", { say: "Hi!", route: "talk", request: "" }).waitMs(300, 450);
   await mind.chat(chatInput("hello"), signal);
   assert.equal(calls[0]?.waitMs, 750);
@@ -2163,7 +2163,7 @@ test("a repaired reply reports the sum of both attempts' waits in the model row"
 test("a model that reports no wait leaves waitMs out of the row", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.chat.reply({ say: "Hi!", route: "talk", request: "" });
   await mind.chat(chatInput("hello"), signal);
   assert.equal(calls[0]?.waitMs, undefined);
@@ -2326,11 +2326,16 @@ const GIFT_QUESTION = `You have answered Steve: "Thanks!"\nBefore your answer go
 
 const offering = (over: Partial<ChatInput> = {}, relations: Partial<NonNullable<ChatInput["relations"]>> = {}): ChatInput => ({ ...chatInput("Ayla, 3 bread for you"), relations: { block: "", tradeOn: true, ...relations }, ...over });
 
+/** A model-call sink for the chat calls of a test: the second look's check (`family-check`) is no chat call, so it is left out. */
+function chatRecords(calls: ModelCall[]): (call: ModelCall) => void {
+  return (call) => { if (call.event !== "family-check") calls.push(call); };
+}
+
 /** A mind over `chat` alone, with its call records and log lines. */
 function recordedMind(chat: ChatModel) {
   const calls: ModelCall[] = [];
   const logs: string[] = [];
-  const mind = new LlmMind({ chat, action: chat, planner: chat }, (call) => calls.push(call), undefined, (line) => logs.push(line));
+  const mind = new LlmMind({ chat, action: chat, planner: chat }, chatRecords(calls), undefined, (line) => logs.push(line));
   return { mind, calls, logs };
 }
 
@@ -2409,23 +2414,37 @@ test("a gift answer that is no JSON leaves the reply as it was, with no repair r
   assert.deepEqual([record?.event, record?.replies, record?.turns.map((turn) => turn.role), record?.rounds], ["gift-question", ["Yes, the bread."], ["system", "user"], undefined]);
 });
 
-/** A chat model that answers the first call with {@link THANKS} and leaves every later one to `later`. */
+/**
+ * A chat model that answers the first call with {@link THANKS} and leaves every later one to `later`; the second look's
+ * check (`family-check`) is answered "fit" and is no call of `later`.
+ */
 function thenModel(later: () => Promise<ChatReply>): ChatModel {
   let made = 0;
-  return { name: "chat", complete: async () => ((made += 1) === 1 ? { text: JSON.stringify(THANKS), promptTokens: null, contextTokens: null } : later()) };
+  return {
+    name: "chat",
+    complete: async (turns) => {
+      if (turns[0]?.content.startsWith("Children may play in this Minecraft world. You check") === true) return { text: '{"unfit":false}', promptTokens: null, contextTokens: null };
+      return (made += 1) === 1 ? { text: JSON.stringify(THANKS), promptTokens: null, contextTokens: null } : later();
+    },
+  };
 }
 
 test("a model that is away at the gift question leaves the reply as it was, with one log line", async () => {
-  const { mind, logs } = recordedMind(thenModel(async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: no answer"); }));
+  let reached = false;
+  const { mind, logs } = recordedMind(thenModel(async () => { reached = true; throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: no answer"); }));
   const decision = await mind.chat(offering(), signal);
+  assert.equal(reached, true, "the gift question was asked");
   assert.deepEqual([decision.say, decision.trade], ["Thanks!", undefined]);
   assert.equal(logs.length, 1, logs.join("\n"));
+  assert.match(logs[0] ?? "", /\[Ayla\] gift question failed, the reply stands: /u);
 });
 
 test("an abort during the gift question ends the chat call, with no log line", async () => {
   const stop = new AbortController();
-  const { mind, logs } = recordedMind(thenModel(async () => { stop.abort(); throw new DOMException("aborted", "AbortError"); }));
+  let reached = false;
+  const { mind, logs } = recordedMind(thenModel(async () => { reached = true; stop.abort(); throw new DOMException("aborted", "AbortError"); }));
   await assert.rejects(mind.chat(offering(), stop.signal), { name: "AbortError" });
+  assert.equal(reached, true, "the gift question was asked");
   assert.deepEqual(logs, []);
 });
 
@@ -2584,7 +2603,7 @@ test("a person's line takes back a later step of a situation's work, never the c
 test("a work call raised by a situation records its event and rounds", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.action.reply("not json", { done: "slept" });
   await mind.next(bedtimeInput(true), signal);
   assert.equal(calls[0]?.event, "bedtime");
@@ -2596,7 +2615,7 @@ test("a work call raised by a situation records its event and rounds", async () 
 test("an own-goal call answered at once has no event, rounds or waitMs", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   models.action.reply({ done: "finished" });
   await mind.next(workInput("work"), signal);
   for (const key of ["event", "rounds", "waitMs"] as const) assert.equal(key in calls[0]!, false, key);
@@ -2605,7 +2624,7 @@ test("an own-goal call answered at once has no event, rounds or waitMs", async (
 test("a send-back round records its reason", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, chatRecords(calls));
   const give = { skill: "give_item", player: "Steve", item: "oak_log", count: 4 } as const;
   models.action.reply({ thought: "Again.", step: give }, { thought: "Done.", done: "gave the logs" });
   const input = workInput("give me 4 oak logs", { steps: [{ step: describeStep(give), outcome: "done", detail: "gave 4 oak_log" }] });
@@ -2619,7 +2638,7 @@ test("a stopped call keeps its rounds", async () => {
   const controller = new AbortController();
   const action = timedModel("action", [{ text: "not json" }]);
   const stopping: ChatModel = { name: "action", complete: async (turns, reached) => { if (reached.aborted) throw reached.reason; const first = await action.complete(turns, reached); controller.abort(new Error("owner stop")); return first; } };
-  const mind = new LlmMind({ chat: models.chat, action: stopping, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: models.chat, action: stopping, planner: models.planner }, chatRecords(calls));
   await assert.rejects(mind.next(workInput("work"), controller.signal), /owner stop/u);
   assert.equal(calls[0]?.rounds?.repairs, 1);
   assert.match(calls[0]?.error ?? "", /owner stop/u);
@@ -2631,7 +2650,7 @@ test("a call's waitMs sums the waits of its rounds, 0 included", async () => {
     const models = scriptedMind();
     const calls: ModelCall[] = [];
     const action = timedModel("action", waits.map((waitMs, index) => ({ text: index < waits.length - 1 ? "not json" : "{\"done\":\"finished\"}", waitMs })));
-    const mind = new LlmMind({ chat: models.chat, action, planner: models.planner }, (call) => calls.push(call));
+    const mind = new LlmMind({ chat: models.chat, action, planner: models.planner }, chatRecords(calls));
     await mind.next(workInput("work"), signal);
     assert.equal(calls[0]?.waitMs, total, `waits ${waits.join("+")}`);
   }
@@ -2653,7 +2672,7 @@ test("a held narrate aborted with no reason is recorded with its wait and reject
   const chat = awaitingChat();
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: queue.track(chat.model, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: queue.track(chat.model, "bo"), action: models.action, planner: models.planner }, chatRecords(calls));
   const holding = queue.track(chat.model, "ada").complete([], signal);
   const controller = new AbortController();
   const narrating = mind.narrate(NARRATE, controller.signal);
@@ -2680,7 +2699,7 @@ test("a round that waited for a slot and then failed records its wait, and the r
   const failing: ChatModel = { name: "chat", complete: async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: the model server did not answer"); } };
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat: queue.track(failing, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat: queue.track(failing, "bo"), action: models.action, planner: models.planner }, chatRecords(calls));
   const holding = queue.track(chat.model, "ada").complete([], signal);
   const narrating = mind.narrate(NARRATE, signal);
   await clock.advance(1500);
@@ -2703,7 +2722,7 @@ test("a call whose second round waits for a slot and then fails sums the waits o
   const chat: ChatModel = { name: "chat", complete: (turns, reached) => { rounds += 1; return rounds === 1 ? Promise.resolve({ ...ANSWER, text: "not json", waitMs: 300 }) : second.complete(turns, reached); } };
   const models = scriptedMind();
   const calls: ModelCall[] = [];
-  const mind = new LlmMind({ chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const mind = new LlmMind({ chat, action: models.action, planner: models.planner }, chatRecords(calls));
   const holding = queue.track(ada.model, "ada").complete([], signal);
   const narrating = mind.narrate(NARRATE, signal);
   await clock.advance(1500);

@@ -214,6 +214,12 @@ export interface ChatDecision {
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;
+  /**
+   * The second look on a real player's answer (spec 2026-12-27-fix-family-chat): "rewritten" when the answer was written
+   * again after the check found it unfit and the new one passed; "unchecked" when the check could not read it; "held" when
+   * still unfit, so nothing is said and no job taken. Absent: checked and sent as it was, or not checked at all.
+   */
+  readonly secondLook?: "rewritten" | "held" | "unchecked";
   /** Which of my open requests to the speaker their line answers (1-based as shown in `ChatInput.relations.requests`), and how. */
   readonly myRequest?: { readonly n: number; readonly answer: "agreed" | "refused" | "done" };
 }
