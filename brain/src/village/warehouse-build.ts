@@ -18,7 +18,7 @@ import type { WarehouseTold } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
 import { villageMembers } from "./land.ts";
 import type { Need } from "./need.ts";
-import { isSameWarehouse,warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import { isSameWarehouse, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
 import { otherWarehouseFromSkill } from "./replaced-warehouse.ts";
 import type { VillageRows } from "./rows.ts";
 
@@ -125,8 +125,9 @@ export class BuilderWarehouse implements VillageWarehouse {
 
   released(door: Position): void {
     // Its own end touches only its own rows and note at that door, so it is told whatever warehouse it knows: members may
-    // hold one it no longer notes. Another's noted stays.
-    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self });
+    // hold one it no longer notes. Another's noted stays. The end says when it was released, not the `begun` a note holds:
+    // it covers every one begun there before now (wall time, as `begun` is).
+    this.rows.keep(this.ownAt(door) === null ? this.known() : null, { ended: door, builder: this.deps.self, begun: (this.deps.wallNow ?? Date.now)() });
     this.endJob();
   }
 
@@ -190,6 +191,20 @@ export function replacedRefusal(context: SkillContext, unfinished: UnfinishedHou
     : `${why}; it is kept behind the ${unfinished!.kind} you began after it: once that house is finished or given up, ${givesUp} yours up with its plot (what stands stays)`;
 }
 
+/** Why no second warehouse is built beside the one known. */
+function oneIsEnough(known: { readonly builder: string; readonly door: Position }): string {
+  return `you know ${ownerWords(known.builder)} village warehouse at ${placeText(known.door)}: one is enough; choose other work`;
+}
+
+/**
+ * Asked again right before the plot is reserved: why the warehouse is not built after all, another's having come to be
+ * known on the walk to its site; null with none.
+ */
+export function turnedUpWarehouseRefusal(context: SkillContext): string | null {
+  const other = otherWarehouseFromSkill(context);
+  return other === null ? null : replacedRefusal(context, context.building?.unfinished) ?? oneIsEnough(other);
+}
+
 /** The reason of {@link startWarehouse}'s refusal that no job decides, in the order a bot can act on; null when there is none. */
 function startRefusal(context: SkillContext, template: Template, unfinished: UnfinishedHouse | null | undefined, dimension: string): string | null {
   const stranger = memberRefusal(context, { moving: "a shared warehouse is for a village's members", none: "a shared warehouse is a village's" });
@@ -202,7 +217,7 @@ function startRefusal(context: SkillContext, template: Template, unfinished: Unf
   const own = areas.find((area) => area.plot?.kind === "warehouse" && sameOwner(area.owner, context.self ?? ""));
   if (own !== undefined) return `you hold a warehouse plot #${own.regionId} already: release_area #${own.regionId} if no warehouse stands there`;
   const known = warehouse.known();
-  if (known !== null) return `you know ${ownerWords(known.builder)} village warehouse at ${placeText(known.door)}: one is enough; choose other work`;
+  if (known !== null) return oneIsEnough(known);
   if (template.starter !== true && fitsWarehouse(template)) return null;
   const why = template.starter === true ? "a small home is your own shelter, no village warehouse" : `the ${template.kind} does not fit the warehouse plot`;
   return `${why}: build the warehouse with "template": ${houseIds(context, fitsWarehouse)}`;

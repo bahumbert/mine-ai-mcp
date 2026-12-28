@@ -36,7 +36,7 @@ function makeSmall(bot: Villager, door: Position): void {
 const writer = (bot: Villager) => ({ runtime: bot.runtime, areas: bot.memory.areas, self: bot.name, dimension: DIM, kin: bot.controller.kinHomes(), log: (line: string) => { bot.logs.push(line); } });
 const rowsOf = (bot: Villager, owner: string, kind: "home" | "farm"): ProtectedArea[] => bot.memory.areas.filter((area) => area.owner === owner && area.plot?.kind === kind);
 const boxesSorted = (bot: Villager, door: Position) => landBoxes(bot.memory.areas, bot.name, DIM, door).map((box) => `${box.min.x},${box.min.z}..${box.max.x},${box.max.z}`).sort();
-const reserved = (world: World, bot: Villager, from: Position) => new VillageRows({ self: bot.name, board: world.board, runtime: bot.runtime, memory: bot.memory, journal: () => {}, log: () => {} }).homePlotReserved(DIM, from);
+const reserved = (world: World, bot: Villager, from: Position) => new VillageRows({ self: bot.name, board: world.board, runtime: bot.runtime, memory: bot.memory, otherAgents: () => [], journal: () => {}, log: () => {} }).homePlotReserved(DIM, from);
 
 /** Ayla hosts and Dirk moves beside: agreed, Dirk has Ayla's card, reserves its plot, builds and signs; each sees the other's sign. */
 async function movedBeside(hostSmall: boolean, moverSmall: boolean, beside = BESIDE) {
