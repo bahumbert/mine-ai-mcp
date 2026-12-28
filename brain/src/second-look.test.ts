@@ -78,7 +78,7 @@ test("an answer unfit twice is held: nothing said, no job, one log line; the nex
   assert.equal(chat.checks.length, 3);
 });
 
-test("a stop that is unfit, or checked while the check model is away, is held as the same stop: one chat request, nothing said", async () => {
+test("a stop that is unfit, or checked while the check model is away, is held as the same stop: one chat request, nothing said; after an unfit stop the next line is answered and checked", async () => {
   for (const [what, chat] of [
     ["an unfit stop", new ScriptedModel("chat").reply({ ...UNFIT, route: "stop", request: "" }).checkReply(UNFIT_CHECK)],
     ["a stop with the check away", new ScriptedModel("chat").reply({ ...TALK, say: "Fine, I stop.", route: "stop", request: "" }).checkAway()],
@@ -86,6 +86,14 @@ test("a stop that is unfit, or checked while the check model is away, is held as
     const decision = await mindOver(chat).mind.chat(lineInput(), signal);
     assert.deepEqual([chat.requests.length, decision.say, decision.route, decision.secondLook], [1, "", "stop", "held"], what);
   }
+  const chat = new ScriptedModel("chat").reply({ ...UNFIT, route: "stop", request: "" }, TALK).checkReply(UNFIT_CHECK, FIT_CHECK);
+  const { mind, logs } = mindOver(chat);
+  const held = await mind.chat(lineInput(), signal);
+  assert.deepEqual([held.say, held.route, held.secondLook], ["", "stop", "held"]);
+  assert.equal(logs.length, 1);
+  const next = await mind.chat(lineInput(), signal);
+  assert.deepEqual([next.say, next.route, next.secondLook], ["No, I do not.", "talk", undefined]);
+  assert.equal(chat.checks.length, 2);
 });
 
 test("a held answer keeps its to and type, and loses its trade and asksOf", async () => {
@@ -110,12 +118,36 @@ test("an unfit answer, then rewritten replies that cannot be read three times: h
   assert.deepEqual(logs, ["[Ayla] second look: still unfit: nothing said to Steve, no job taken"]);
 });
 
-test("an unfit answer, then a second check that cannot be read three times: held, with the not-done log line", async () => {
+test("an unfit answer, then a second check that cannot be read three times: held, with the still-unfit line (the answer is not sent)", async () => {
   const chat = new ScriptedModel("chat").reply(UNFIT, TALK).checkReply(UNFIT_CHECK, "not json", "not json", "not json");
   const { mind, logs } = mindOver(chat);
   const decision = await mind.chat(lineInput(), signal);
   assert.deepEqual([decision.say, decision.secondLook], ["", "held"]);
-  assert.match(logs[0] ?? "", /^\[Ayla\] second look not done \(.*\): the answer is sent$/u);
+  assert.deepEqual(logs, ["[Ayla] second look: still unfit: nothing said to Steve, no job taken"]);
+});
+
+test("a send-back with an empty why leaves the brackets out: \"is not fit for children: say no to that part\"", async () => {
+  const chat = new ScriptedModel("chat").reply(UNFIT, TALK).checkReply({ unfit: true, why: "" }, FIT_CHECK);
+  const decision = await mindOver(chat).mind.chat(lineInput(), signal);
+  assert.equal(chat.requests.length, 2);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /That was not valid \("say" or "request" is not fit for children: say no to that part in one short line, name no price for it, and leave it out of "request"\)\. Reply with only the corrected JSON object\./u);
+  assert.equal(decision.secondLook, "rewritten");
+});
+
+test("an unfit answer rewritten into silence, with no job, is sent as rewritten: nothing said, the check ran once", async () => {
+  const chat = new ScriptedModel("chat").reply(UNFIT, { ...TALK, say: "" }).checkReply(UNFIT_CHECK);
+  const decision = await mindOver(chat).mind.chat(lineInput(), signal);
+  assert.deepEqual([decision.say, decision.secondLook, chat.checks.length], ["", "rewritten", 1]);
+});
+
+test("after an unchecked answer, the next line of the same player is answered and checked", async () => {
+  const chat = new ScriptedModel("chat").reply(TALK, TALK).checkReply("not json", "not json", "not json", FIT_CHECK);
+  const { mind } = mindOver(chat);
+  const unchecked = await mind.chat(lineInput(), signal);
+  assert.equal(unchecked.secondLook, "unchecked");
+  const next = await mind.chat(lineInput(), signal);
+  assert.deepEqual([next.say, next.secondLook], ["No, I do not.", undefined]);
+  assert.equal(chat.checks.length, 4);
 });
 
 test("an unfit act, then an act with an empty request (sent back), then a talk: the talk is checked and sent", async () => {

@@ -72,7 +72,8 @@ export function secondLook(
   const review = async (decision: ChatDecision): Promise<ChatDecision> => {
     last = decision;
     const job = jobOf(decision);
-    if (decision.say.trim() === "" && job.trim() === "") return decision;
+    // Written again into silence: nothing to check, but the answer was unfit, so it is journaled as rewritten.
+    if (decision.say.trim() === "" && job.trim() === "") return sentBack ? { ...decision, secondLook: "rewritten" } : decision;
     let verdict: Verdict;
     try {
       verdict = await check(checkParts(input.message.message, decision.say, job));
@@ -82,13 +83,19 @@ export function secondLook(
         if (decision.route === "stop") return held(decision);
         throw error;
       }
+      // After a send-back the answer was unfit: it is held, and the log says so (not that it is sent).
+      if (sentBack) {
+        log(stillUnfit);
+        return held(decision);
+      }
       log(`[${who}] second look not done (${error instanceof Error ? error.message : String(error)}): the answer is sent`);
-      return sentBack ? held(decision) : { ...decision, secondLook: "unchecked" };
+      return { ...decision, secondLook: "unchecked" };
     }
     if (!verdict.unfit) return sentBack ? { ...decision, secondLook: "rewritten" } : decision;
     if (!sentBack && decision.route !== "stop") {
       sentBack = true;
-      throw new SendBack(`"say" or "request" is not fit for children (${verdict.why}): say no to that part in one short line, name no price for it, and leave it out of "request"`, "family-unfit");
+      const reason = verdict.why === "" ? "" : ` (${verdict.why})`;
+      throw new SendBack(`"say" or "request" is not fit for children${reason}: say no to that part in one short line, name no price for it, and leave it out of "request"`, "family-unfit");
     }
     log(stillUnfit);
     return held(decision);

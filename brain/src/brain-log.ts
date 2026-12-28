@@ -153,6 +153,8 @@ export type BrainEvent =
     readonly overtaken?: true;
     /** The reply took the order on although the roll turned the speaker's orders down: `say` was not spoken. */
     readonly unspoken?: true;
+    /** What the second look (the chat model's check of the answer) did: rewritten, held back, or not checked (absent: checked and fit, or no check). */
+    readonly secondLook?: "rewritten" | "held" | "unchecked";
     readonly to?: readonly string[];
     /** What the chat tier read besides the route: where the request happens, whether the line starts it now. */
     readonly place?: Place;
