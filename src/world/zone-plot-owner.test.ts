@@ -5,7 +5,7 @@ import { Vec3 } from "vec3";
 import { plotBox } from "./plots.js";
 import type { ProtectedRegion } from "./protected-regions.js";
 import type { ZonePassResult } from "./zone-plots.js";
-import { SELF, SEEN, AYLA, AYLA_HOME, NOTHING, VILLAGE, claim, sign, botIn, farmAt, field, pass, p, signOf, stored, storedBox, type Point } from "../test-support/zone-fixtures.js";
+import { SELF, SEEN, AYLA, AYLA_HOME, NOTHING, VILLAGE, asStored, claim, sign, botIn, farmAt, field, pass, p, signOf, stored, type Point } from "../test-support/zone-fixtures.js";
 
 /** A sign this bot placed, with no claim: a loose sign home (spec D7), since its door search need not be loaded. */
 const looseSign = (position: Point, front: string[]) => ({ ...sign(position, front), placedBy: SELF });
@@ -16,16 +16,6 @@ const DIRK_WEST = claim("Dirk", p(-15, 64, 0));
 const FARM = p(17, 63, 0);
 /** Beside FARM on its east side: plots touch in x and share 13 blocks of a side, and do not overlap. */
 const SECOND_FARM = p(30, 63, 0);
-
-/** The rows a store would hold after a pass's adds, each still seen. */
-function asStored(rows: ZonePassResult["add"], first = 1): ProtectedRegion[] {
-  return rows.map((row, index) => {
-    const extra = { seen: true as const, label: row.label };
-    return "kind" in row
-      ? stored(first + index, row.owner, row.centre, extra, row.kind)
-      : storedBox(first + index, row.owner, row.min, row.max, { ...extra, door: row.door! });
-  });
-}
 
 /** The owner of the farm or pen row at `centre`, or none. */
 const ownerAt = (rows: ZonePassResult["add"], centre: Point) => rows.find((row) => "centre" in row && row.centre.x === centre.x && row.centre.z === centre.z)?.owner;

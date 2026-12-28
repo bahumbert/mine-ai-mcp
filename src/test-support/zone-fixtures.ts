@@ -68,6 +68,16 @@ export const box = (owner: string, min: Point, max: Point, door: Point, extra: o
 export const pass = (bot: ReturnType<typeof botIn>, input: Partial<ZonePassInput>) =>
   zonePass(bot, { self: SELF, regions: [], claims: [], signs: [], released: [], ...input });
 
+/** The rows a store would hold after a pass's adds, each still seen. */
+export function asStored(rows: ZonePassResult["add"], first = 1): ProtectedRegion[] {
+  return rows.map((row, index) => {
+    const extra = { seen: true as const, label: row.label };
+    return "kind" in row
+      ? stored(first + index, row.owner, row.centre, extra, row.kind)
+      : storedBox(first + index, row.owner, row.min, row.max, { ...extra, door: row.door! });
+  });
+}
+
 /** Every block or column the pass read: the door search and any block search. */
 export function watchReads(t: TestContext, bot: ReturnType<typeof botIn>): () => number {
   const cells = t.mock.method(bot, "blockAt");

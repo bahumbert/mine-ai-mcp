@@ -14,6 +14,10 @@ export const SMALL_HOME_PLOT_SIDE = 9;
 /** Rows of a plot below and above its centre's row (the door, the water, the pen's middle). */
 export const PLOT_BELOW = 4;
 export const PLOT_ABOVE = 10;
+/** A farm or pen: land the world shows. Every other plot or box holds a house. */
+export function isGroundPlot(kind: PlotKind | null | undefined): boolean {
+  return kind === "farm" || kind === "pen";
+}
 /** The fewest blocks of one side a new farm or pen plot shares with a plot of its land (owner 2026-12-21: it touches
  * its land; a corner alone is no contact). */
 export const PLOT_CONTACT = 4;
@@ -217,15 +221,24 @@ function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
   return ask.village === true && ask.self !== undefined && sameOwner(row.owner, ask.self);
 }
 
+/**
+ * Whether a seen ask and this seen row are a farm or pen and a house: two readings of the zone pass that keep each other
+ * out nowhere, since the house's square is a guess about land and a fence with animals is a fact (collaboration S1c D3).
+ */
+function isOtherSortSeen(row: LandRow, ask: PlotAsk): boolean {
+  return ask.seen === true && row.seen === true && isGroundPlot(row.plot?.kind) !== isGroundPlot(ask.kind);
+}
+
 /** The store's rule, shared by the store and the brain's fake (one source): existing, overlap, contact, land, limit. */
 export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision {
   const existing = rows.find((row) => isSamePlot(row, ask));
   if (existing !== undefined) return { kind: "existing", row: existing };
   const askBox = plotBox(ask.kind, ask.centre, ask.small);
-  // A seen row is what the zone pass read, its owner a guess: it gives way to every stored row.
+  // A seen row is what the zone pass read, its owner a guess: it gives way to every stored row but a seen one of the
+  // other sort (`isOtherSortSeen`).
   const toldTo = ask.village === true && ask.seen !== true ? ask.self : undefined;
   const blocking = rows.find(
-    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner, toldTo) && plotGap(row, askBox) === -1,
+    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner, toldTo) && !isOtherSortSeen(row, ask) && plotGap(row, askBox) === -1,
   );
   if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
   const asked: ContactSide = { ...askBox, kind: ask.kind, centre: ask.centre, village: ask.village };

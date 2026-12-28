@@ -58,6 +58,8 @@ export interface Zone {
 }
 
 export interface ZoneOptions extends Partial<Pick<FakeBotOptions, "clock" | "simulatePhysics">> {
+  /** The mobs loaded around the bot. */
+  readonly entities?: readonly (NonNullable<FakeBotOptions["entities"]>[number] & { readonly id: number })[];
   readonly cells?: Readonly<Record<string, FakeCell>>;
   readonly feet?: Vec3;
   readonly ticksPerSecond?: number;
@@ -67,7 +69,8 @@ export interface ZoneOptions extends Partial<Pick<FakeBotOptions, "clock" | "sim
 /** A bot near the land (LAND unless given), its zone watch on the real store and sign memory, closed with the test. */
 export async function zoneScene(t: TestContext, options: ZoneOptions = {}): Promise<Zone> {
   const { cells = LAND, feet = new Vec3(0.5, 64, -20.5), ticksPerSecond = 20, clock, simulatePhysics } = options;
-  const harness = createFakeBot({ position: feet, groundY: 63, cells: { ...cells }, server: { ticksPerSecond }, clock, simulatePhysics });
+  const entities = Object.fromEntries((options.entities ?? []).map((entity) => [entity.id, entity]));
+  const harness = createFakeBot({ position: feet, groundY: 63, cells: { ...cells }, server: { ticksPerSecond }, clock, simulatePhysics, entities });
   const data = temporaryBotData({ closeAfter: t });
   const signs = options.signs?.(data) ?? new SignMemory(data, BOT);
   const store = await ProtectedRegionStore.open(data, BOT);
