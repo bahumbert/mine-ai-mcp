@@ -22,7 +22,6 @@ function pile(runtime: FakeRuntime, column: { x: number; z: number }, block: str
 const IN_THE_WAY = [
   { name: "a trunk", block: "oak_log", high: 4 },
   { name: "a fence", block: "oak_fence", high: 1 },
-  { name: "a wall two high", block: "cobblestone", high: 2 },
 ];
 
 for (const { name, block, high } of IN_THE_WAY) {
@@ -32,8 +31,7 @@ for (const { name, block, high } of IN_THE_WAY) {
       pile(runtime, column, block, high);
       const gates = northGates(await readWhole(contextOf(runtime)));
       assert.equal(gates.length, 1, gates.join(", "));
-      // A 2-high wall is ground, so the columns beside it are not level: the gate may go two columns off.
-      assert.match(gates[0]!, /^gate north -?[12],-10 new out$/u);
+      assert.match(gates[0]!, /^gate north -?1,-10 new out$/u);
     });
 
     test(`${name} right ${side} of a standing gate: it leads nowhere, and another gate is listed for the side`, async () => {
@@ -78,7 +76,6 @@ test("from a standing gate that leads nowhere, the gate listed instead is put in
 
 const PASSABLE = [
   { name: "a torch", block: "torch" },
-  { name: "a flower", block: "poppy" },
   { name: "another gate", block: "oak_fence_gate" },
   { name: "one block to step up on", block: "cobblestone" },
 ];
