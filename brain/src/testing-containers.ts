@@ -90,12 +90,20 @@ export interface TransferringBag {
   readonly containers: readonly KnownContainer[];
   readonly carriedCounts: () => Map<string, number>;
   readonly addItem: (item: string, delta: number) => void;
+  /** Puts `next` in the place of a known chest: the record a test declared stays as it wrote it. */
+  readonly replace: (known: KnownContainer, next: KnownContainer) => void;
+}
+
+/** A known chest after a transfer left `holds` in it. */
+function keptChest(known: KnownContainer, holds: ReadonlyMap<string, number>): KnownContainer {
+  const usedSlots = (known.usedSlots ?? 0) - contentsOf(chestBehind(known).holds).length + contentsOf(holds).length;
+  return { ...known, usedSlots, items: [...holds].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count })) };
 }
 
 /**
  * A transfer the fake runtime settles. With `own`, a test's effect plays the chest, and the answer is what the bag then
- * shows it moved. With none, the chest the runtime knows at that cell plays it ({@link judgeTransfer}), one it does not
- * know as an empty one of 27 slots, and the items leave or join the bag.
+ * shows it moved. With none, the chest the runtime knows at that cell plays it ({@link judgeTransfer}) and keeps what was
+ * moved, one it does not know as an empty one of 27 slots, and the items leave or join the bag.
  */
 export function settleDefaultTransfer(bag: TransferringBag, input: Readonly<Record<string, unknown>>, own: ((input: Readonly<Record<string, unknown>>) => void) | undefined) {
   const request = transferOf(input);
@@ -113,6 +121,7 @@ export function settleDefaultTransfer(bag: TransferringBag, input: Readonly<Reco
   const { holds, slots } = chestBehind(known ?? { slotCount: null, usedSlots: 0 });
   const answer = judgeTransfer(operation, items, holds, slots, before);
   for (const { item, count } of answer.moved) bag.addItem(item, sign * count);
+  if (known !== undefined) bag.replace(known, keptChest(known, answer.holds));
   return answer;
 }
 

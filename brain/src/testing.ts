@@ -995,7 +995,8 @@ export class FakeRuntime implements BotRuntime {
 
   /** A deposit or a withdrawal no `failNext` or `succeedNext` answers: {@link settleDefaultTransfer}. */
   private settleTransfer(actionId: string, input: Readonly<Record<string, unknown>>): ForegroundState {
-    const bag = { containers: this.containers, carriedCounts: () => countsOf(this.snapshot.inventory), addItem: (item: string, delta: number) => this.addItem(item, delta) };
+    const replace = (known: KnownContainer, next: KnownContainer) => { this.containers = this.containers.map((one) => (one === known ? next : one)); };
+    const bag = { containers: this.containers, carriedCounts: () => countsOf(this.snapshot.inventory), addItem: (item: string, delta: number) => this.addItem(item, delta), replace };
     const { status, error, transfers } = settleDefaultTransfer(bag, input, this.succeedEffects.use_container);
     return { state: "settled", actionId, status, error, result: { status, ...(error !== null && { error }), container: { operation: String(input.operation), transfers } } };
   }
