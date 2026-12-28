@@ -86,13 +86,19 @@ export class VillageRows {
       // Another status dropped it already, or a card noted another warehouse since this was asked.
       const note = this.deps.memory.villagePlaces;
       if (note === null || !isEndedPlace(note, ended)) return;
-      // A seen row is not told to the store: nothing of it to give back.
-      const rows = builderWarehouseRows(this.deps.memory.areas, ended, note.dimension).filter((area) => area.seen !== true);
-      for (const row of rows) if (!(await this.release(row))) return;
+      if (!(await this.releaseWarehouseRows(ended, note.dimension))) return;
       this.deps.log(`village: ${ended.builder} is gone for good: its unfinished warehouse at ${placeText(ended.ended)} is dropped`);
       this.deps.journal({ kind: "village", event: "warehouse_dropped", detail: `${ended.builder}'s, unfinished, at ${placeText(ended.ended)}` });
       this.keep(null, ended);
     });
+  }
+
+  /** Releases the village rows of one builder's warehouse; false when one stays. A seen row is not told to the store: nothing of it to give back. */
+  private async releaseWarehouseRows(of: EndedWarehouse, dimension: string | undefined): Promise<boolean> {
+    for (const row of builderWarehouseRows(this.deps.memory.areas, of, dimension).filter((area) => area.seen !== true)) {
+      if (!(await this.release(row))) return false;
+    }
+    return true;
   }
 
   /** Clears the warehouse and free houses of the note that the bot did not build. */
@@ -128,11 +134,11 @@ export class VillageRows {
     this.written.delete(owner.toLowerCase());
     const result = await writeCard(this.writer(dimension), used);
     if (result === "kept") return;
-    this.keepWarehouse(used, owner);
+    const passed = await this.keepWarehouse(used, owner);
     this.keepFree(mergeFree(memory.villageFree, { teller: owner, self, dimension: used.dimension, houses: used.free ?? [], ended: used.freeEnded ?? [] }));
     const released = await this.releaseUntold(card, dimension);
     // A card with a row not written or not released is tried again at the next status, not taken as done.
-    if (result === "written" && released) this.written.set(owner.toLowerCase(), signature);
+    if (result === "written" && passed && released) this.written.set(owner.toLowerCase(), signature);
   }
 
   private logRefusal(line: string): void {
@@ -144,16 +150,27 @@ export class VillageRows {
   /**
    * Keeps the warehouse a card tells in the note: the builder's own word as told, a relayed one as relayed. Its end clears
    * the one noted at that door and is kept to be passed on; only the builder ends its own.
+   *
+   * Where the note passes to another builder's, the village rows of the one it leaves are released first, never this bot's
+   * own: a row left behind would be noted again, for good, once the standing one ends. False when a release was refused:
+   * the note stays, and the next status asks again.
    */
-  private keepWarehouse(card: LandCard, owner: string): void {
+  private async keepWarehouse(card: LandCard, owner: string): Promise<boolean> {
     const { warehouse } = card;
-    const { villagePlaces } = this.deps.memory;
-    if (warehouse === undefined || isSecondWarehouse(this.writer(card.dimension), owner, warehouse)) return;
+    const { memory, self } = this.deps;
+    const { villagePlaces } = memory;
+    if (warehouse === undefined || isSecondWarehouse(this.writer(card.dimension), owner, warehouse)) return true;
     if (!("ended" in warehouse)) {
-      this.keep(mergeWarehouse(villagePlaces, warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed", card.dimension)), null);
+      const told = warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed", card.dimension);
+      const next = mergeWarehouse(villagePlaces, told);
+      if (villagePlaces !== null && !sameOwner(villagePlaces.builder, next.builder) && !sameOwner(villagePlaces.builder, self)
+        && !(await this.releaseWarehouseRows({ ended: villagePlaces.door, builder: villagePlaces.builder }, card.dimension))) return false;
+      // Merged again: a build of this bot's own may have noted it while the release ran.
+      this.keep(mergeWarehouse(memory.villagePlaces, told), null);
     } else if (villagePlaces?.source !== "built" && endWarehouse(villagePlaces, warehouse) !== villagePlaces) {
       this.keep(null, warehouse);
     }
+    return true;
   }
 
   /** A village warehouse row of `dimension` that no card wrote (the note is empty) gives the note its door from the row's centre. */
