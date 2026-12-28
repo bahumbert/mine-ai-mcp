@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MemoryWorld } from "./memory-world.js";
-import { breakWouldHurtByFall, bodyDependsOnBlock } from "./body-support.js";
+import { breakWouldHurtByFall, bodyDependsOnBlock, standsOverDropOnlyOn } from "./body-support.js";
 
 type Cell = [x: number, y: number, z: number];
 const SOLID = { stateId: 1 };
@@ -68,4 +68,17 @@ test("body support follows footprint, alternate floor, height and floating stanc
   assert.equal(bodyDependsOnBlock(cases[0]!.position, false, target, read), true, "air cannot carry the body");
   world.load({ x: 0, y: 62, z: 0 }, { stateId: 2, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }], traits: { empty: false } });
   assert.equal(bodyDependsOnBlock(cases[0]!.position, false, target, read), false, "a safe alternate floor carries the body");
+});
+
+test("a body is on its own blocks over a drop when only they, or nothing yet, carry it there", () => {
+  const over = { x: 0.5, y: 63, z: 0.5 };
+  const own = (cell: { x: number; y: number }) => cell.x === 0 && cell.y === 62;
+  const rows: [name: string, expected: boolean, position: typeof over, extra: Parameters<typeof shaft>[0]][] = [
+    ["its own block alone", true, over, []],
+    ["one foot on another block", false, { x: 1, y: 63, z: 0.5 }, [[[1, 62, 0], SOLID]]],
+    ["its own block with ground within a harmless fall", false, over, [[[0, 60, 0], SOLID]]],
+    ["no block yet, a drop below: a route would lay one there", true, { x: 1.5, y: 63, z: 0.5 }, []],
+    ["no block yet, ground just below", false, { x: 1.5, y: 63, z: 0.5 }, [[[1, 61, 0], SOLID]]],
+  ];
+  for (const [name, expected, position, extra] of rows) assert.equal(standsOverDropOnlyOn(shaft(extra), position, own, 3), expected, name);
 });

@@ -22,22 +22,47 @@ function restsOnlyOn(world: Pick<WorldView, "blockAt">, position: Position3, cel
 }
 
 /**
- * Whether breaking `target` drops a body at `position` far enough to hurt it: the body rests on it alone (itself, or
- * through the sand and gravel on it, which come down), and no column of the footprint catches it within `maximumDrop`
- * (a route's longest dry fall) or in deep water, or lava lies within that height. An unloaded cell counts as deep.
- * A build's take-down dug the bridge block it stood on, 25 blocks up (village game nW1, 2026-12-28).
+ * Whether the fall of a body at `position` whose highest open cells are at `floorY` hurts it: no column of the footprint
+ * catches it within `maximumDrop` (a route's longest dry fall) of the cell above or in deep water, or lava lies within
+ * that height. An unloaded cell counts as deep.
+ */
+function fallHurts(world: Pick<WorldView, "blockAt">, position: Position3, floorY: number, maximumDrop: number): boolean {
+  const landings = [...footprintColumns(position)].map(({ x, z }) => dropColumn(world, x, floorY, z));
+  // `depth` open cells under the removed one: the feet come down `depth + 1` blocks.
+  const near = (landing: (typeof landings)[number]) => landing.depth < maximumDrop;
+  if (landings.some((landing) => isLava(landing.bottom) && near(landing))) return true;
+  return !landings.some((landing) => landing.bottom.kind === "loaded" && !isLava(landing.bottom) && (near(landing) || landing.deepWater));
+}
+
+/**
+ * Whether every cell that carries a body at `position` (the first level under its feet, within a harmless fall, where
+ * any does) is one `isOwn` names, and the fall with all of them gone would hurt it. False when anything else carries it.
+ * With no such cell over a drop it is true: a route that stands a body there lays its own block first.
+ */
+export function standsOverDropOnlyOn(
+  world: Pick<WorldView, "blockAt">, position: Position3, isOwn: (cell: BlockPosition) => boolean, maximumDrop: number,
+): boolean {
+  const columns = [...footprintColumns(position)];
+  const top = Math.ceil(position.y) - 1;
+  for (let y = top; y >= top - maximumDrop; y -= 1) {
+    const carrying = columns.filter(({ x, z }) => isSafeSupport(world.blockAt(x, y, z)));
+    if (carrying.length === 0) continue;
+    return carrying.every(({ x, z }) => isOwn({ x, y, z })) && fallHurts(world, position, y - 1, maximumDrop);
+  }
+  return fallHurts(world, position, top, maximumDrop);
+}
+
+/**
+ * Whether breaking `target` drops a body at `position` far enough to hurt it (`fallHurts`): the body rests on it alone,
+ * itself or through the sand and gravel on it, which come down. A build's take-down dug the bridge block it stood on,
+ * 25 blocks up (village game nW1, 2026-12-28).
  */
 export function breakWouldHurtByFall(
   world: Pick<WorldView, "blockAt">, position: Position3, target: BlockPosition, maximumDrop: number,
 ): boolean {
   let held = target;
   while (isFalling(world.blockAt(held.x, held.y + 1, held.z))) held = { x: held.x, y: held.y + 1, z: held.z };
-  if (!restsOnlyOn(world, position, held)) return false;
-  const landings = [...footprintColumns(position)].map(({ x, z }) => dropColumn(world, x, target.y - 1, z));
-  // `depth` open cells under the broken one: the feet come down `depth + 1` blocks.
-  const near = (landing: (typeof landings)[number]) => landing.depth < maximumDrop;
-  if (landings.some((landing) => isLava(landing.bottom) && near(landing))) return true;
-  return !landings.some((landing) => landing.bottom.kind === "loaded" && !isLava(landing.bottom) && (near(landing) || landing.deepWater));
+  return restsOnlyOn(world, position, held) && fallHurts(world, position, target.y - 1, maximumDrop);
 }
 
 /** Whether a break removes sole support, retaining centred downward traversal unless support must be kept. */

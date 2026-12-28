@@ -2,6 +2,8 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { asVec3 } from "../../../utils/index.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { bodyDependsOnBlock } from "../../world/body-support.js";
 import type { BuildCell } from "./build-cell.js";
 import { keyOf, NEIGHBOURS, obstructs } from "./build-enclosure.js";
 import type { BuildMode } from "./build-process.js";
@@ -72,14 +74,18 @@ export function pitExit(bot: Bot, wrong: readonly BuildCell[], feet: Vec3): numb
 
 /**
  * Lowest first and nearest on a tie, so a wall rises from its supports; a scaffold take-down highest first, as a pillar
- * comes down from its top; a refill keeps to its deepest holes (`deepest`).
+ * comes down from its top, and at one height the block the body rests on last, so a bridge on a pillar comes down before
+ * the pillar's top; a refill keeps to its deepest holes (`deepest`).
  */
 export function inWorkOrder(bot: Bot, mode: BuildMode, workable: readonly BuildCell[], wrong: () => readonly BuildCell[]): BuildCell[] {
   const from = bot.entity.position;
   const rise = mode === "scaffold" ? -1 : 1;
+  const read = liveBlockReader(bot);
+  const underBody = (cell: BuildCell) => Number(mode === "scaffold" && bodyDependsOnBlock(from, false, cell.position, read));
   return (mode === "refill" ? deepest(bot, wrong(), workable) : [...workable]).sort(
     (left, right) =>
       rise * (left.position.y - right.position.y) ||
+      underBody(left) - underBody(right) ||
       asVec3(left.position).distanceTo(from) - asVec3(right.position).distanceTo(from),
   );
 }

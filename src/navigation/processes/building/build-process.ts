@@ -54,7 +54,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { liveBlockReader } from "../../mineflayer/world.js";
-import { breakWouldHurtByFall } from "../../world/body-support.js";
+import { breakWouldHurtByFall, standsOverDropOnlyOn } from "../../world/body-support.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { coveredOnEverySide } from "./covered-cell.js";
@@ -114,6 +114,8 @@ export interface BuildRequest {
    * route places no scaffold) sets false and works each cell from where its own finished part leads.
    */
   readonly standColumns?: boolean;
+  /** Set by a scaffold take-down for its own build: the scaffold cells it digs, and every block placed as scaffold. */
+  readonly takingDown?: { readonly cells: CellKeys; readonly placed: CellKeys };
   readonly breakInPlace: BreakBlockInPlace;
   /** Whether the target has a reachable visible face from these feet. */
   readonly canSeeDig: (target: BlockPosition, standing: Position3) => boolean;
@@ -383,7 +385,15 @@ export class BuildTargeting {
     if (kind !== "diggable") return true;
     // Never the block that holds the body up over a drop: it is dug from another stance, or stays.
     const world = { blockAt: liveBlockReader(this.bot) };
-    return !breakWouldHurtByFall(world, standing, cell.position, this.movements.maximumDrop) && this.request.canSeeDig(cell.position, standing);
+    if (breakWouldHurtByFall(world, standing, cell.position, this.movements.maximumDrop)) return false;
+    return !this.#cutsTheWayBack(world, cell, standing) && this.request.canSeeDig(cell.position, standing);
+  }
+
+  /** A take-down keeps the way back: carried only by the build's own scaffold over a drop, the body digs none of it. */
+  #cutsTheWayBack(world: Parameters<typeof standsOverDropOnlyOn>[0], cell: BuildCell, standing: Position3): boolean {
+    const takingDown = this.request.takingDown;
+    if (!takingDown?.cells.has(keyOf(cell.position))) return false;
+    return standsOverDropOnlyOn(world, standing, (at) => takingDown.placed.has(keyOf(at)), this.movements.maximumDrop);
   }
 
   #movements: MovementPolicy | undefined;
