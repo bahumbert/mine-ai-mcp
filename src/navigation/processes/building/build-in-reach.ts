@@ -1,12 +1,29 @@
 /** The work of a build within reach of where the bot stands: digging the wrong cells, placing the missing ones, using the others. */
 import type { Bot } from "mineflayer";
+import { asVec3 } from "../../../utils/index.js";
 import { createTurnYield } from "../../../utils/turn-yield.js";
 import type { MovementPolicy } from "../../index.js";
+import type { BuildCell } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
 import { centreToWork } from "./build-stance.js";
+import { coveredOnceFilled } from "./covered-cell.js";
 import { digCell } from "./dig-cell.js";
 import { placeCell } from "./place-cell.js";
 import { useCell } from "./use-cell.js";
+
+/**
+ * The first cell in work order that can be worked from where the body is. A cell to fill waits while a cell beside it,
+ * diggable from here, shows a face only through it: filled first, that cell would be covered for good (the foundation
+ * beside a door, village run J1).
+ */
+function nextInReach(bot: Bot, targeting: BuildTargeting): BuildCell | undefined {
+  const here = (cell: BuildCell) => targeting.reaches(cell.position) && targeting.canWorkFrom(cell, bot.entity.position);
+  const targets = targeting.targets();
+  const next = targets.find(here);
+  if (next === undefined || targeting.stateOf(next).kind !== "placeable") return next;
+  const filled = asVec3(next.position);
+  return targets.find((cell) => targeting.stateOf(cell).kind === "diggable" && coveredOnceFilled(bot, asVec3(cell.position), filled) && here(cell)) ?? next;
+}
 
 /**
  * Baritone's builder breaks and places in reach before it will consider
@@ -30,9 +47,7 @@ export async function workInReach(
     // Looked at after the turn: the bot has usually just arrived, or packets handled during the turn changed the
     // cells or the inventory, so what is in reach, occupied, or enclosing is not what the last look said.
     targeting.refresh();
-    const target = targeting
-      .targets()
-      .find((cell) => targeting.reaches(cell.position) && targeting.canWorkFrom(cell, bot.entity.position));
+    const target = nextInReach(bot, targeting);
     if (!target) {
       // Once a call: the route's goal judged this cell from its centre, where the body may not be.
       if (centred || !(await centreToWork(bot, request, targeting, signal))) return worked;

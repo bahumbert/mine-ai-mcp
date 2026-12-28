@@ -15,7 +15,7 @@ import { areaKey, type ItemCount, type NearbyPlayer, type Position } from "../ru
 import { NO_KEEP } from "../walk-keep.ts";
 import { houseScaffoldReserveFrom } from "../walks.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, bodyRefusalDetail, endedForWantOfRoute, entityRefusedCells, onlyRefused, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
+import { auditSuffix, bodyRefusalDetail, endedForWantOfRoute, entityRefusedCells, onlyCovered, onlyRefused, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 export const DOORS_TAG = "doors";
@@ -42,6 +42,8 @@ interface PartsOptions {
   readonly refusedBefore?: readonly Cell[];
   /** Ends the failure sentence: how the house is asked again. */
   readonly again: string;
+  /** Ends it instead when only cells covered on every side are left (default: that the step leaves them). */
+  readonly againCovered?: string;
   /** Forgets the unfinished house, when resuming it keeps meeting the same refused cell. */
   readonly abandon?: () => void;
   /** The parts (batch indexes, inclusive) built in the first pass: a stage's (default: all of them; `to` below `from`: none). */
@@ -251,7 +253,8 @@ async function endFailedPart(context: SkillContext, what: string, options: Parts
   options.leave(resumeAt, refused.length > 0 ? refused : undefined);
   const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
   if (repeated) options.abandon?.();
-  const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : `${why === "" ? await climbClause(context, climb.plan, outcome.result, climb) : ""}${options.again}`;
+  const asked = onlyCovered(outcome.result) ? (options.againCovered ?? "; this step sent again leaves those cells as they are: go on with other work") : options.again;
+  const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : `${why === "" ? await climbClause(context, climb.plan, outcome.result, climb) : ""}${asked}`;
   // A site given up has no step to send again, so nothing is asked of a player there.
   const held = entityRefusedCells(outcome.result);
   const occupied = repeated ? NOBODY : await tellOccupied(context, what, held);

@@ -152,6 +152,8 @@ export type BuildCellState =
   | { readonly kind: "usable" }
   /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
   | { readonly kind: "diggable"; readonly holds: string }
+  /** Holds another block that a full block on all six sides hides: there is no face to dig at. */
+  | { readonly kind: "covered"; readonly holds: string }
   /** Holds another block, and the request leaves such cells alone. */
   | { readonly kind: "blocked"; readonly holds: string }
   /** Not loaded, so nothing is known until the bot is nearer. */

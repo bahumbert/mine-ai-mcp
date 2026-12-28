@@ -38,6 +38,28 @@ test("an improvement after a cut swap sends the door that came down, its support
   assert.ok(sent.some((block) => block.x === 0 && block.y === 64 && block.z === 2 && block.block_name.endsWith("_door")), JSON.stringify(sent.filter((block) => block.x === 0 && block.z === 2)));
 });
 
+/** A foundation swap the runtime ends with cells of `reasons` left, one group each. */
+async function improveLeft(materials: NonNullable<KnownPlace["house"]>["materials"], ...reasons: readonly string[]): Promise<string> {
+  const house: KnownPlace = { ...HOUSE, house: { ...HOUSE.house!, materials } };
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...CARRIED, { name: "oak_door", count: 1 }] };
+  const left = reasons.map((reason) => ({ reason, count: 2, named: [{ x: 0, y: 63, z: 3 }] }));
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 2 cells still wrong", result: { structure: { placed: 0, dug: 0, missing: [], left } } };
+  const result = await runStep({ skill: "improve_house", roles: ["foundation"] }, { ...contextFor(runtime), ownHouse: () => house });
+  assert.equal(result.status, "failed");
+  return result.status === "failed" ? result.detail : "";
+}
+
+test("an improvement that left only covered cells does not ask for the same step again, and names the other temporary parts", async () => {
+  const detail = await improveLeft({ wall: "oak_planks", foundation: "dirt", roof: "dirt" }, "covered_on_every_side");
+  assert.match(detail, /; improving the same parts again leaves those cells as they are: go on with other work, or swap the others with \{"skill":"improve_house","roles":\["roof"\]\}$/u);
+  assert.doesNotMatch(detail, /improve your house again/u);
+  const last = await improveLeft({ wall: "oak_planks", foundation: "dirt" }, "covered_on_every_side");
+  assert.match(last, /; improving the same parts again leaves those cells as they are: go on with other work$/u);
+  // A cell left for another reason too may be swapped next time.
+  assert.match(await improveLeft({ foundation: "dirt" }, "covered_on_every_side", "not_reached"), /; improve your house again$/u);
+});
+
 test("an improvement's failed walk answers with your house, and its progress names my house", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: CARRIED };

@@ -1,0 +1,74 @@
+template: ../../templates/flat-single-action.yaml
+
+name: foundation-swap-closed-house
+tags: [regression]
+description: >-
+  A closed small house (village run J1, 27 Dec, Tom's small rustic house) has its whole dirt foundation swapped for
+  cobblestone from a start inside, the house protected and named with keep_region as improve_house sends it. The three
+  cells under and beside the door can be worked: they open up once the cell under the door is dug. The other thirteen lie
+  under a wall, with ground or floor on every side: no stance shows a face of them. The call must say so for them at once,
+  leave their dirt standing and end with the door in place. Before, each got a route search (live they timed out; on this
+  soft ground the routes tunnelled under the house instead and left 33 holes).
+
+geometry:
+  # The ground around the house, one above the arena's own floor.
+  - fill: { block: stone, from: [-12, -60, -12], to: [16, -60, 12] }
+
+setup:
+  # The foundation and the floor in the ground layer, walls two high, a ceiling: all dirt, as the house stood.
+  - "fill -2 -60 0 2 -60 4 dirt"
+  - "fill -2 -59 0 2 -58 4 dirt"
+  - "fill -1 -59 1 1 -58 3 air"
+  - "fill -2 -57 0 2 -57 4 dirt"
+  - "setblock 0 -59 0 oak_door[facing=south,half=lower]"
+  - "setblock 0 -58 0 oak_door[facing=south,half=upper]"
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 2.5]
+    inventory:
+      - { item: cobblestone, count: 20 }
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+
+params:
+  steps:
+    - call: protect_region
+      input: { corner_a: { x: -3, y: -60, z: -1 }, corner_b: { x: 3, y: -57, z: 5 }, label: house, reason: the house built by earlier calls }
+      save: house
+    - call: build_structure
+      input:
+        remove_wrong_blocks: true
+        refill_route_digs: true
+        keep_region: "$house.region.regionId"
+        blocks:
+          - { x: -2, y: -60, z: 0, block_name: cobblestone }
+          - { x: -1, y: -60, z: 0, block_name: cobblestone }
+          - { x: 0, y: -60, z: 0, block_name: cobblestone }
+          - { x: 1, y: -60, z: 0, block_name: cobblestone }
+          - { x: 2, y: -60, z: 0, block_name: cobblestone }
+          - { x: -2, y: -60, z: 1, block_name: cobblestone }
+          - { x: 2, y: -60, z: 1, block_name: cobblestone }
+          - { x: -2, y: -60, z: 2, block_name: cobblestone }
+          - { x: 2, y: -60, z: 2, block_name: cobblestone }
+          - { x: -2, y: -60, z: 3, block_name: cobblestone }
+          - { x: 2, y: -60, z: 3, block_name: cobblestone }
+          - { x: -2, y: -60, z: 4, block_name: cobblestone }
+          - { x: -1, y: -60, z: 4, block_name: cobblestone }
+          - { x: 0, y: -60, z: 4, block_name: cobblestone }
+          - { x: 1, y: -60, z: 4, block_name: cobblestone }
+          - { x: 2, y: -60, z: 4, block_name: cobblestone }
+      expect: { status: failed, errorContains: "13 have a full block on all six sides" }
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blocksAt, block: cobblestone, positions: [[-1, -60, 0], [0, -60, 0], [1, -60, 0]] }
+    - { kind: blocksAt, block: dirt, positions: [[-2, -60, 0], [2, -60, 0], [-2, -60, 1], [2, -60, 1], [-2, -60, 2], [2, -60, 2], [-2, -60, 3], [2, -60, 3], [-2, -60, 4], [-1, -60, 4], [0, -60, 4], [1, -60, 4], [2, -60, 4]] }
+    - { kind: blocksAt, block: oak_door, positions: [[0, -59, 0], [0, -58, 0]] }
+    # No route tunnelled under the house: before, the routes dug 33 blocks here to look up at the foundation.
+    - kind: blocksAt
+      block: dirt
+      positions: [[-2, -62, 0], [-1, -62, 0], [0, -62, 0], [1, -62, 0], [2, -62, 0], [-2, -62, 1], [-1, -62, 1], [0, -62, 1], [1, -62, 1], [2, -62, 1], [-2, -62, 2], [-1, -62, 2], [0, -62, 2], [1, -62, 2], [2, -62, 2], [-2, -62, 3], [-1, -62, 3], [0, -62, 3], [1, -62, 3], [2, -62, 3], [-2, -62, 4], [-1, -62, 4], [0, -62, 4], [1, -62, 4], [2, -62, 4]]

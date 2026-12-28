@@ -10,6 +10,8 @@ export function leftReason(state: BuildCellState): LeftReason | null {
     case "blocked":
     case "diggable":
       return "holds_another_block";
+    case "covered":
+      return "covered_on_every_side";
     case "unsupported":
       return "nothing_to_place_against";
     case "not_carried":

@@ -271,6 +271,7 @@ function noScaffoldCarried(bot: Bot, request: BuildStructureRequest, result: Bui
 
 const REASON_WORDS: Record<LeftReason, string> = {
   holds_another_block: "hold another block",
+  covered_on_every_side: "have a full block on all six sides, so no place shows a face to dig at and the same call leaves them until a block beside one is taken out",
   nothing_to_place_against: "have nothing solid to place against",
   block_not_carried: "need a block the bot does not carry",
   would_seal_bot_in: "would seal the bot in from where it stands",

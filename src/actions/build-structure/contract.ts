@@ -222,6 +222,7 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
 /** Why a wrong cell was left, in the words of what was observed there. */
 export const LEFT_REASONS = [
   "holds_another_block",
+  "covered_on_every_side",
   "nothing_to_place_against",
   "block_not_carried",
   "would_seal_bot_in",

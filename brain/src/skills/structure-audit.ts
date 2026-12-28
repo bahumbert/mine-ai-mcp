@@ -80,6 +80,15 @@ export function wantsFooting(result: Readonly<Record<string, unknown>> | undefin
   return left.some((group) => group.reason === "nothing_to_place_against" || (group.reason === "refused" && group.named.some((cell) => cell.cause === "route")));
 }
 
+/**
+ * Whether every cell a `build_structure` audit left is covered on all six sides: the same call leaves them again (the
+ * runtime tries no dig at them).
+ */
+export function onlyCovered(result: Readonly<Record<string, unknown>> | undefined): boolean {
+  const parsed = refusedAuditSchema.safeParse(result);
+  return parsed.success && parsed.data.structure.left.length > 0 && parsed.data.structure.left.every((group) => group.reason === "covered_on_every_side");
+}
+
 /** How many cells a `build_structure` audit left, when every one of them was refused (0 when some other reason is in it). */
 export function onlyRefused(result: Readonly<Record<string, unknown>> | undefined): number {
   const parsed = refusedAuditSchema.safeParse(result);

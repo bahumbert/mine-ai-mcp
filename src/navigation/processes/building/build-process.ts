@@ -55,6 +55,7 @@ import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
+import { coveredOnEverySide } from "./covered-cell.js";
 import { IDLE_PASSES, workOrWalk } from "./build-route.js";
 import { MissedStances, workGoal } from "./build-stance.js";
 import { StepOutWatch } from "./build-step-out.js";
@@ -320,11 +321,7 @@ export class BuildTargeting {
     // A cell asked to be air can only be dug clear, so asking is allowing.
     if (digsClear(cell)) return { kind: "diggable", holds: block.name };
     if (holdsButOpen(block, cell)) return stateToUse(this.progress.uses, keyOf(cell.position));
-    if (!singleOfDouble(block, cell) && !isReplaceableForPlacement(block, this.bot.version)) {
-      return this.request.removeWrongBlocks
-        ? this.unlessHingeHeld(cell, { kind: "diggable", holds: described(block, cell) })
-        : { kind: "blocked", holds: described(block, cell) };
-    }
+    if (!singleOfDouble(block, cell) && !isReplaceableForPlacement(block, this.bot.version)) return this.wrongBlockState(cell, block);
     if (position.equals(feet) || position.equals(head)) return { kind: "occupied" };
     // A door is hung from a side wall as readily as from the floor, yet it pops when the block under it goes: nothing is
     // placed on a cell whose block under it is still to be replaced, whatever else it could rest on. An empty cell under
@@ -339,6 +336,18 @@ export class BuildTargeting {
     if (!clings) after.add(keyOf(cell.position));
     if (enclosesBot(this.bot, feet, after, this.#bounds)) return { kind: "would_enclose" };
     return this.unlessHingeHeld(cell, { kind: "placeable", support: placement.support, face: placement.face });
+  }
+
+  /**
+   * A cell that holds another block than its own: dug out when the request allows it, unless it is covered on every side.
+   * That is judged at each look, so a dig that opens a side makes it workable again. A cell asked to be air is not judged
+   * so: the route to it may dig its own way in.
+   */
+  private wrongBlockState(cell: BuildCell, block: WorldBlock): BuildCellState {
+    const holds = described(block, cell);
+    if (!this.request.removeWrongBlocks) return { kind: "blocked", holds };
+    if (coveredOnEverySide(this.bot, asVec3(cell.position))) return { kind: "covered", holds };
+    return this.unlessHingeHeld(cell, { kind: "diggable", holds });
   }
 
   /** `work` (a dig or a placement), unless a door's hinge cannot be had (`hingeHold`): a refusal is given for the whole run. */
@@ -401,7 +410,7 @@ export class BuildTargeting {
   outsideGoal(): Goal {
     // The refill starts wherever the build left the bot, often down a pit: it leaves at the height of the pit's mouth.
     const height = this.mode === "refill" ? pitExit(this.bot, this.wrong(), feetOf(this.bot)) : feetOf(this.bot).y;
-    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || (this.stateOf(cell).kind === "diggable" && !digsClear(cell))), height);
+    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || ((this.stateOf(cell).kind === "diggable" || this.stateOf(cell).kind === "covered") && !digsClear(cell))), height);
   }
 
   /**
