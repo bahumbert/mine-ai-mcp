@@ -27,6 +27,7 @@ import type { ChestAsks, ChestOffer } from "../relations/chest-asks.ts";
 import { hiddenByMove, unfinishedHiddenByMove } from "../village/move-hides.ts";
 import type { PendingVillageMove } from "../village/move.ts";
 import type { MoveFacts } from "../village/partner-land.ts";
+import { usableWarehouse } from "../village/warehouse.ts";
 import type { VillageWarehouse } from "../village/warehouse-build.ts";
 import type { HaulNote } from "../village/notes.ts";
 import { isReplacedWarehouse } from "../village/replaced-warehouse.ts";
@@ -176,7 +177,8 @@ async function chestFor(source: OpportunitySource, snapshot: BotSnapshot): Promi
   try {
     const craft = await source.runtime.craftingNeeds([{ item, count: 1 }]);
     const offer: CraftOffer = craft.status === "ready" ? { status: "ready" } : craft.status === "missing_materials" ? { status: "missing_materials", missing: craft.missing } : { status: "other" };
-    return { item, homeChests: home.chests, craft: offer };
+    const shared = usableWarehouse(source.village?.warehouse, source.memory.areas, snapshot.dimension) !== null;
+    return { item, homeChests: home.chests, craft: offer, ...(shared && { shared }) };
   } catch (error) {
     source.log(`could not work out what a chest takes: ${String(error)}`);
     return null;

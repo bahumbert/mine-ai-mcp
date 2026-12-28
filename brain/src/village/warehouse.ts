@@ -1,11 +1,15 @@
-// The village's shared warehouse in use (collaboration S3 D3): whether the bot knows one it may use here, the stock it last
-// saw in its chests, whether it holds no chest and the step that puts one there, and the work prompt's fact line with the
-// village's open needs.
+// The village's shared warehouse in use (collaboration S3 D3): whether the bot knows one it may use here, whether a store
+// with no place named goes there, the stock it last saw in its chests, whether it holds no chest and the step that puts
+// one there, and the work prompt's fact line with the village's open needs.
+import { feelingOf } from "../activity-draw.ts";
 import { sameDimension as sameDimensionName, sameDimensionSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { storageBlocks } from "../chest-facts.ts";
 import { STORAGE_FAMILY } from "../inventory-room.ts";
 import { sameCentre } from "../land/plots.ts";
+import type { WorkInput } from "../mind.ts";
+import type { Persona } from "../persona.ts";
+import { WORD_SETTINGS } from "../persona-words.ts";
 import { freeInventory, type OwedItem } from "../relations/items.ts";
 import type { BotRuntime, CarriedStack, ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -19,12 +23,51 @@ const STOCK_KINDS = 4;
 /** The open needs the fact line names. */
 const FACT_NEEDS = 2;
 
-/** The `store_items` usage line of a bot with no home: the warehouse is where it stores. */
-export const SHARED_STORE_USAGE = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...],"to":"warehouse"}  walk to your village's shared warehouse, where every member takes freely, and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
+/** The `trustfulness` a file that says nothing has. */
+const DEFAULT_TRUST = WORD_SETTINGS.trustfulness.words[WORD_SETTINGS.trustfulness.byDefault].number;
 
-/** The `store_items` usage line while the bot knows a warehouse it may use: with a home, `homeLine` and the way to the warehouse; with none, the warehouse's line. */
-export function storeUsage(homeLine: string, hasHome: boolean): string {
-  return hasHome ? `${homeLine}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely` : SHARED_STORE_USAGE;
+export type StorePlace = "home" | "warehouse";
+
+/**
+ * Where a `store_items` step that names no place goes (plan 2026-12-28-collab-store-default): with a home and a usable
+ * warehouse, the warehouse for a character that loves or likes caring, home for one that dislikes or hates it, and with
+ * no such feeling home for one that trusts less than the default.
+ */
+export function defaultStorePlace(persona: Persona, { hasHome, hasWarehouse }: { readonly hasHome: boolean; readonly hasWarehouse: boolean }): StorePlace {
+  if (!hasWarehouse) return "home";
+  if (!hasHome) return "warehouse";
+  const caring = feelingOf("caring", persona.preferences);
+  if (caring !== "neutral") return caring === "loves" || caring === "likes" ? "warehouse" : "home";
+  return persona.settings.relations.temperament.trustfulness < DEFAULT_TRUST ? "home" : "warehouse";
+}
+
+/**
+ * The model's step as it is taken: a `store_items` with no place named, on a call whose prompt offers a warehouse
+ * (`sharedWarehouse`), with its character's default named, so the consent check, the journal and the repeat rules see
+ * where it goes. Any other step, and every step of a call with no warehouse offered, as sent.
+ */
+export function withStorePlace(step: unknown, { persona, hasHome, sharedWarehouse }: Pick<WorkInput, "persona" | "hasHome" | "sharedWarehouse">): unknown {
+  if (sharedWarehouse === undefined || typeof step !== "object" || step === null || !("skill" in step) || step.skill !== "store_items" || "to" in step) return step;
+  return { ...step, to: defaultStorePlace(persona, { hasHome: hasHome === true, hasWarehouse: true }) };
+}
+
+const STORE_HEAD = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]`;
+const WAREHOUSE_STORE = `walk to your village's shared warehouse, where every member takes freely, and put items you carry into a chest there (no "count": all of that item); with no chest there with room, it places a chest you carry in it`;
+
+/** The `store_items` usage line of a bot with no home: the warehouse is where it stores. */
+export const SHARED_STORE_USAGE = `${STORE_HEAD},"to":"warehouse"}  ${WAREHOUSE_STORE}`;
+
+/** The usage line of a bot with a home whose default is the warehouse. */
+const SHARING_STORE_USAGE = `${STORE_HEAD}}  ${WAREHOUSE_STORE}. Add "to":"home" to walk home and put them in a chest there instead, where they stay yours`;
+
+/**
+ * The `store_items` usage line while the bot knows a warehouse it may use: with a home, its character's default and how
+ * to name the other place (`homeLine` is the home store's line); with none, the warehouse's line.
+ */
+export function storeUsage(homeLine: string, persona: Persona, hasHome: boolean): string {
+  if (!hasHome) return SHARED_STORE_USAGE;
+  if (defaultStorePlace(persona, { hasHome, hasWarehouse: true }) === "warehouse") return SHARING_STORE_USAGE;
+  return `${homeLine}. Add "to":"warehouse" to put them in your village's shared warehouse, where every member takes freely`;
 }
 
 /** What the work prompt says of the warehouse, while the bot knows one it may use: the fact line, null with nothing to store. */

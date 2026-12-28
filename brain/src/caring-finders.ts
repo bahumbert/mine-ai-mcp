@@ -43,8 +43,8 @@ const STARVING = 6;
 const HUNGRY = 14;
 /** A chest's craft answer: ready from what is carried, the materials it lacks, or `other` (no plan, or not known). */
 export type CraftOffer = { readonly status: "ready" } | { readonly status: "missing_materials"; readonly missing: readonly ItemCount[] } | { readonly status: "other" };
-/** The chest need's fact: the item a chest is made of, the chests inside the home box, and the craft answer. */
-export interface ChestFacts { readonly item: string; readonly homeChests: number; readonly craft: CraftOffer }
+/** The chest need's fact: the item a chest is made of, the chests inside the home box, the craft answer, and `shared`: a shared warehouse is usable too. */
+export interface ChestFacts { readonly item: string; readonly homeChests: number; readonly craft: CraftOffer; readonly shared?: true }
 /**
  * The light of the home as its last read left it (`AgentMemory.homeLight`): the points of the room and, once the room is
  * covered, of the home's area that no light reaches and that have a place for a light block (`areaUncovered` null: not
@@ -380,7 +380,8 @@ function chestCraftWords(item: string, craft: CraftOffer): string {
 /** A home without a chest, and no storage container carried: the bot can keep what it cannot carry in a chest of its home. */
 const chest: CaringFinder = ({ ownHome, chest: fact, snapshot }) => {
   if (!ownHome || !fact || fact.homeChests > 0 || carriesFamily(snapshot.inventory, STORAGE_FAMILY)) return [];
-  return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; ${chestCraftWords(fact.item, fact.craft)}` }];
+  // With a shared warehouse usable a step with no place named may go there: home is named.
+  return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items${fact.shared ? ' ("to":"home")' : ""}; ${chestCraftWords(fact.item, fact.craft)}` }];
 };
 
 /** How many kinds of the old chests' things the need names: the hint's length stays bounded. */

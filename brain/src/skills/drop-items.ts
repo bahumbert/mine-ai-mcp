@@ -10,6 +10,7 @@ import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { ActOutcome } from "../body.ts";
+import { usableWarehouse } from "../village/warehouse.ts";
 import { answered } from "./step-outcome.ts";
 
 /**
@@ -177,6 +178,12 @@ async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Prom
   return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: noFreeCellOf(home, inside) }) });
 }
 
+/** What a refused drop says may go instead, with how to store first ({@link junkHint}). */
+async function refusedDropHint(context: SkillContext, before: BotSnapshot, spared: ReadonlySet<string>): Promise<string> {
+  const shared = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) !== null;
+  return junkHint(before, spared, await storeHintAtHome(context, before), undefined, false, shared);
+}
+
 /**
  * Buries the items in a pit; only a place with no pit within reach (water all around, bedrock) puts them on the ground,
  * and the action itself walks off from them. The step says what was really dropped, never what was asked (live 2026-10-10 run 7: 26
@@ -204,7 +211,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   });
   // What may go instead is said with the refusal, or the same drop came back (run 11: up to 7 times in a row).
   const hinted = new Set([...needed, ...(context.owed?.() ?? []).map((o) => o.item)]);
-  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${junkHint(before, hinted, await storeHintAtHome(context, before))}`}` };
+  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusedDropHint(context, before, hinted)}`}` };
   const stored = await storeInChest(context, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);

@@ -38,7 +38,7 @@ async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot
   const isHome = isHomeHouse(context.home?.(), house.door, house.dimension);
   const onColumn = (x: number, z: number) => [...layout.room, ...layout.doorway, ...layout.walls].some((cell) => cell.x === x && cell.z === z);
   switch (step.skill) {
-    case "store_items": return isHome;
+    case "store_items": return isHome && step.to !== "warehouse";
     case "go_to": return onColumn(step.x, step.z);
     case "build":
       if (step.structure !== "house") return false;

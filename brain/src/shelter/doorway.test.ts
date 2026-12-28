@@ -223,6 +223,11 @@ test("outside at night only a step that uses the home opens: store_items at the 
   await doStep(clock, storing, stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 1 }] }));
   assert.deepEqual(storing.digs().slice(0, 2), BOTH);
 
+  // A store into the village's shared warehouse walks there: it uses nothing of the home.
+  const sharing = shut(NEAR);
+  await doStep(clock, sharing, stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 1 }], to: "warehouse" }));
+  assert.deepEqual(sharing.digs(), []);
+
   // Another house is the home: storing goes there, not here.
   const elsewhere = shut(NEAR);
   const away = { ...RECORD, door: { x: 100, y: 64, z: 100 } };
