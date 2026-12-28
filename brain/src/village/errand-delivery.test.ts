@@ -81,6 +81,24 @@ for (const tps of [20, 10]) {
   });
 }
 
+// The toss comes at the end of the walk up and the wait for the asker to stand still, seconds after the give began.
+for (const { read, age } of [{ read: "as read after the toss", age: 1_200 }, { read: "as read before it when that status fails", age: 1_000 }]) {
+  test(`the life of goods left at the feet counts from the world age ${read}`, async () => {
+    const e = errandOf(4, 4);
+    e.runtime.snapshot = { ...e.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, worldAge: 1_000 } };
+    e.toss(4, 0);
+    e.onGive(() => {
+      e.runtime.snapshot = { ...e.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, worldAge: 1_200 } };
+      if (age === 1_200) return;
+      const status = e.runtime.status.bind(e.runtime);
+      e.runtime.status = () => { e.runtime.status = status; return Promise.reject(new Error("no status")); };
+    });
+    const result = await e.send(give(4));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(e.need()?.atFeetAge, age);
+  });
+}
+
 test("goods despawned while the errand runs are owed again", async () => {
   const e = errandOf(4, 4);
   e.toss(4, 0);
