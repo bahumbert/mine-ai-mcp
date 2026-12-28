@@ -624,8 +624,11 @@ test("a gate or an inner run that cannot be read just before the last stretch cl
   const inner = village();
   walledBut(inner, [SOUTH_1], AT_SHARED);
   await watched(inner);
-  shutIn(inner);
-  set(inner.runtime, { x: 10, z: -5 }, 64, "unloaded");
+  // Shut in on arrival: a wall right behind the gate is seen by the step's first read and refuses it before the walk.
+  onArrival(inner, () => {
+    shutIn(inner);
+    set(inner.runtime, { x: 10, z: -5 }, 64, "unloaded");
+  });
   assert.match(await refused(inner, build(SOUTH_1)), /^could not read all of your village's wall/u);
   assert.equal(buildCalls(inner.runtime).length, 0);
 });

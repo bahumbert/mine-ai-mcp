@@ -14,6 +14,7 @@ import {
   sideOfLine,
   step,
 } from "./wall-line.ts";
+import { isExit } from "./wall-exits.ts";
 import { holds } from "./wall-survey.ts";
 
 export type GateInput = {
@@ -29,6 +30,8 @@ export type GateInput = {
   levels: ReadonlySet<string>;
   /** Fence gates standing on the line already. */
   standing: readonly Column[];
+  /** Keys ("x,z") of line columns, each with the neighbour keys nobody can walk to from a gate there (`shutSides`). */
+  shut?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Keys ("x,z") of barrier columns: old walls that shut a part of the land off. */
   barriers: ReadonlySet<string>;
   /** The door of the home: the fallback gate's reference, and the walk's start when no door is given. */
@@ -82,18 +85,6 @@ function nearestWallSide(point: Column, wall: ReadonlyMap<EdgeSide, readonly Col
     }
   }
   return best;
-}
-
-/**
- * Whether a gate at a column leads out of the village, the one rule of an exit (a new gate's place, a standing gate's
- * worth): the column is on the line, with an interior 4-neighbour (land, not line, not a barrier: the gate's inward
- * cell) and an outside one. A plot corner, the concave corner of an L and a column whose every other neighbour is
- * wall have no such pair.
- */
-export function isExit(column: Column, shape: Shape, lineKeys: ReadonlySet<string>, blocked: ReadonlySet<string>): boolean {
-  const neighbours = FOUR.map((delta) => columnKey(step(column, delta)));
-  const interior = neighbours.some((key) => shape.landKeys.has(key) && !lineKeys.has(key) && !blocked.has(key));
-  return lineKeys.has(columnKey(column)) && interior && neighbours.some((key) => shape.outside.has(key));
 }
 
 /** The sides of the land, as the walls of the line give them: a door's side is the wall it is nearest. */
@@ -329,7 +320,7 @@ export function sealedParts(input: GateInput, gates: readonly Column[], walls: R
 export function gateColumns(input: GateInput): Gate[] {
   const land = landFrameOf(input);
   const { shape, lineKeys, blocked } = land;
-  const exits = (c: Column) => isExit(c, shape, lineKeys, blocked);
+  const exits = (c: Column) => isExit(c, shape, lineKeys, blocked, input.shut?.get(columnKey(c)));
   const opens = input.line.filter((c) => input.levels.has(columnKey(c)) && exits(c)).sort(byZThenX);
   const sideOf = (c: Column) => sideOfLine(c, shape.outside);
   const frame: Frame = { wall: wallBySide(input.line, sideOf) };

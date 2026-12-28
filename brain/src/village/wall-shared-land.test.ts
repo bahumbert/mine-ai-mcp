@@ -10,9 +10,9 @@ import type { FakeRuntime } from "../testing.ts";
 import { writeCard } from "./card.ts";
 import type { LandWriter } from "./land.ts";
 import { cardOf, DIM } from "./village-fixtures.test.ts";
-import { HOME, keys, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
+import { HOME, HOME_ROW, keys, plotRow, readWhole, SELF, wallUp, world } from "./wall-fixtures.test.ts";
 import { range } from "./wall-line.ts";
-import { wallSite, type WallContext } from "./wall-read.ts";
+import { newWallMemo, rereadWall, wallSite, type WallContext } from "./wall-read.ts";
 
 /** Dirk's home is the wall fixtures' own door; Ayla's stands against its east side, and her farm against the north of hers. */
 const DIRK = HOME.door;
@@ -78,6 +78,22 @@ test("a member's farm told over the bot's own loose wall is stored, and both mem
 /** The rows as the bot of the name the wall fixtures give it holds them after a restart: read again from its store. */
 const reloaded = async (runtime: FakeRuntime): Promise<ProtectedArea[]> =>
   (await runtime.protectedRegions()).map((row) => (sameOwner(row.owner, "self") ? { ...row, owner: SELF } : row));
+
+test("after a member moves in, an inner run that grew under the same id is read again, as by a member with no memo", async () => {
+  // An old wall on the bot's east edge. Ana's home holds its north part; Bob's home then makes that inner run longer.
+  const runtime = world();
+  wallUp(runtime, range(-10, 10).map((z) => ({ x: 10, z })));
+  const two = [HOME_ROW, plotRow("ana", "home", { x: 21, y: 64, z: -11 }, 90, 2)];
+  const memo = newWallMemo();
+  const contextOf = (areas: readonly ProtectedArea[]): WallContext => ({ source: runtime, self: SELF, dimension: HOME.dimension, at: HOME.door, home: HOME, areas, claims: [], lightBlock: "torch" });
+  await readWhole(contextOf(two), memo);
+  const joined = contextOf([...two, plotRow("bob", "home", { x: 21, y: 64, z: 10 }, 91, 3)]);
+  const site = wallSite(joined)!;
+  const { facts } = await rereadWall(joined, site, memo, "", new AbortController().signal);
+  const fresh = await readWhole(joined);
+  assert.deepEqual(facts.gates, fresh.gates);
+  assert.deepEqual(facts.runs, fresh.runs);
+});
 
 test("after a restart the bot walls the stretch beside the told farm, through its own loose wall's ground", async () => {
   const dirk = await dirkStore();

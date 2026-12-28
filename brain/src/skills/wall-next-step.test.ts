@@ -61,7 +61,22 @@ function heldByAna(w: World, columns: readonly Column[]): void {
 
 const lineRow = (from: number, to: number, z: number): Column[] => Array.from({ length: to - from + 1 }, (_, at) => ({ x: from + at, z }));
 
-test("a gate sent with \"block\", or a stretch with \"gate\": the whole step is quoted, with the item named when it fits", async () => {
+test("a column that stood but for a stair beside it is filled by the step", async () => {
+  const stair = { x: -7, z: -10 };
+  const above = { x: -6, z: -10 };
+  const w = walledWorld([stair, above]);
+  for (const x of [-8, -7, -6, -5]) {
+    for (const y of [62, 63]) set(w.runtime, { x, z: -11 }, y, "air");
+    set(w.runtime, { x, z: -9 }, 64, "dirt");
+  }
+  set(w.runtime, stair, 63, "air");
+  carry(w.runtime, { name: "cobblestone", count: 8 });
+  const result = await run(w, build(WEST));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual([64, 65, 66].map((y) => w.runtime.world.get(areaKey(above.x, y, above.z))), ["cobblestone", "cobblestone", "cobblestone"]);
+});
+
+test("a gate sent with \"block\", or a stretch with \"gate\":the whole step is quoted, with the item named when it fits", async () => {
   const cases = [
     { sent: build(GATE, "oak_fence_gate"), detail: `a gate takes "gate", not "block": send ${gateStep}` },
     // The item named is no fence gate: the gate carried is the one that is enough.
