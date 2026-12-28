@@ -2,7 +2,7 @@
 // lines' "lend", "lent", "help" and "vote" are read, by the names in the line. A "stop" only takes back.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerFields, chatReplySchema } from "./chat-reply.ts";
+import { answerFields, chatReplySchema, countedAnswers } from "./chat-reply.ts";
 import { LeaveCountHold } from "./chat-reply-checks.ts";
 import type { ChatInput } from "./mind.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
@@ -29,6 +29,8 @@ function heard(message: string, channel: "chat" | "whisper" = "chat"): ChatInput
 
 const reply = (fields: object) => chatReplySchema.parse({ route: "talk", ...fields });
 const answered = { lend: "yes", lent: "yes", help: "yes", vote: "yes" };
+/** What is applied of a reply's answers to `input`'s line. */
+const counted = (input: ChatInput, fields: object) => countedAnswers(answerFields(input, reply(fields)));
 
 const TAKEN = [
   { line: "yes", why: "names nobody" },
@@ -41,16 +43,16 @@ const TAKEN = [
 
 for (const { line, why, channel } of TAKEN) {
   test(`${JSON.stringify(line)} ${why}: its answers are taken`, () => {
-    assert.deepEqual(answerFields(heard(line, channel), reply(answered)), answered);
+    assert.deepEqual(counted(heard(line, channel), answered), answered);
   });
 }
 
 for (const line of ["Steve, I'll give you two", `yes Steve, that is for you, not for ${self}ina`]) {
   test(`${JSON.stringify(line)} names another and not her: no yes, no, count or vote is taken, a stop is`, () => {
     for (const fields of [answered, { lend: "no", lent: "no", help: "no", vote: "no" }, { lend: { bread: 2 }, lent: { bread: 2 } }]) {
-      assert.deepEqual(answerFields(heard(line), reply(fields)), {}, JSON.stringify(fields));
+      assert.deepEqual(counted(heard(line), fields), { saidToAnother: true }, JSON.stringify(fields));
     }
-    assert.deepEqual(answerFields(heard(line), reply({ lend: "stop", lent: "stop" })), { lend: "stop", lent: "stop" });
+    assert.deepEqual(counted(heard(line), { lend: "stop", lent: "stop" }), { lend: "stop", lent: "stop", saidToAnother: true });
   });
 }
 

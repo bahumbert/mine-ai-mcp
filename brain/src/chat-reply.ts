@@ -79,20 +79,24 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
-/**
- * The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves
- * one out). A line said to another ({@link saidToAnother}) answers no chest ask, need or vote: of its chest words only a
- * "stop" is read, which only takes back.
- */
-export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote"> {
-  const chest = chestReplyFields(input, reply);
-  if (saidToAnother(input)) return { ...villageReplyFields(input, reply), ...stopsOf(chest) };
-  return { ...villageReplyFields(input, reply), ...chest, ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+/** What a reply answers, and whether the line it answered was said to another ({@link countedAnswers}). */
+type Answers = Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote" | "saidToAnother">;
+
+/** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+export function answerFields(input: ChatInput, reply: ChatReply): Answers {
+  const answers = { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
+  return Object.keys(answers).length > 0 && saidToAnother(input) ? { ...answers, saidToAnother: true } : answers;
 }
 
-/** The "stop" words of `lend` and `lent`, which carry no counts. */
-function stopsOf({ lend, lent }: Pick<ChatDecision, "lend" | "lent">): Pick<ChatDecision, "lend" | "lent"> {
-  return { ...(lend === "stop" && { lend }), ...(lent === "stop" && { lent }) };
+/**
+ * The answers of a decision that count, read where they are applied: a line said to another answers no chest ask, need or
+ * vote, and of its chest words only a "stop" counts, which only takes back. Until then such a reply is an answer like any
+ * other, so it still takes on no order or trade and is not sent back.
+ */
+export function countedAnswers<T extends Answers>(decision: T): T {
+  if (decision.saidToAnother !== true) return decision;
+  const { lend, lent, lendCounts: _lendCounts, lentCounts: _lentCounts, help: _help, vote: _vote, ...rest } = decision;
+  return { ...rest, ...(lend === "stop" && { lend }), ...(lent === "stop" && { lent }) } as T;
 }
 
 /**

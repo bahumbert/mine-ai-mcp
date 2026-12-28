@@ -1,6 +1,7 @@
 // What the agent does with one line it heard: the chat tier's decision, its reply, its trade, and the order it makes of a request.
 import { offeredActivity } from "../activities.ts";
 import { shownOrder } from "../chat-place.ts";
+import { countedAnswers } from "../chat-reply.ts";
 import { repeatsOrder, tradeDecides } from "../chat-reply-checks.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
@@ -133,8 +134,9 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
  * goes on from here: an accept the village code does not agree is said as nothing.
  */
 async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
-  const { decision: read, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
   const { log } = host.options;
+  const read = countedAnswers(decision);
   await host.relations?.answered(read, speaker);
   // The chat call was told the roll turned the speaker down, but a reply read some other way (held, left alone) was never sent back for its yes.
   const rolled = turnedDown(host.relations, speaker);
