@@ -168,7 +168,7 @@ test("a full house whose own plot holds no cell beside it says that the cells be
   const result = await store(runtime, [{ item: "cobblestone" }]);
   assert.equal(result.status, "failed", detailOf(result));
   assert.equal(calls(runtime, "place_block").length, 0);
-  assert.match(detailOf(result), /^no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it/u);
+  assert.match(detailOf(result), /^no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it, not in front of its door/u);
 });
 
 test("a full house with a plot it does not own, or in another dimension, or with another home's centre, has no free cell for the chest", async () => {

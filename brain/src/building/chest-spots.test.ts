@@ -114,6 +114,17 @@ test("a beside-house spot is never in the door's 3 x 3 columns, whatever the fac
   }
 });
 
+test("the door's columns take no chest from one cell behind the door outwards: a ring cell two behind it is a spot", () => {
+  // No shipped house has its ring that near the door's column: a front wall of three with the door in it.
+  const cell = (x: number, z: number, role: "door" | "wall") => ({ x, y: 0, z, role });
+  const front = [cell(1, 0, "door"), cell(0, 0, "wall"), cell(2, 0, "wall")];
+  const spots = (cells: ReturnType<typeof cell>[]) => besideHouseSpots({ name: "front", size: { x: 3, y: 1, z: 2 }, cells }, DOOR, "north", PLOT, [], groundedArea());
+  // The ring's row behind that wall is one cell back: its middle cells are left out.
+  assert.deepEqual(spots(front), [at(-2, 0), at(2, 0), at(-2, -1), at(-2, 1), at(2, -1), at(2, 1)]);
+  // With a second wall row it is two cells back.
+  assert.ok(spots([...front, cell(0, 1, "wall")]).some((spot) => spot.x === 0 && spot.z === 2));
+});
+
 test("a beside-house spot is no spot when a block stands on it or above its ground, and the back row is offered", () => {
   // Stone on the ring cell (3, 0), and stone one above the ground of (-3, 2): both lose their spot.
   const blocked = besideHouseSpots(smallHouse("medieval"), DOOR, "north", PLOT, [], groundedArea({ [key(at(3, 0))]: "stone", [areaKey(-3, DOOR.y + 1, 2)]: "stone" }));
@@ -266,7 +277,9 @@ test("in every house, chests placed one at a time until no spot is left never sh
 test("no beside-house spot lies in the lane before the door, however far out the ring is", () => {
   const inLane = HOUSE_FILES.flatMap((template) => FACINGS.flatMap((facing) => {
     const [outX, outZ] = FACING_VECTOR[facing];
-    return yardSpots(template, facing, [], builtArea(template, facing))
+    const spots = yardSpots(template, facing, [], builtArea(template, facing));
+    assert.ok(spots.length > 0, `${template.id} ${facing}: the yard has a spot`);
+    return spots
       .filter((spot) => spot.x * outX + spot.z * outZ > 0 && Math.abs(spot.x * outZ - spot.z * outX) <= 1)
       .map((spot) => `${template.id} ${facing}: ${spot.x},${spot.z}`);
   }));

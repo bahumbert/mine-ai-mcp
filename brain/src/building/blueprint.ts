@@ -348,9 +348,9 @@ export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: F
   }
   const [outX, outZ] = FACING_VECTOR[facing];
   // Within a column of the door sideways, from one cell behind it outwards: the door's 3 x 3 columns and the lane before them.
-  const inDoorway = (spot: Position) => Math.abs((spot.x - door.x) * outZ - (spot.z - door.z) * outX) <= 1 && (spot.x - door.x) * outX + (spot.z - door.z) * outZ >= -1;
+  const inDoorLane = (spot: Position) => Math.abs((spot.x - door.x) * outZ - (spot.z - door.z) * outX) <= 1 && (spot.x - door.x) * outX + (spot.z - door.z) * outZ >= -1;
   const spots = ring
-    .filter((spot) => !inDoorway(spot))
+    .filter((spot) => !inDoorLane(spot))
     .filter((spot) => spot.x >= plot.min.x && spot.x <= plot.max.x && spot.z >= plot.min.z && spot.z <= plot.max.z)
     .filter((spot) => isOpenColumn(area, spot))
     .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z))
