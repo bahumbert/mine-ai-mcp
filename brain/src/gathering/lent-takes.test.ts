@@ -16,12 +16,12 @@ const rows = (...remaining: readonly number[]) => remaining.map((left) => ["brea
 const CUT = "Cancelled: the survival reflex took the body.";
 
 /** Tester with Ayla's yes for 3 bread (`op` "put": to keep them in her chest), its grant written unless `written` is false. */
-async function borrowed(op: ChestOp = "take", written = true) {
+async function borrowed(op: ChestOp = "take", written = true, player = false) {
   const runtime = new FakeRuntime();
   const board = new ChestBoard({ requestAnswerMinutes: 2 });
-  board.join("Ayla");
+  if (!player) board.join("Ayla");
   board.join("Tester");
-  board.post({ owner: "Ayla", asker: "Tester", ...(op === "put" && { op }), items: THREE_BREAD, say: "Please?", postedAt: monotonicNow(), dimension: runtime.snapshot.dimension });
+  board.post({ owner: "Ayla", asker: "Tester", ...(op === "put" && { op }), ...(player && { player }), items: THREE_BREAD, say: "Please?", postedAt: monotonicNow(), dimension: runtime.snapshot.dimension });
   board.answer("Ayla", "Tester", { lend: "yes", places: [] }, monotonicNow());
   const chests = new ChestAsks({ self: "Tester", board, runtime, grantMinutes: 10, now: monotonicNow, isOnline: () => true, score: async () => {}, log: () => {} });
   if (written) await chests.settle();
@@ -34,7 +34,28 @@ async function borrowed(op: ChestOp = "take", written = true) {
   };
   const open = () => board.loansTo("Tester").length;
   const offer = () => chests.offer([AYLAS_HOUSE], runtime.snapshot, ["bread"], op);
-  return { use, open, offer };
+  /** One deposit of `count` bread on the put leave, after which this bot's row of the chest shows `held` of it. */
+  const put = async (count: number, held: number) => {
+    const query = runtime.queryBotData.bind(runtime);
+    const row = ["overworld", "chest", 27, JSON.stringify([{ slot: 0, item: "bread", count: held }]), "2026-12-25T10:00:00.000Z"] as const;
+    runtime.queryBotData = async (sql) => (sql.includes("FROM observed_containers WHERE") ? [row] : query(sql));
+    const moved = [{ item: "bread", count }];
+    await recordLoanUse(context, loan!, CHEST, moved, null, moved);
+  };
+  const left = () => board.left.of({ owner: "Ayla", asker: "Tester", dimension: runtime.snapshot.dimension }).map((cell) => cell.count);
+  return { use, put, left, open, offer };
+}
+
+for (const player of [false, true]) {
+  test(`a second put into a chest its ${player ? "player " : ""}owner had emptied: no more is kept as left than the chest holds now`, async () => {
+    const { put, left } = await borrowed("put", true, player);
+    await put(10, 10);
+    assert.deepEqual(left(), [10]);
+
+    await put(2, 2);
+
+    assert.deepEqual(left(), [2]);
+  });
 }
 
 for (const op of ["take", "put"] as const) {

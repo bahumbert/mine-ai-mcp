@@ -50,15 +50,16 @@ async function countLoanMove(context: SkillContext, { board, self, loan }: UsedL
   const { runtime } = context;
   const position = { x: chest.x, y: chest.y, z: chest.z };
   const guessed = error !== null && UNSEEN_CODES.test(error);
-  const seen = loan.ask.player === true || guessed ? null : await seenByMe(runtime, self, position, loan.ask.dimension);
+  const put = opOf(loan.ask) === "put";
+  // A player has no record to write (D10), but what a put leaves there is still bounded by what this bot saw.
+  const seen = guessed || (loan.ask.player === true && !put) ? null : await seenByMe(runtime, self, position, loan.ask.dimension);
   const at = seen?.observedAt ?? new Date().toISOString();
   board.took(loan, moved, { position, at });
   // A kind that did not move is in the runtime's transfers with a count of 0: it is nothing left or taken.
-  const put = opOf(loan.ask) === "put";
   const kept = put ? (guessed ? [] : (counted ?? []).filter(({ count }) => count > 0)) : loan.ask.back === true ? moved : [];
-  if (put) board.left.put(loan.ask, chest, kept, at);
+  if (put) board.left.put(loan.ask, chest, kept, at, seen?.contents);
   if (kept.length > 0) context.journal?.({ kind: "chest_left", owner: loan.ask.owner, items: kept, back: !put });
-  if (seen !== null) board.report(loan.ask.owner, { by: self, position, ...seen });
+  if (seen !== null && loan.ask.player !== true) board.report(loan.ask.owner, { by: self, position, ...seen });
 }
 
 /**

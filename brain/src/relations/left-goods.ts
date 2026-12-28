@@ -26,6 +26,9 @@ const samePair = (cell: Pair, pair: Pair): boolean =>
 
 const sameChest = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
+/** How many of `item` the stacks `held` come to. */
+const heldOf = (held: readonly ItemCount[], item: string): number => held.filter((stack) => stack.item === item).reduce((sum, { count }) => sum + count, 0);
+
 export class LeftGoods {
   private readonly cells: LeftCell[] = [];
 
@@ -39,13 +42,19 @@ export class LeftGoods {
     return this.cells.filter((cell) => cell.asker.toLowerCase() === asker.toLowerCase() && sameDimension(cell.dimension, dimension));
   }
 
-  /** A put leave's deposit put `items` in `chest`, by the runtime's count. */
-  put({ owner, asker, dimension }: Pair, { x, y, z, blockName }: Position & { readonly blockName: string }, items: readonly ItemCount[], at: string): void {
+  /**
+   * A put leave's deposit put `items` in `chest`, by the runtime's count. `held`: what the chest holds after it, as the
+   * asker saw it, when it could be read: no more of an item is kept as left than that, so goods the owner took out since
+   * an earlier put are not counted again.
+   */
+  put({ owner, asker, dimension }: Pair, { x, y, z, blockName }: Position & { readonly blockName: string }, items: readonly ItemCount[], at: string, held?: readonly ItemCount[]): void {
     for (const { item, count } of items) {
       if (count <= 0) continue;
       const before = this.of({ owner, asker, dimension }).find((cell) => cell.item === item && sameChest(cell, { x, y, z }));
-      if (before === undefined) this.cells.push({ owner, asker, dimension, x, y, z, blockName, item, count, at });
-      else this.cells[this.cells.indexOf(before)] = { ...before, count: before.count + count, at };
+      const sum = (before?.count ?? 0) + count;
+      const left = held === undefined ? sum : Math.min(sum, heldOf(held, item));
+      if (before !== undefined) this.lower(before, left, at);
+      else if (left > 0) this.cells.push({ owner, asker, dimension, x, y, z, blockName, item, count: left, at });
     }
   }
 
@@ -89,15 +98,15 @@ export class LeftGoods {
     for (const cell of this.of(pair)) {
       const chest = chests.find((known) => sameChest(known, cell));
       if (chest?.observedAt === undefined || chest.observedAt <= cell.at) continue;
-      const held = (chest.items ?? []).filter(({ item }) => item === cell.item).reduce((sum, { count }) => sum + count, 0);
-      this.lower(cell, Math.min(cell.count, held));
+      this.lower(cell, Math.min(cell.count, heldOf(chest.items ?? [], cell.item)));
     }
   }
 
-  private lower(cell: LeftCell, count: number): void {
-    if (count === cell.count) return;
+  /** `cell` now holds `count`, gone at none; `putAt` dates it anew for a put. */
+  private lower(cell: LeftCell, count: number, putAt: string = cell.at): void {
+    if (count === cell.count && putAt === cell.at) return;
     const at = this.cells.indexOf(cell);
-    if (count > 0) this.cells[at] = { ...cell, count };
+    if (count > 0) this.cells[at] = { ...cell, count, at: putAt };
     else this.cells.splice(at, 1);
   }
 }
