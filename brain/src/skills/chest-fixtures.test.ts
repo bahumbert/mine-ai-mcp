@@ -12,6 +12,17 @@ export interface Chest { readonly at: Position; readonly holds: Map<string, numb
 
 export const chest = (at: Position, holds: Readonly<Record<string, number>> = {}, slots = 27): Chest => ({ at, holds: new Map(Object.entries(holds)), slots });
 
+/** The chests that rows of the stock read (`x, y, z, block name, item, count`) name, one a cell. */
+export function chestsOfRows(rows: readonly (readonly [number, number, number, string, string, number])[]): Chest[] {
+  const chests = new Map<string, Chest>();
+  for (const [x, y, z, , item, count] of rows) {
+    const world = chests.get(key({ x, y, z })) ?? chest({ x, y, z });
+    world.holds.set(item, count);
+    chests.set(key(world.at), world);
+  }
+  return [...chests.values()];
+}
+
 /** The row `known_containers` has of a chest. */
 export const known = (world: Chest): KnownContainer => ({
   ...world.at, blockName: "chest", slotCount: world.slots, usedSlots: contentsOf(world.holds).length,
