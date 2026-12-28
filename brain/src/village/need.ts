@@ -110,7 +110,7 @@ const DESPAWN_MS = 5 * 60_000;
 const DESPAWN_BACKSTOP_MS = 4 * DESPAWN_MS;
 
 /** What the board reads of one of a need's two bots to tell the world's age: its age and where it stands. */
-interface AgeReader {
+export interface AgeReader {
   worldAge?(): number | undefined;
   position?(): { readonly dimension?: string } | null;
 }
