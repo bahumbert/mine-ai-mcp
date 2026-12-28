@@ -339,6 +339,18 @@ test("a runtime whose close rejects is logged, and the remove still answers true
   assert.ok(h.lines.some((line) => line.includes("[Ayla] close failed: Error: socket gone")), "the failed close is logged");
 }));
 
+test("a board that throws while a bot leaves is logged: the other boards are still left, the runtime is closed and the remove answers true", onClock(async (clock, scope) => {
+  const broken = new TradeBoard();
+  broken.leave = () => { throw new Error("a peer broke"); };
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  const h = harness(clock, scope, { tradeBoard: broken, chestBoard });
+  await add(h, "Ayla");
+  assert.equal(await clock.settle(h.roster.remove("Ayla"), 10_000), true);
+  assert.equal(chestBoard.isLocal("Ayla"), false, "the board after the broken one was left");
+  assert.equal(h.runtimes.get(urlOf("Ayla"))!.closed, 1);
+  assert.ok(h.lines.includes("[Ayla] leaving the trade board failed: Error: a peer broke"), h.lines.join("\n"));
+}));
+
 test("a removed bot's lines to everyone are forgotten, the others' are kept", onClock(async (clock, scope) => {
   const h = harness(clock, scope);
   await add(h, "Ayla");

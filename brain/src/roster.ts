@@ -239,15 +239,23 @@ export class BrainRoster {
     return true;
   }
 
-  /** Takes the bot's name off the boards: its open trades, moves and chest asks end, its lines to everyone are forgotten. */
+  /**
+   * Takes the bot's name off the boards: its open trades, moves and chest asks end, its lines to everyone are forgotten.
+   * A board that throws (another bot's callback) is logged: the other boards are still left and the remove goes on to close
+   * the bot (review 2026-12-28, watch 5).
+   */
   private leaveBoards(entry: Entry): void {
     // A bot of the roster that holds this name now (added while this remove was ending) keeps its place.
     const name = entry.username.toLowerCase();
     if (name === "" || [...this.entries.values()].some((other) => other.username.toLowerCase() === name)) return;
-    this.shared.tradeBoard.leave(entry.username);
-    this.shared.chestBoard?.leave(entry.username);
-    this.shared.everyone.leave(entry.username);
-    this.shared.village.leave(entry.username);
+    const { tradeBoard, chestBoard, everyone, village } = this.shared;
+    for (const [label, board] of Object.entries({ trade: tradeBoard, chest: chestBoard, everyone, village })) {
+      try {
+        board?.leave(entry.username);
+      } catch (error) {
+        this.deps.log(`[${entry.id}] leaving the ${label} board failed: ${String(error)}`);
+      }
+    }
   }
 
   /** The names a bot lists as its others: every other bot of the roster (prepared ones too), the fixed ones and the file's. */
