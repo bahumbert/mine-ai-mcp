@@ -904,6 +904,10 @@ test("newer places drop other places, never a house of its own; a house's older 
   const improved: KnownPlace = { ...placeA, detail: "improved", house: { ...placeA.house!, materials: {}, dimension: "minecraft:overworld" } };
   memory.learnPlace(improved);
   assert.deepEqual(memory.places, [sameNameB, ...[3, 4, 5, 6, 7, 8].map(hut), improved]);
+  // A later note of that door that is no kept one (another player's, say) takes no house of its own out of the list.
+  const { own: _own, ...theirs } = improved;
+  memory.learnPlace(theirs);
+  assert.deepEqual(memory.places.filter((place) => place.house?.door.x === placeA.house!.door.x), [improved, theirs]);
 });
 
 test("with more houses of its own than the places it keeps, none is dropped and the newest place is still learned", () => {

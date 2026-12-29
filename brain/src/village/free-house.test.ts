@@ -77,8 +77,11 @@ test("a free house that stands complete says so when its build is sent again, an
   assert.equal(first.status, "done", detail(first));
   const door = places[0]!.house!.door;
   const sent = buildCalls(ayla);
-  const again = await runStep(freeAt(door), wired);
-  assert.deepEqual([again.status, detail(again)], ["done", `the small medieval house you built at x=${door.x} y=${door.y} z=${door.z} is already finished: nothing was built`]);
+  // The same step with no `as` means the same house: it must not be sent to another site either.
+  for (const step of [freeAt(door), stepSchema.parse({ skill: "build", structure: "house", size: "small", ...door })]) {
+    const again = await runStep(step, wired);
+    assert.deepEqual([again.status, detail(again)], ["done", `the small medieval house you built at x=${door.x} y=${door.y} z=${door.z} is already finished: nothing was built`], JSON.stringify(step));
+  }
   assert.equal(buildCalls(ayla), sent);
 });
 

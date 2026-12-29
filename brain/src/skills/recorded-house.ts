@@ -5,14 +5,18 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { WorldCell } from "../building/blueprint.ts";
 import { readHouse, type HouseRead } from "../building/house-read.ts";
-import { planTemplate } from "../building/plan.ts";
+import { planTemplate, type HousePlan } from "../building/plan.ts";
 import { buildAgain, stageCells } from "../building/stage-progress.ts";
-import { templateOfHouse, type Template } from "../building/templates.ts";
+import { templateOfHouse, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { smallOf } from "../land/plots.ts";
 import type { KnownPlace } from "../mind.ts";
 import { areaKey, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { mayFinishStandingHome, standingSmallHome, walkToSite } from "./small-home-build.ts";
+import { BUILD_COMPLETE, RESUME_RANGE } from "./build-house.ts";
+import { claimHouse } from "./claim-sign.ts";
+import { claimClause, claimWritten } from "./house-finished.ts";
+import { distanceBetween } from "./positions.ts";
+import { mayFinishStandingHome, rememberStanding, standingSmallHome, walkToSite } from "./small-home-build.ts";
 import { sameCell } from "./structure-audit.ts";
 
 /** A place with its house record. */
@@ -38,18 +42,21 @@ export async function standingHouse(context: SkillContext, step: Extract<Step, {
   return mayFinishStandingHome(context, step) && (own || at !== null) ? await standingSmallHome(context, template, at, snapshot, step.for) : null;
 }
 
-/** Whether the step is about the recorded house: its template, built as the step says, for the player a `for` names. */
+/**
+ * Whether the step is about the recorded house: its template, built as the step says (a step naming no `as` means a house
+ * built "as" something too), for the player a `for` names.
+ */
 function asksFor(context: SkillContext, step: Extract<Step, { skill: "build" }>, template: Template, { house }: HousePlace): boolean {
-  if (step.beside !== undefined || step.side !== undefined || step.as !== house.as) return false;
+  if (step.beside !== undefined || step.side !== undefined || (step.as !== undefined && step.as !== house.as)) return false;
   if (templateOfHouse(house, context.templates)?.id !== template.id) return false;
   const owner = house.owner ?? context.self;
   return step.for === undefined || (owner !== undefined && sameOwner(step.for, owner));
 }
 
 /**
- * The answer to a build at the door of a house larger than a small home that stands complete: done, nothing built. A
- * house with a cell not read from here is walked to first. Null when no such house is at the door, or a cell of it is not
- * as planned: the site checks then answer.
+ * The answer to a build at the door of a house larger than a small home whose cells all stand: done, nothing built, its
+ * claim sign seen to (`claimStandingHouse`). A house with a cell not read from here is walked to first. Null when no such
+ * house is at the door, or a cell of it is not as planned: the site checks then answer.
  */
 async function finishedStagedHouse(context: SkillContext, step: Extract<Step, { skill: "build" }>, template: Template, door: Position, snapshot: BotSnapshot): Promise<SkillResult | null> {
   const place = houseRecordAt(context, door, snapshot.dimension);
@@ -57,17 +64,51 @@ async function finishedStagedHouse(context: SkillContext, step: Extract<Step, { 
   const { house } = place;
   const plan = planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles);
   const cells = stageCells(plan, { first: 0, last: plan.batches.length - 1 });
+  const whose: FirstStepChoices = house.as !== undefined ? { as: house.as } : place.own === true ? { own: true } : { ...(house.owner !== undefined && { for: house.owner }) };
   let world = await wholeRead(context, cells);
   if (world === null) {
-    const walked = await walkToSite(context, template, plan.site, { plan, bill: [] }, { ...(house.as !== undefined && { as: house.as }) });
+    const walked = await walkToSite(context, template, plan.site, { plan, bill: [] }, whose);
     if (walked !== null) return walked;
     world = await wholeRead(context, cells);
   }
   if (context.signal.aborted) return { status: "stopped" };
-  if (world === null) return { status: "failed", detail: `the blocks of the site of a ${template.kind} at ${placeText(house.door)} could not all be read: ${buildAgain(plan, { ...(house.as !== undefined && { as: house.as }) })} tries again` };
+  if (world === null) return { status: "failed", detail: `the blocks of the site of a ${template.kind} at ${placeText(house.door)} could not all be read: ${buildAgain(plan, whose)} tries again` };
   if (cells.some((cell) => world.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block)) return null;
-  const whose = house.as !== undefined ? `the ${template.kind} you built` : place.own === true ? `your ${template.kind}` : `the ${template.kind} for ${house.owner}`;
-  return { status: "done", detail: `${whose} at ${placeText(house.door)} is already finished: nothing was built` };
+  const called = house.as !== undefined ? `the ${template.kind} you built` : place.own === true ? `your ${template.kind}` : `the ${template.kind} for ${house.owner}`;
+  const said = `${called} at ${placeText(house.door)}`;
+  // A house built "as" something keeps its own way with its sign (`free-house.ts`, the warehouse).
+  const unsigned = house.as === undefined ? await claimStandingHouse(context, { place, template, plan, said, whose }) : null;
+  return unsigned ?? { status: "done", detail: `${said} is already finished: nothing was built` };
+}
+
+/** A house whose cells all stand, as its claim sign is seen to: how a result names it (`said`) and the step that means it. */
+interface StandingHouse {
+  readonly place: HousePlace;
+  readonly template: Template;
+  readonly plan: HousePlan;
+  readonly said: string;
+  readonly whose: FirstStepChoices;
+}
+
+/**
+ * The claim sign of a house whose cells all stand: read, and written with a sign carried. Until it stands the house is not
+ * finished (no newcomer can take it), so the result says why and names the step. Null when it stands, when another text
+ * or block holds its spot (nothing to do there), or when the house takes none.
+ */
+async function claimStandingHouse(context: SkillContext, { place, template, plan, said, whose }: StandingHouse): Promise<SkillResult | null> {
+  const { house } = place;
+  if (plan.sign === null || house.owner === undefined) return null;
+  // A sign is read and written from within reach of the house only (`ensureClaimSign`).
+  if (distanceBetween(house.door, (await context.runtime.status()).position) > RESUME_RANGE) {
+    const walked = await walkToSite(context, template, plan.site, { plan, bill: [] }, whose);
+    if (walked !== null) return walked;
+  }
+  const claim = await claimHouse(context, { plan, identity: { owner: house.owner, dimension: house.dimension }, what: `a ${template.kind}` }, house.claim);
+  if (claim?.status === "stopped" || context.signal.aborted) return { status: "stopped" };
+  if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...house, claim: claim.claim });
+  if (claim === null || claim.status === "standing" || claim.status === "taken") return null;
+  const end = claimWritten(claim) ? BUILD_COMPLETE : ` Then ${buildAgain(plan, whose)} again.`;
+  return { status: "done", detail: `${said}: nothing was built${claimClause(claim, house.owner)}${end}` };
 }
 
 /** What `cells` hold, null unless every one was read: a chunk not loaded leaves cells out, a failed read tells none. */

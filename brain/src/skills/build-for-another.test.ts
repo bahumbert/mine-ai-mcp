@@ -182,10 +182,12 @@ test("a step at the door of the home on record goes on with that one, not with a
   assert.deepEqual(context.building!.unfinished, note, "the other stays noted");
 });
 
-/** A medieval small house built for `owner`, or the bot's own, and the bag filled again. */
-async function builtStaged(owner: string | undefined) {
+/** A medieval small house built for `owner`, or the bot's own, signed when a sign is carried, and the bag filled again. */
+async function builtStaged(owner: string | undefined, ...extra: Bag) {
   const runtime = builder();
   runtime.placesBuiltBlocks();
+  runtime.placesSigns();
+  give(runtime, ...runtime.snapshot.inventory, ...extra);
   const wired = agent(runtime);
   const step = owner === undefined ? NORMAL : { skill: "build" as const, structure: "house" as const, template: "medieval-small", for: owner };
   const built = await runStep(step, wired.context);
@@ -204,7 +206,7 @@ const wallCell = () => {
 test("a staged house that stands complete says so, its own or another's, near or far, with nothing built", async () => {
   for (const [owner, words] of [["steve", "the small medieval house for steve"], [undefined, "your small medieval house"]] as const) {
     for (const far of [false, true]) {
-      const { runtime, context } = await builtStaged(owner);
+      const { runtime, context } = await builtStaged(owner, SIGN);
       if (far) {
         unloadedWhenFar(runtime);
         farAway(runtime);
@@ -226,7 +228,7 @@ test("a staged house that does not stand whole, another template or another play
     { name: "a player named for a house of the bot's own", owner: undefined, step: stepSchema.parse({ ...STAGED_AT, for: "Tom" }), broken: false },
   ];
   for (const { name, owner, step, broken } of cases) {
-    const { runtime, context } = await builtStaged(owner);
+    const { runtime, context } = await builtStaged(owner, SIGN);
     if (broken) runtime.world.set(wallCell(), "air");
     const sent = builds(runtime).length;
     assert.match(failed(await runStep(step, fresh(context))), /overlaps /u, name);
@@ -234,8 +236,29 @@ test("a staged house that does not stand whole, another template or another play
   }
 });
 
+// Task review 2026-12-29: an unsigned house was called finished, so no newcomer could ever take it.
+test("a staged house with no claim sign yet is not called finished: the step it names writes the sign", async () => {
+  for (const [owner, words, whose] of [["steve", "the small medieval house for steve", `"for":"steve"`], [undefined, "your small medieval house", `"own":true`]] as const) {
+    const { runtime, context, memory } = await builtStaged(owner);
+    const step = `{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,${whose}}`;
+    const unsigned = await runStep(STAGED_AT, fresh(context));
+    assert.equal(unsigned.status, "done", detailOf(unsigned));
+    assert.ok(detailOf(unsigned).startsWith(`${words} at x=0 y=64 z=2: nothing was built; no claim sign yet: no_sign; `), detailOf(unsigned));
+    assert.ok(detailOf(unsigned).endsWith(` Then ${step} again.`), detailOf(unsigned));
+    // Far off with the house's chunks still loaded: a sign is written from beside the house, so the bot walks back.
+    farAway(runtime, [...runtime.snapshot.inventory, { ...SIGN, families: ["sign"] }]);
+    const signed = await runStep(repeatedStep(detailOf(unsigned)), fresh(context));
+    assert.match(detailOf(signed), new RegExp(`^${words} at x=0 y=64 z=2: nothing was built; claim sign placed: ${owner ?? "Ayla"}; .*; the build is complete`, "u"));
+    assert.deepEqual(signLines(runtime), [owner ?? "Ayla"]);
+    assert.ok(memory.places.findLast((place) => place.house !== undefined)?.house?.claim !== undefined, "the record keeps the claim");
+    if (owner === undefined) assert.ok(context.home!()?.house.claim !== undefined, "so does the home's");
+    const again = await runStep(STAGED_AT, fresh(context));
+    assert.equal(detailOf(again), `${words} at x=0 y=64 z=2 is already finished: nothing was built`);
+  }
+});
+
 test("cancelled on the walk to see a far staged house: stopped, nothing built", async () => {
-  const { runtime, context } = await builtStaged("steve");
+  const { runtime, context } = await builtStaged("steve", SIGN);
   unloadedWhenFar(runtime);
   farAway(runtime);
   const controller = new AbortController();
@@ -250,15 +273,15 @@ test("cancelled on the walk to see a far staged house: stopped, nothing built", 
 });
 
 test("a far staged house that cannot be walked to, or whose blocks cannot be read, names the step that tries again, never another site", async () => {
-  const step = `{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2}`;
-  const far = await builtStaged("steve");
+  const step = `{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"for":"steve"}`;
+  const far = await builtStaged("steve", SIGN);
   unloadedWhenFar(far.runtime);
   farAway(far.runtime);
   far.runtime.failNext.navigate = { error: "[NO_PATH] no way there" };
   const walk = failed(await runStep(STAGED_AT, fresh(far.context)));
   assert.match(walk, /^could not reach the site of a small medieval house at x=0 y=64 z=2: /u);
   assert.ok(walk.endsWith(`; ${step} tries again`), walk);
-  const unread = await builtStaged("steve");
+  const unread = await builtStaged("steve", SIGN);
   unread.runtime.blocksIn = async () => { throw new Error("[SIM] read failed"); };
   assert.equal(failed(await runStep(STAGED_AT, fresh(unread.context))), `the blocks of the site of a small medieval house at x=0 y=64 z=2 could not all be read: ${step} tries again`);
 });

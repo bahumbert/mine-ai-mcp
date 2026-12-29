@@ -9,7 +9,6 @@ import { builderStand, chooseSite, planTemplate, siteAt, styleOrDefault, type Ho
 import { countStarter, fillStarter, groundUnder, holeGroundCells, type StarterFill, unusedItems } from "../building/small-home.ts";
 import { buildAgain } from "../building/stage-progress.ts";
 import { starterFor, templateOfHouse, type FirstStepChoices, type Template } from "../building/templates.ts";
-import type { KnownPlace } from "../mind.ts";
 import { heldCounts, spareCounter, type OwedItem } from "../relations/items.ts";
 import { areaKey, BodyDown, type BlockArea, type BlockKind, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -23,7 +22,7 @@ import type { DoorChoice } from "./house-materials.ts";
 import { buildParts, DOORS_TAG } from "./house-parts.ts";
 import { claimClause, claimWritten, houseDetail } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
-import { houseRecordAt } from "./recorded-house.ts";
+import { houseRecordAt, type HousePlace } from "./recorded-house.ts";
 import { isHomeHouse } from "./set-home.ts";
 
 /** A small home as this call builds it: its plan (the door and sign stay as chosen here), what it lacks, and the blocks still to place. */
@@ -254,9 +253,6 @@ function standingDoor(world: BlockArea | null, at: Position): string | undefined
   return name !== undefined && (world?.kinds[name]?.tags ?? []).includes(DOORS_TAG) ? name : undefined;
 }
 
-/** A place with its house record (a starter house the bot owns). */
-type StarterPlace = KnownPlace & { readonly house: NonNullable<KnownPlace["house"]> };
-
 /**
  * Whether a build step may be the one that goes on with a home of the bot's own that stands, finished or half built: not one
  * that places the house beside someone, not one "as" the warehouse or a free house, and, while a move is pending with its
@@ -272,7 +268,7 @@ export function mayFinishStandingHome(context: Pick<SkillContext, "villageMove" 
 
 /** A small home that stands and the template it was built from. */
 interface StandingStarter {
-  readonly place: StarterPlace;
+  readonly place: HousePlace;
   readonly template: Template;
 }
 
@@ -313,7 +309,7 @@ function starterForAnother(context: SkillContext, asked: Template, door: Positio
 }
 
 /** The house's record as it stands now: the place it is kept under, the home when it is the home, and the claim it has. */
-function rememberStanding(context: SkillContext, place: StarterPlace, plan: HousePlan, house: StarterPlace["house"]): void {
+export function rememberStanding(context: SkillContext, place: HousePlace, plan: HousePlan, house: HousePlace["house"]): void {
   context.remember?.({ name: place.name, detail: houseDetail(plan), ...(place.own === true && { own: true }), house });
   const home = context.home?.() ?? null;
   if (home !== null && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house });
