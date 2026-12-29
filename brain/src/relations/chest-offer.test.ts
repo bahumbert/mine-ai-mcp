@@ -78,6 +78,60 @@ test("a player in the game who claims a house is offered as an owner to ask; a b
   assert.equal(offered(() => false, false), undefined, "a player who is not in the game");
 });
 
+/** The line that says who can be asked (plan 2026-12-29-ask-on-order Task 1), `names` as it quotes and joins them. */
+const askable = (names: string) => `you can ask ${names} for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest`;
+
+test("who can be asked: at most three owners, the nearest claim first, each once, never the bot's own box", () => {
+  const h = setup();
+  for (const name of ["Cid", "Dana", "Eve"]) h.board.join(name);
+  const claims = [claim("Dana", 30), claim("Theo", 1, true), claim("Bo", 5), claim("Ayla", 50), claim("Eve", 40), claim("Ayla", 9), claim("Cid", 60)];
+  assert.equal(h.chests.askableLine(claims, h.snapshot), askable(`"Bo", "Ayla" or "Dana"`), "Ayla by its house at 9, not the one at 50; Eve is the fourth");
+  assert.equal(h.chests.askableLine([claim("Bo", 9), claim("Ayla", 5)], h.snapshot), askable(`"Ayla" or "Bo"`));
+  assert.equal(h.chests.askableLine([claim("Bo", 5)], h.snapshot), askable(`"Bo"`));
+  assert.equal(h.chests.askableLine([claim("Theo", 1, true)], h.snapshot), undefined, "only the bot's own");
+  assert.equal(h.chests.askableLine([], h.snapshot), undefined, "no house known");
+});
+
+test("who can be asked is who ask_chest accepts: in the game, a bot of the board or a player", () => {
+  const runtime = new FakeRuntime();
+  const board = new ChestBoard({ requestAnswerMinutes: 2 });
+  board.join("Theo");
+  const line = (isAgent?: (name: string) => boolean, online = true) => new ChestAsks({
+    self: "Theo", board, runtime, grantMinutes: 10, now: () => NOW, isOnline: () => online, ...(isAgent !== undefined && { isAgent }), score: async () => {}, log: () => {},
+  }).askableLine([claim("Cy", 5)], { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 } });
+  assert.equal(line(() => false), askable(`"Cy"`), "a player");
+  assert.equal(line(() => false, false), undefined, "not in the game");
+  assert.equal(line(() => true), undefined, "a bot the brain lists that is not on its board");
+  assert.equal(line(), undefined, "no list of the brain's bots: only bots of the board");
+});
+
+test("who can be asked leaves out an owner whose ask of mine still waits, and no other; it is back once the ask ran out", () => {
+  const h = setup();
+  const claims = [claim("Ayla", 9), claim("Bo", 5)];
+  h.board.post({ owner: "Bo", asker: "Theo", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  assert.equal(h.chests.askableLine(claims, h.snapshot), askable(`"Ayla"`));
+  assert.equal(h.chests.askableLine([claim("Bo", 5)], h.snapshot), undefined, "nobody else: no line");
+  h.time.at += 2 * MINUTE_MS;
+  assert.equal(h.chests.askableLine(claims, h.snapshot), askable(`"Bo" or "Ayla"`), "unanswered: Bo can be asked again");
+});
+
+test("who can be asked leaves out an owner that lends me nothing, a stranger's no, for as long as the offer says so; any other no and a loan leave it in", () => {
+  const rows = [
+    { answer: { lend: "no" as const, why: "stranger" as const }, named: false },
+    { answer: { lend: "no" as const, why: "limit" as const }, named: true },
+    { answer: { lend: "no" as const }, named: true },
+    { answer: { lend: "yes" as const, places: [] }, named: true },
+  ];
+  for (const { answer, named } of rows) {
+    const h = setup();
+    h.board.post({ owner: "Bo", asker: "Theo", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+    h.board.answer("Bo", "Theo", answer, h.time.at);
+    assert.equal(h.chests.askableLine([claim("Bo", 5)], h.snapshot), named ? askable(`"Bo"`) : undefined, JSON.stringify(answer));
+    h.time.at += 10 * MINUTE_MS;
+    assert.equal(h.chests.askableLine([claim("Bo", 5)], h.snapshot), askable(`"Bo"`), "after the grant's minutes");
+  }
+});
+
 test("as asker, a bot of the board I asked is shown no \"lent\": it answers on the board", async () => {
   const h = setup();
   h.board.post({ owner: "Bo", asker: "Theo", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });

@@ -3,6 +3,7 @@
 import { quotedName } from "#src/actions/chest-access/contract.ts";
 import { grantRow, grantSql } from "../bot-data-sql.ts";
 import type { WorkInput } from "../mind.ts";
+import { namesWords } from "../names-words.ts";
 import { shownAt, type PromptPart } from "../prompt-budget.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -109,6 +110,8 @@ function refusedLine(ask: ChestAsk, owner: string, what: string): string {
 export interface ChestWorkLines {
   /** The offer of goods out of a house near. */
   readonly offer?: string;
+  /** Whom can be asked for goods, on an order with no offer of goods (with it, the `ask_chest` usage line): {@link askableText}. */
+  readonly askable?: string;
   /** The offer of room in a house near, after a store that found none. */
   readonly putOffer?: string;
   readonly states: readonly string[];
@@ -140,7 +143,10 @@ const ENDED_WORDS = { refused: "they refused", "no answer": "no answer", unread:
 export const neverRead = ({ player, heard, late }: ChestAsk): boolean => player !== true && heard !== true && late === undefined;
 
 /** What the offer says in place of an ask, for an owner that lends me nothing: a fact, so no ask goes with it. */
-const closedOffer = ({ owner, ended }: ChestOffer): string | undefined => (ended?.why === undefined ? undefined : LEND_NO[ended.why].offer?.(quotedName(owner)));
+export const closedOffer = ({ owner, ended }: ChestOffer): string | undefined => (ended?.why === undefined ? undefined : LEND_NO[ended.why].offer?.(quotedName(owner)));
+
+/** Whom an order's work call with no offer of goods says can be asked (plan 2026-12-29-ask-on-order), and how the ask works. */
+export const askableText = (owners: readonly string[]): string => `you can ask ${namesWords(owners.map(quotedName), "or")} for items from their chest ${ASK_FACTS}`;
 
 /**
  * The chest offer (spec D6), as the goal hint and the work line say it alike: the items lacked (three named, the rest
@@ -208,7 +214,7 @@ function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]):
     const how = ask.player === true ? looks("store_items") : none ? ", but you know no chest of theirs with room" : ": store_items puts them there";
     return `${name} lets you put ${itemsText(left)} in their chests${how}`;
   }
-  const how = ask.player === true ? looks("get_items") : none ? ", but you know no chest of theirs that holds it" : "";
+  const how = ask.player === true ? looks("get_items") : none ? ", but you know no chest of theirs that holds it" : ": get_items takes them";
   return `${name} ${ask.back === true ? "gives you back" : "lends you"} ${itemsText(left)} from their chests${how}`;
 }
 
@@ -247,10 +253,10 @@ export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | u
   return closed !== undefined ? { ...put, states: [closed, ...states] } : { offer: chestOfferText(offer), ...put, states };
 }
 
-/** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows (and take, with goods of its own to ask back), none while a situation event decides. */
+/** The ops the work prompt of this input offers `ask_chest` for: those whose offer it shows (and take, with an owner to name or goods of its own to ask back), none while a situation event decides. */
 export function askedOps({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): readonly ChestOp[] {
   if (situation !== undefined) return [];
-  const takes = chestLines?.offer !== undefined || chestLines?.left !== undefined;
+  const takes = chestLines?.offer !== undefined || chestLines?.askable !== undefined || chestLines?.left !== undefined;
   return [...(takes ? ["take" as const] : []), ...(chestLines?.putOffer === undefined ? [] : ["put" as const])];
 }
 
@@ -267,7 +273,7 @@ export function offersAskChest(input: Pick<WorkInput, "chestLines" | "situation"
 
 /** The chest lines as a part of the work message: none while a situation event decides; the last lines are shed first. */
 export function chestPart({ chestLines, situation }: Pick<WorkInput, "chestLines" | "situation">): PromptPart {
-  const offers = [chestLines?.offer, chestLines?.putOffer].filter((offer) => offer !== undefined);
+  const offers = [chestLines?.offer, chestLines?.askable, chestLines?.putOffer].filter((offer) => offer !== undefined);
   const lines = chestLines === undefined || situation !== undefined ? [] : [...offers, ...chestLines.states];
   const render = (level: number): string => {
     const shown = lines.slice(0, shownAt(CHEST_LINES_SHOWN, level));

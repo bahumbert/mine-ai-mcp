@@ -98,9 +98,10 @@ for (const { usedSlots, offered } of [{ usedSlots: 27, offered: true }, { usedSl
     await h.agent.handle(say("Steve", "Ayla store your cobblestone"));
     await until(() => h.action.requests.length >= 2, 5_000);
     const [first, next] = [h.sent(h.action.requests, 0), h.sent(h.action.requests, 1)];
-    assert.doesNotMatch(first, /ask_chest|found no room/u, "before the store, nothing is offered");
+    // An order's call names who can be asked for goods; room is offered only after a store that found none.
+    assert.doesNotMatch(first, /"put"|found no room/u, "before the store, no room is offered");
     assert.equal(next.includes(`- your store found no room: "Bo" has a house near: you can ask them to keep items in their chest`), offered, next);
-    assert.equal(next.includes(`"skill":"ask_chest","owner":"<username>","op":"put"`), offered, next);
+    assert.equal(next.includes(`"skill":"ask_chest","owner":"<username>","op":"take"|"put"`), offered, next);
   });
 }
 
@@ -133,5 +134,5 @@ test("after a mined block whose drop is carried, the next work call offers no ch
   await until(() => h.action.requests.length >= 2, 5_000);
   const next = h.sent(h.action.requests, 1);
   assert.match(next, /raw_iron/u);
-  assert.doesNotMatch(next, /has a house near|ask_chest/u);
+  assert.doesNotMatch(next, /has a house near|you lack/u);
 });
