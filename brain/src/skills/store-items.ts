@@ -8,6 +8,7 @@ import { templateOfHouse } from "../building/templates.ts";
 import { carriedRows, INVENTORY_SLOTS, kindOf, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
+import { setDownWordsFor } from "../set-down-words.ts";
 import { owedSentence, type OwedItem } from "../relations/items.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -270,6 +271,18 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
 }
 
 /**
+ * A failed chests part adds the words of each carried item it was asked for that no step sets down (a furnace, a crafting table).
+ * A bed is left out (`standBedAtHome` says its own), and so is a chest: its words name this very step. The home is in this
+ * dimension here (`storeItems` checked it).
+ */
+function withSetDownWords(result: ChestResult, inventory: readonly CarriedStack[], target: ReadonlyMap<string, number>): ChestResult {
+  if (result.status !== "failed") return result;
+  const kept = inventory.filter((stack) => target.has(stack.name) && !(stack.families ?? []).some((family) => family === "bed" || family === STORAGE_FAMILY));
+  const words = setDownWordsFor(kept, true);
+  return words === null ? result : { ...result, detail: `${result.detail}; ${words}` };
+}
+
+/**
  * The chests part of a store: walks home, deposits into the home's chests nearest the door first, and places a carried container
  * when none has room. `bedWaits`: a bed is to be stood after this part, so a stop after something went in reads done, partly.
  */
@@ -277,7 +290,8 @@ async function storeInChests(context: SkillContext, home: HomeRecord, before: Bo
   const chests = await homeChests(context, home);
   const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (chests.usable.length === 0 && container === undefined) {
-    return { result: { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` }, moved: false, tryBed: true, storedDetail: null };
+    const refusal: ChestResult = { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
+    return { result: withSetDownWords(refusal, before.inventory, target), moved: false, tryBed: true, storedDetail: null };
   }
   const walk = await context.body.act("navigate", navigateInput(home.door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { result: "stopped", moved: false, tryBed: false, storedDetail: null };
@@ -296,5 +310,5 @@ async function storeInChests(context: SkillContext, home: HomeRecord, before: Bo
     placement = placed;
     if (placed.at !== null && await depositAt(context, ledger, placed.at, why) === "stopped") return halted();
   }
-  return { result: describeOutcome(ledger, placement, notes), moved: listItems(ledger.moved) !== "", tryBed: !ledger.interrupted, storedDetail: null };
+  return { result: withSetDownWords(describeOutcome(ledger, placement, notes), ledger.inventory, target), moved: listItems(ledger.moved) !== "", tryBed: !ledger.interrupted, storedDetail: null };
 }

@@ -7,6 +7,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { bestTool, carriedRows, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, owedSentence, spareFor } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
+import { homeHereIn, setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { answered } from "./step-outcome.ts";
 
@@ -142,7 +143,12 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   });
   // A refusal says the room (`refusalRoomHint`), or the same drop came back (run 11: up to 7 times in a row).
   const hinted = new Set([...needed, ...(context.owed?.() ?? []).map((o) => o.item)]);
-  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusalRoomHint(context, before, hinted)}`}` };
+  if (entries.length === 0) {
+    // The words say how an asked kind is set down (set-down-words.ts); they follow today's text, never replace it.
+    const asked = new Set(dropEntries(step).map((entry) => entry.item));
+    const words = setDownWordsFor(before.inventory.filter((stack) => asked.has(stack.name)), homeHereIn(context.home?.() ?? null, before.dimension));
+    return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusalRoomHint(context, before, hinted)}`}${words === null ? "" : `; ${words}`}` };
+  }
   const stored = await storeInChest(context, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);

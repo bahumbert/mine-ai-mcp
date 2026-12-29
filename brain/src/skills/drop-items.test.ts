@@ -785,3 +785,15 @@ test("T1 a drop into the own chest counts carried rows: 33 carried rows and 5 wo
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
   assert.match(result.status === "done" ? result.detail : "", /the inventory has room again: 3 of 36 slots free/u);
 });
+
+// Red on the old code: a refused drop of a kept furnace said that it was kept and what room there was, never how a furnace is set down
+// (set-down-words.ts; plan 2026-12-28-fix-missing-words Task 3). The words come after today's text, once per kind.
+test("a refused drop of a kept furnace adds the words for setting a furnace down after the room, and says nothing more", async () => {
+  const runtime = new FakeRuntime();
+  const junk: CarriedStack[] = Array.from({ length: 9 }, (_, i): CarriedStack => ({ name: `junk_${i}`, count: 1, location: "main" }));
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...junk, { name: "furnace", count: 1, location: "main", families: vanillaItemFamilies("furnace") }] };
+  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "furnace" }] }), { ...contextFor(runtime), self: "Ayla", needed: () => new Set(["furnace"]) });
+  assert.equal(refused.status, "failed");
+  assert.deepEqual(runtime.submitted, [], "a refusal acts on nothing");
+  assert.match(refused.status === "failed" ? refused.detail : "", /^nothing dropped; kept all 1 furnace: your current work needs them; you have 26 of 36 slots free; no step sets a furnace down: get_items of a cooked or smelted item places it and uses it$/u);
+});

@@ -308,6 +308,26 @@ test("no usable chest and no container: refused before any walk, with the chest 
   }
 });
 
+// Red on the old code: the refusal had no words for a furnace, which no step sets down (plan 2026-12-28-fix-missing-words Task 3, design 3).
+test("a failed store whose furnace already went into a chest adds no furnace words", async () => {
+  const runtime = homeRuntime([{ name: "furnace", count: 1 }, COBBLE(128), CHEST_STACK], [chestAt(-1, -1)]);
+  failInTurn(runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest filled"], "partial", () => { runtime.addItem("furnace", -1); runtime.addItem("cobblestone", -64); });
+  failInTurn(runtime, "place_block", Array.from({ length: CHEST_PLACE_TRIES }, () => "[PLACE_BLOCK_REFUSED] the server refused"));
+  const result = await store(runtime, [{ item: "furnace" }, { item: "cobblestone" }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /stored [^;]*furnace/u);
+  assert.doesNotMatch(detailOf(result), /no step sets a furnace down/u);
+});
+
+test("a refused store of a carried furnace, with no chest in the home, adds the furnace words after the chest text; a stored furnace adds none", async () => {
+  const furnace: CarriedStack = { name: "furnace", count: 1 };
+  const refused = homeRuntime([COBBLE(64), furnace], [], "chest");
+  assert.deepEqual(await store(refused, [{ item: "furnace" }]), { status: "failed", detail: "no chest in your home has room and you carry none: get_items chest makes one; no step sets a furnace down: get_items of a cooked or smelted item places it and uses it" });
+  assert.deepEqual(refused.submitted, [], "no walk, no place");
+  const stored = homeRuntime([furnace, CHEST_STACK], [chestAt(-1, -1)]);
+  assert.deepEqual(await store(stored, [{ item: "furnace" }]), { status: "done", detail: "stored 1 furnace in your home chest at x=-1 y=64 z=-1; the inventory has room again: 35 of 36 slots free" });
+});
+
 // Red on the old code: it read the family container, so a carried hopper counted as a container to place (D3.6).
 test("a carried hopper is no container: with only a hopper and no chest in the home, refused before any walk, with the chest text", async () => {
   const runtime = homeRuntime([COBBLE(64), { name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], []);
