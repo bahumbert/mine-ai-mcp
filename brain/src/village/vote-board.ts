@@ -134,6 +134,11 @@ export class VoteBook {
     return this.askedBy(asker);
   }
 
+  /** The open vote about `candidate`, whoever asks it, if any: one at most (`clashOf`). */
+  openVoteOn(candidate: string): Vote | undefined {
+    return [...this.open.values()].find((vote) => sameOwner(vote.candidate, candidate));
+  }
+
   /** The open claim vote of the house at `door`, if any. */
   openVoteOfDoor(door: Position): Vote | undefined {
     this.board.lapse(this.board.now());

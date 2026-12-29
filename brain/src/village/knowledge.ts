@@ -22,6 +22,8 @@ import type { VillageLand } from "./prompts.ts";
 
 const MINUTE_MS = 60_000;
 
+const same = (found: string | null, name: string): boolean => found !== null && sameOwner(found, name);
+
 const here = (place: { readonly dimension?: string }, dimension: string): boolean =>
   place.dimension === undefined || sameDimensionName(place.dimension, dimension);
 
@@ -53,6 +55,8 @@ export function memoryClaimFacts(memory: Pick<VillageDeps["memory"], "areas" | "
 export interface KnowledgeView {
   /** The players the last status listed (lower case). */
   readonly online: ReadonlySet<string>;
+  /** The same names as the game lists them. */
+  readonly listed: readonly string[];
   readonly dimension: string;
   readonly note: VillageNote;
   /** The caring needs last told (L3, `needs-told.ts`). */
@@ -135,22 +139,37 @@ export class VillageKnowledge {
     return band(Math.round(this.deps.rating(name)), this.deps.settings.score.bands);
   }
 
-  /** The best-liked bot at the friend band, by this bot's own ratings (R7), or null. */
+  /** The best-liked bot, or player this bot could invite, at the friend band, by its own ratings (R7), or null. */
   bestFriend(): string | null {
     const candidates = this.candidates().map((candidate) => ({ ...candidate, reachable: true, refusedLately: false, knowsHome: true }));
     const found = offerFor({ member: false, pending: false, hasHome: true, candidates });
     return "partner" in found ? found.partner : null;
   }
 
-  /** The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"; a member's is an invitation, S3 D5). */
+  /**
+   * The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"; a member's is an invitation,
+   * S3 D5). A player is invited only as the best friend of all, and nothing is offered while one's invitation is open
+   * (players-in-villages D3).
+   */
   offerPartner(): string | null {
+    if (this.invitingAPlayer()) return null;
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
-    const invites = members.length > 0 && this.mayInvite();
-    // An invitation goes to a bot with no village of its own: a member never moves.
-    const candidates = !invites ? this.candidates()
-      : this.candidates().filter(({ name }) => !members.some((member) => sameOwner(member, name)) && this.deps.board.membersOf(name).length <= 1);
-    const found = offerFor({ member: members.length > 0, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, invites, candidates });
+    const member = members.length > 0;
+    const freeHouse = member && this.mayInvite();
+    const best = this.bestFriend();
+    const all = this.candidates().filter(({ name }) => this.isBot(name) || same(best, name));
+    // An invitation goes to a bot with no village of its own, and a member never moves; a player needs no free house.
+    const candidates = !member ? all : all.filter(({ name }) => !members.some((other) => sameOwner(other, name)) &&
+      this.deps.board.membersOf(name).length <= 1 && (freeHouse || !this.isBot(name)));
+    const invites = freeHouse || (member && candidates.some(({ name }) => !this.isBot(name)));
+    const found = offerFor({ member, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, invites, candidates });
     return "partner" in found ? found.partner : null;
+  }
+
+  /** Whether this bot's village is voting on its invitation of a player. */
+  private invitingAPlayer(): boolean {
+    const vote = this.deps.board.votes.openVoteOf(this.deps.self);
+    return vote?.kind === "invite" && this.isNoAgent(vote.candidate);
   }
 
   /** A member invites once it knows a free house in this dimension and its home is signed. */
@@ -320,6 +339,28 @@ export class VillageKnowledge {
   }
 
   private candidates(): Candidate[] {
+    return [...this.botCandidates(), ...this.playerCandidates()];
+  }
+
+  /**
+   * The players in the game this bot could invite (players-in-villages D3 "Candidate"): it has a signed home and no
+   * pending move, holds no word of them, is in no vote on them nor was voted down on them, and they are no member.
+   */
+  private playerCandidates(): Candidate[] {
+    const { listed, note } = this.view();
+    if (!this.keepsPlayers() || note.pending !== null || !this.signedHome()) return [];
+    const { board, memory, self } = this.deps;
+    const members = villageMembers(memory.areas, self);
+    const words = this.liveWords();
+    const invitable = (name: string): boolean => wordOf(words, name) === undefined && !this.votedOut(name) &&
+      board.votes.openVoteOn(name) === undefined && !members.some((member) => sameOwner(member, name));
+    return listed.filter((name) => this.isNoAgent(name) && invitable(name)).map((name) => ({
+      name, band: this.bandOf(name), score: Math.round(this.deps.rating(name)),
+      homeDistance: null, reachable: true, refusedLately: false, knowsHome: false,
+    }));
+  }
+
+  private botCandidates(): Candidate[] {
     const mine = this.deps.memory.home?.door;
     return this.deps.otherAgents().filter((name) => this.isBot(name)).map((name) => {
       const home = this.homeOf(name);

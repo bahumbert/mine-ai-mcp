@@ -98,8 +98,9 @@ const MINUTE_MS = 60_000;
 /** One bot's village part: it joins the board as its peer (see the file's note). */
 export class VillageController implements VillagePeer {
   private state: VillageNote = { pending: null, refusedBy: null };
-  /** The players the last status listed (lower case), and where the bot stood then. */
+  /** The players the last status listed (lower case, and as the game lists them), and where the bot stood then. */
   private online = new Set<string>();
+  private listed: readonly string[] = [];
   private lastPosition: Position | null = null;
   private lastWorldAge: number | undefined;
   private dimension = FIRST_DIMENSION;
@@ -131,7 +132,7 @@ export class VillageController implements VillagePeer {
   constructor(private readonly deps: VillageDeps) {
     deps.memory.pendingMove = () => this.pendingMove();
     deps.memory.kinHomes = () => this.kinHomes();
-    this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
+    this.knows = new VillageKnowledge(deps, () => ({ online: this.online, listed: this.listed, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
     this.record = new VillagePlayers({ deps, knows: this.knows, note: () => this.state, save: (note) => this.save(note), tellMembers: () => this.tellMembers() });
     this.rows = new VillageRows(deps, () => this.tellMembers(), (told) => this.record.keepWords(told));
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
@@ -186,6 +187,14 @@ export class VillageController implements VillagePeer {
     return this.moveFacts(snapshot)?.pending?.role === "mover" ? "building" : null;
   }
 
+  /** The player this bot could invite now who is in view, or null: a socialising objective may go to them, silent or not. */
+  playerInView(snapshot: BotSnapshot): string | null {
+    this.saw(snapshot);
+    const partner = this.knows.offerPartner();
+    if (partner === null || this.knows.isBot(partner)) return null;
+    return snapshot.players.some((player) => player.position !== null && sameOwner(player.username, partner)) ? partner : null;
+  }
+
   // --- what the goal tier is shown ---
 
   /** The village facts of the goal tier: the move's ({@link moveFacts}), and what warehouses and free houses offer (S3). */
@@ -209,6 +218,7 @@ export class VillageController implements VillagePeer {
     const partner = this.knows.offerPartner();
     // An offer already made, or an invitation under vote (one at a time), leaves nothing to hint.
     if (partner === null || this.invites.openOn() !== undefined || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
+    if (!this.knows.isBot(partner)) return { invitePlayer: { partner } };
     return villageMembers(this.deps.memory.areas, this.deps.self).length > 0 ? { invite: { partner } } : { offered: { partner } };
   }
 
@@ -381,11 +391,12 @@ export class VillageController implements VillagePeer {
 
   /** Reads a status: the players online, the position and the dimension, as the offers and the facts are shown. */
   saw(snapshot: BotSnapshot): void {
-    this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
+    this.listed = snapshot.players.map((player) => player.username);
+    this.online = new Set(this.listed.map((name) => name.toLowerCase()));
     this.lastPosition = snapshot.position;
     this.lastWorldAge = snapshot.clock?.worldAge;
     this.dimension = snapshot.dimension;
-    this.record.saw(snapshot.players.map((player) => player.username));
+    this.record.saw(this.listed);
   }
 
   /**
