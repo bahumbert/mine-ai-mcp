@@ -86,7 +86,7 @@ async function runRoute(
       // counts idle passes where a route cannot.
       if (!(await workInReach(bot, request, targeting, movements, signal))) return { kind: "completed" };
       targeting.refresh();
-      const more = targeting.targets().length > 0 && !targeting.standingInStructure();
+      const more = targeting.targets().length > 0 && !targeting.standingInStructure() && targeting.unconfirmedStop === null;
       revision = undefined;
       return more ? { kind: "continue" } : { kind: "completed" };
     },

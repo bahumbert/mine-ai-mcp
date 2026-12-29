@@ -28,7 +28,10 @@ export async function digCell(
     targeting.refuse(target, `${holds} there could not be cleared: ${reason}`, cause);
   try {
     const dug = await request.breakInPlace({ movements, position: target.position, signal });
-    if (dug.status !== "broken") refuse(dug.reason, dug.cause === "policy" ? "policy" : "placement");
+    if (dug.status !== "broken") {
+      targeting.progress.unconfirmed.note(dug.reason, targeting.progress.dug + targeting.progress.placed);
+      refuse(dug.reason, dug.cause === "policy" ? "policy" : "placement");
+    }
     // `broken` is credited only for a change seen: a break that cleared nothing would be dug again for ever (run 54).
     else if (changed()) targeting.progress.dug += 1;
     else refuse("the dig left it in place", "placement");

@@ -121,6 +121,18 @@ export function leftReasons(result: Readonly<Record<string, unknown>> | undefine
 }
 
 /**
+ * What a build that left cells refused says of one refusal: the cells of the `refused` groups a named detail of which
+ * holds `code`, and whether the build changed any block.
+ */
+export function refusedWith(result: Readonly<Record<string, unknown>> | undefined, code: string): { readonly count: number; readonly changed: boolean } {
+  const cells = refusedAuditSchema.safeParse(result);
+  const audit = structureAuditSchema.safeParse(result);
+  if (!cells.success || !audit.success) return { count: 0, changed: false };
+  const held = cells.data.structure.left.filter((group) => group.reason === "refused" && group.named.some((cell) => cell.detail?.includes(code)));
+  return { count: held.reduce((sum, group) => sum + group.count, 0), changed: audit.data.structure.dug + audit.data.structure.placed > 0 };
+}
+
+/**
  * Why cells were left, for the planner: `[BUILD_INCOMPLETE]` errors already list it, but `[BUILD_STOPPED]` and
  * tool-loss errors do not.
  */

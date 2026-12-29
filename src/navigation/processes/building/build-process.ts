@@ -64,6 +64,7 @@ import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
 import { inWorkOrder, pitExit } from "./work-order.js";
 import { finishBuild, type HoleLeft } from "./build-end.js";
+import { UnconfirmedDigs } from "./unconfirmed-row.js";
 import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, itemOfCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { CellUses, stateToUse } from "./use-cell.js";
 import { blockRangeOf, eyeOver, withinBlockReach } from "./build-reach.js";
@@ -169,6 +170,8 @@ export class BuildProgress {
   /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
   readonly bodyLooks = new Map<number, number>();
   readonly routeDigs = new Map<number, RouteDig>(); // cells a route dug outside the request, first state: `holes`
+  /** The digs the server did not confirm, one after another (`dig-cell.ts`). */
+  readonly unconfirmed = new UnconfirmedDigs();
   /** The block each route dig was refilled with, recorded when chosen (`build-end.ts`), so a resume gives it back. */
   readonly refillGiven = new Map<number, string>();
   #refill: BuildProgress | undefined;
@@ -233,6 +236,11 @@ export class BuildTargeting {
   /** Whether the bot's eye, over its feet cell, reaches this cell: the server's own test of a placement or a dig. */
   reaches(position: BlockPosition): boolean {
     return withinBlockReach(eyeOver(feetOf(this.bot)), position, this.#range);
+  }
+
+  /** Why the server's unanswered digs end the build, else null. */
+  get unconfirmedStop(): string | null {
+    return this.progress.unconfirmed.stop(this.progress.placed + this.progress.dug);
   }
 
   /** Work done or given up on: an in-reach iteration that leaves it as it was ends its loop. */
@@ -553,6 +561,7 @@ async function buildPasses(bot: Bot, request: BuildRequest, mode: BuildMode, tar
     await nextTurn();
     request.signal?.throwIfAborted();
     if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
+    if (targeting.unconfirmedStop !== null) return targeting.result("stopped", targeting.unconfirmedStop);
     targeting.progress.passes += 1;
     targeting.refresh();
     if (targeting.wrong().length === 0) return targeting.result("complete", null);

@@ -1,6 +1,7 @@
 // Supply native digging with the server's clock and authoritative block answers.
 import type { Bot } from "mineflayer";
 import type { Block } from "prismarine-block";
+import { DIG_NOT_CONFIRMED } from "../../world/unconfirmed-digs.js";
 import { MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, STALE_AGE_TICKS, waitForServerTicks } from "../../world/world-age.js";
 import { changeCovers, subscribeServerBlockChanges } from "./server-block-changes.js";
 
@@ -28,7 +29,7 @@ async function waitForDigRemoval(bot: Bot, digMs: number, signal: AbortSignal): 
   const answered = await waitForServerTicks(bot, ticks, { signal });
   throw new Error(answered === "stalled"
     ? "[DIG_SERVER_CLOCK_STOPPED] The server clock stopped before confirming the dig. Inspect the target after it resumes."
-    : "[DIG_NOT_CONFIRMED] The server did not confirm removal after the dig. Inspect the target before retrying.");
+    : `${DIG_NOT_CONFIRMED} The server did not confirm removal after the dig. Inspect the target before retrying.`);
 }
 
 /** Observe before starting the clock, so neither an early authoritative answer nor cancellation is lost. */

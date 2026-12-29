@@ -18,6 +18,7 @@ import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
 import { claimsOver, describeClaimBlocker, everyArea, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
 import { auditSuffix, onlyRefused } from "./structure-audit.ts";
+import { UnconfirmedLayers } from "./unconfirmed-layers.ts";
 
 /** Tools a leveling job replaces when they wear out before it gives up (in all, and of one class). */
 const LEVEL_TOOL_LOSSES = { perClass: 6, total: 6 };
@@ -135,6 +136,7 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   const pitNote = whole.plan.pit > 0 ? ` (this digs a pit ${whole.plan.pit} deep)` : "";
   const toolLosses = new ToolLosses(LEVEL_TOOL_LOSSES);
   const remadeNotes: LevelRun["remadeNotes"] = [];
+  const unconfirmed = new UnconfirmedLayers();
   let area = whole.area;
   let leftInAll = 0;
   // One go, but for a part of which she may not dig a single cell: the next one then, in the same step.
@@ -145,7 +147,7 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
     const named = `${what}${part}`;
     const moves = go.plan.dug + go.plan.filled;
     if (options.budget !== undefined && moves > options.budget) return groundRefused(overBudget(named, go.plan, pitNote, moves, options.budget));
-    const levelRun: LevelRun = { context, what: named, progressName: `${progressName}${part}`, plan: go.plan, area: go.area, reserved, onGroundRefused: options.onGroundRefused, toolLosses, counts: { left: 0, done: 0 }, remadeNotes };
+    const levelRun: LevelRun = { context, what: named, progressName: `${progressName}${part}`, plan: go.plan, area: go.area, reserved, onGroundRefused: options.onGroundRefused, toolLosses, unconfirmed, counts: { left: 0, done: 0 }, remadeNotes };
     const ended = await runLevelPlan(levelRun, inventory, options.fillWith);
     if (ended !== null) return ended;
     const { left } = levelRun.counts;
@@ -157,14 +159,21 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
       area = go.area;
       continue;
     }
+    // A whole pass that moved nothing for want of confirmations is no leveling.
+    if (unconfirmed.total > 0 && moves <= left) return groundRefused(unconfirmedStop(levelRun, unconfirmed.reason()));
     options.report?.({ moved: go.plan.dug - left + go.plan.filled, left: leftInAll, ...(go.part !== undefined && { rest: go.part.rest, part: go.part.zone }) });
-    return { status: "done", detail: `${leveledDetail(named, go.plan, left, leftInAll)}${pitNote}${remadeClause(remadeNotes)}` };
+    return { status: "done", detail: `${leveledDetail(named, go.plan, left, leftInAll, unconfirmed)}${pitNote}${remadeClause(remadeNotes)}` };
   }
 }
 
+/** The failure of a leveling the server's unconfirmed digs ended. */
+function unconfirmedStop({ counts, plan, remadeNotes }: LevelRun, reason: string): SkillResult {
+  return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${reason}${remadeClause(remadeNotes)}` };
+}
+
 /** "leveled X: dug N, filled M", with the support column built and the cells left (`leftInAll`; `left` of them in this plan). */
-function leveledDetail(what: string, plan: LevelPlan, left: number, leftInAll: number): string {
-  const around = leftInAll === 0 ? "" : ` (left ${leftInAll} cell${leftInAll === 1 ? "" : "s"} it may not dig, leveled around)`;
+function leveledDetail(what: string, plan: LevelPlan, left: number, leftInAll: number, unconfirmed: UnconfirmedLayers): string {
+  const around = leftInAll === 0 ? "" : ` (left ${leftInAll} cell${leftInAll === 1 ? "" : "s"} it may not dig, leveled around${unconfirmed.clause()})`;
   const column = plan.support === 0 ? "" : ` (${plan.support} of them a support column up from the ground)`;
   return `leveled ${what}: dug ${plan.dug - left}, filled ${plan.filled}${column}${around}`;
 }
@@ -287,6 +296,8 @@ interface LevelRun {
   readonly reserved: Reserved;
   readonly onGroundRefused: (() => void) | undefined;
   readonly toolLosses: ToolLosses;
+  /** The digs the server did not confirm, over the layers and parts. */
+  readonly unconfirmed: UnconfirmedLayers;
   /** The cells left undug because they may not be touched, and the batches sent so far. */
   readonly counts: { left: number; done: number };
   /** The tools made again from carried items (none near to replace them) in this leveling: said at the end of its result (`remadeClause`). */
@@ -336,6 +347,7 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const outcome = await context.body.act("build_structure", { blocks, remove_wrong_blocks: true }, `Level ${what}, ${counts.done}/${plan.batches.length}.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
     if (outcome.status === "succeeded") {
+      levelRun.unconfirmed.confirmed();
       const ended = await afterGoalToolLoss(levelRun, batches, index, outcome.result);
       if (ended !== null) return ended;
       continue;
@@ -357,7 +369,10 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const refused = errorCode(outcome.error) === "BUILD_INCOMPLETE" ? onlyRefused(outcome.result) : 0;
     if (refused > 0) {
       counts.left += refused;
-      continue;
+      const stop = levelRun.unconfirmed.note(outcome.result);
+      if (stop === null) continue;
+      levelRun.onGroundRefused?.();
+      return unconfirmedStop(levelRun, stop);
     }
     const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
     // A worn tool not replaced is no fault of the ground.
