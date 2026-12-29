@@ -240,6 +240,9 @@ test("an asked owner that leaves ends the wait: a bot of the board ends the ask,
   assert.equal(bot, `waited 5 s: "Bo" left the game: your ask for 32 slime_ball is over`);
   const player = await askedWait({ owner: "Steve", arrange: (h) => h.ask("Steve", 0, true), players: (read) => (read < 5 ? [walking("Steve", read)] : []) });
   assert.equal(player, `waited 5 s: "Steve" left the game and has not answered yet`);
+  // One that said yes before it left was not silent, though its grant never stood.
+  const saidYes = await askedWait({ owner: "Steve", arrange: (h) => h.ask("Steve", 0, true), at: (read, h) => { if (read === 3) h.yes("Steve", false); }, players: (read) => (read < 3 ? [walking("Steve", read)] : []) });
+  assert.equal(saidYes, `waited 3 s: "Steve" left the game; "Steve" said yes to 32 slime_ball: not recorded yet, you cannot take it`);
 });
 
 test("an owner too far to be seen is waited for while my ask to them is open: an ask needs no walk", async () => {

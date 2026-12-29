@@ -251,6 +251,8 @@ function askLine({ self, board, now, grantMinutes, isOnline }: ChestLinesDeps, a
 export interface AskNews {
   readonly answered: boolean;
   readonly words: string;
+  /** The owner has given no answer at all: a yes still waited on for its grant is one, and is not this. */
+  readonly silent?: true;
 }
 
 /**
@@ -264,7 +266,7 @@ export async function askNews(deps: ChestLinesDeps, ask: ChestAsk, unread: WeakS
   const state = board.state(ask.owner, self, now());
   // While a wait runs, only the owner's stop takes its ask off the board.
   if (board.ask(ask.owner, self) !== ask || state === null) return { answered: true, words: `${name} took back their yes: ${put ? "you may not put it there" : "nothing is lent"}` };
-  if (state === "waiting") return { answered: false, words: `${name} has not answered yet` };
+  if (state === "waiting") return { answered: false, words: `${name} has not answered yet`, silent: true };
   if (state !== "lent") return { answered: true, words: endedLine(ask, state, name) };
   const loan = board.loan(ask.owner, self, now(), grantMinutes * MINUTE_MS, opOf(ask));
   const lent = loan === undefined ? undefined : await lentLine(deps, loan, unread);

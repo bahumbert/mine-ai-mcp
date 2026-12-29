@@ -30,10 +30,10 @@ function moveLook(snapshot: BotSnapshot, username: string, start: Position): Loo
 
 /** A wait for the answer to an ask (`news`): ended by the answer, or by the owner's leaving the game. */
 async function answerLook(snapshot: BotSnapshot, username: string, news: () => Promise<AskNews>): Promise<Look> {
-  const { answered, words } = await news();
+  const { answered, words, silent } = await news();
   if (answered) return { ended: words };
   // A player's ask stays on the board when they leave: they can no longer be waited for.
-  if (findPlayer(snapshot, username) === undefined) return { ended: `${quotedName(username)} left the game and has not answered yet` };
+  if (findPlayer(snapshot, username) === undefined) return { ended: `${quotedName(username)} left the game${silent ? " and has not answered yet" : `; ${words}`}` };
   return { still: words };
 }
 
