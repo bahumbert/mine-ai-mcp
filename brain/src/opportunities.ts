@@ -98,6 +98,8 @@ export interface OpportunityFacts {
     readonly warehouse?: true;
     readonly buildFree?: { readonly standing: number };
     readonly invite?: { readonly partner: string };
+    /** The player she may invite to build beside her: the friend she likes most of those she could invite (players-in-villages D3). */
+    readonly invitePlayer?: { readonly partner: string };
     readonly claim?: Position;
   };
   /** Her village wall's facts and whether she is a member (spec D7): an open wall with something to build is a pressing building line (`village/wall-facts.ts`); absent: none. */
@@ -119,6 +121,11 @@ export function villageOfferHint(partner: string): string {
   // A fact and what can be done about it: whether to go and ask now is the model's choice (Rule #0). It is also read by a
   // bot with no house or no farm yet, and by one that refused this friend, so it says nothing of work or talks before.
   return `"${partner}", your best friend, does not live with you yet: go and ask them about living together; one builds beside the other, farms shared, each keeps its house`;
+}
+
+/** The pressing hint of a player she may invite (players-in-villages D3): she talks to them about building beside her. */
+export function playerInviteHint(partner: string): string {
+  return `"${partner}", your good friend, could live beside you: talk to them about building a house touching your land`;
 }
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
@@ -143,7 +150,7 @@ export function villageClaimMoveHint(partner: string, door: Position): string {
 
 /**
  * The village move she is in: the agreed move as the mover signs the house that stands, claims a free house, or builds
- * beside the partner; an offer is a hint to socialise.
+ * beside the partner; an offer, of a bot or of a player, is a hint to socialise.
  */
 function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
@@ -154,6 +161,7 @@ function villageHints(facts: OpportunityFacts): Opportunity[] {
     return [{ activities: ["building"], text: villageClaimMoveHint(partner, village.claim), agreed: true }];
   }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
+  if (village?.invitePlayer !== undefined) return [{ activities: ["socialising"], text: playerInviteHint(village.invitePlayer.partner) }];
   return [];
 }
 

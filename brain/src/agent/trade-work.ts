@@ -49,7 +49,7 @@ export interface TradeWorkHost {
   readonly talks: ConversationController | null;
   readonly relations: AgentRelations | null;
   /** Its part in the village, for the work a member covers (the draw leaves it out); null without one. */
-  readonly village: { coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null } | null;
+  readonly village: { coveredWork(snapshot: BotSnapshot): ReadonlySet<Activity>; agreedWork(snapshot: BotSnapshot): Activity | null; playerInView(snapshot: BotSnapshot): string | null } | null;
   /** What it asks its village for is read from here; absent without a village. */
   readonly help?: Pick<HelpHost, "board" | "self">;
   readonly own: OwnWork;
@@ -79,6 +79,13 @@ export function partners(host: TradeWorkHost): string[] {
     seen.add(name.toLowerCase());
     return true;
   });
+}
+
+/** Who a socialising objective may go to: the partners, and the player it could invite to its land who is in view. */
+function socialPartners(host: TradeWorkHost, snapshot: BotSnapshot): string[] {
+  const known = partners(host);
+  const player = host.village?.playerInView(snapshot) ?? null;
+  return player === null || known.some((name) => name.toLowerCase() === player.toLowerCase()) ? known : [...known, player];
 }
 
 /**
@@ -149,7 +156,8 @@ export function acquaintancesFor(host: TradeWorkHost, snapshot: BotSnapshot, wan
 function openActivities(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: number, inReach: readonly string[], share: TradingShare): Activity[] {
   const { persona } = host.options;
   const others = partners(host);
-  return withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, others, caringNeeds), others, host.asks, monotonicNow(), share, inReach);
+  const company = socialPartners(host, snapshot); // chatting also counts the player in view it could invite
+  return withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, others, caringNeeds, company), others, host.asks, monotonicNow(), share, inReach);
 }
 
 /** Whether trading can be taken on now, by the draw's own test: what its near chests held at the last read is there to trade with too. */
@@ -299,7 +307,7 @@ export async function socialiseStep(host: TradeWorkHost, work: Work): Promise<vo
   if (host.talks === null) return host.finish(work, "failed", "conversations are off");
   const snapshot = await host.options.runtime.status();
   if (overtaken(host, work)) return;
-  const partner = pickPartner(work.objective.text, partners(host), snapshot);
+  const partner = pickPartner(work.objective.text, socialPartners(host, snapshot), snapshot);
   if (partner === null) return host.finish(work, "failed", "nobody to talk to");
   const openFacts = { activity: host.activity(), lately: [...host.memory.lately], lastFailed: host.lastFailed() };
   return routineStep(host, work, { activity: "socialising", label: `chat with ${partner}`, input: { skill: "socialise", partner }, running: null }, (base) => socialise({ ...base, partner, openFacts, openWaitMs: OPENING_WAIT_MS }));

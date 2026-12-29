@@ -25,7 +25,7 @@ function knowsOver(areas: ProtectedArea[], claims: SignClaimFact[] = [], board =
     runtime: new FakeRuntime(), memory, rating: () => 0, otherAgents: () => ["Ayla"], journal: () => {}, log: () => {},
   };
   const claimVotes = new ClaimVoting(deps);
-  return new VillageKnowledge(deps, () => ({ online: new Set(), dimension: DIM, note: { pending: null, refusedBy: null }, needs: [], claimVotes }));
+  return new VillageKnowledge(deps, () => ({ online: new Set(), listed: [], dimension: DIM, note: { pending: null, refusedBy: null }, needs: [], claimVotes }));
 }
 
 test("a member's card tells its told farm and omits its seen farm, which another bot's sight is not to relay", () => {

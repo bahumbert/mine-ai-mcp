@@ -62,7 +62,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
   const { decision: read, snapshot, checked, talkId: talkAtCall, seenOfferId, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
-  const count = (): Promise<ChatDecision> => countAnswers(host, chat, message.username);
+  using reply = new ReplyOut();
+  const count = (): Promise<ChatDecision> => countAnswers(host, chat, message.username, reply.out);
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
   // Its speaker went on while the model thought: what they asked may have changed (spec 2026-10-09-chat-handling, A), but it is never left unanswered (ticket 27).
   const fate = replyFate(host, message, heard, read, named);
@@ -101,10 +102,12 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // An unspoken yes is no line of hers: it opens no request and counts for nothing in the talk; its goodbye still ends it.
   // It is told to nobody, so it proposes and cancels no move either.
   const unsaid = unspoken ? { ...decision, say: "" } : decision;
-  const { going, spoken, whisperTo } = lineToSay(host, message, { decision, unsaid, seenOfferId, villageSeenOfferId }, snapshot);
+  const { going, spoken, whisperTo, onSaid } = lineToSay(host, message, { decision, unsaid, seenOfferId, villageSeenOfferId }, snapshot);
   // The silence is all a bot asker gets, so it is told "refused" here, whatever then refuses the order (review 2026-12-24).
   if (unspoken && isOtherAgent(host, message.username)) host.relations?.askAnswered(message.username, lineKept(host, message), "refused");
   const said = sayReply(host, spoken, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
+  reply.sending(said);
+  onSaid?.(said);
   openRequestsOnceSaid(host, said, spoken, message.username, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
@@ -130,11 +133,36 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 }
 
 /**
+ * When the reply to a line is out, for what code says after it: once the line it sends is sent, or, when it sends none,
+ * as soon as the line is done with (`using`).
+ */
+class ReplyOut implements Disposable {
+  readonly out: Promise<void>;
+  private resolve!: () => void;
+  private reject!: (error: unknown) => void;
+  private sends = false;
+
+  constructor() {
+    this.out = new Promise<void>((resolve, reject) => { this.resolve = resolve; this.reject = reject; });
+    this.out.catch(() => undefined); // a line that could not be sent, with nothing waiting for it
+  }
+
+  sending(said: Promise<void>): void {
+    this.sends = true;
+    said.then(this.resolve, this.reject);
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.sends) this.resolve();
+  }
+}
+
+/**
  * Counts what the line says of my requests, and its answer to an offer, chest ask, need, vote or player's asking. Returns
  * the decision as it goes on from here: an accept the village code does not agree is said as nothing, and a player's line
- * another bot took is answered with nothing.
+ * another bot took is answered with nothing. `replied`: resolves once the reply is out ({@link ReplyOut}).
  */
-async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
+async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string, replied: Promise<void>): Promise<ChatDecision> {
   const { decision, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId, player } = chat;
   const { log } = host.options;
   const read = countedAnswers(decision);
@@ -162,9 +190,9 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
   // A player's words on my own ask, or on what they lent me (spec 2026-12-23-collab-s2a-chests D10): no roll applies to them.
   if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk, answered.lentCounts);
-  // A player who asks to live there (spec 2026-12-29-players-in-villages D4): the word or the vote, and what is left to say.
+  // A player who asks to live there, or answers an invitation (players-in-villages D3, D4): the word or the vote, and what is left to say.
   if (answered.join === undefined || player === undefined || host.village === undefined || host.village === null) return answered;
-  return { ...answered, say: (await host.village.players.apply(speaker, answered.join, answered.say, player)).say };
+  return { ...answered, say: (await host.village.players.apply(speaker, answered.join, answered.say, player, replied)).say };
 }
 
 /**
@@ -370,13 +398,13 @@ function keepsUnsaidTrade(host: HandleHost, decision: ChatDecision, speaker: str
  * goes by whisper to the partner, and one that may not be made is not said (collaboration S1); a whisper is answered by
  * whisper (and so is the order it gives), anything else in public chat.
  */
-function lineToSay(host: HandleHost, message: PlayerMessage, reply: { readonly decision: ChatDecision; readonly unsaid: ChatDecision; readonly seenOfferId: string | undefined; readonly villageSeenOfferId: string | undefined }, snapshot: BotSnapshot): { readonly going: ChatDecision; readonly spoken: ChatDecision; readonly whisperTo: string | null } {
+function lineToSay(host: HandleHost, message: PlayerMessage, reply: { readonly decision: ChatDecision; readonly unsaid: ChatDecision; readonly seenOfferId: string | undefined; readonly villageSeenOfferId: string | undefined }, snapshot: BotSnapshot): { readonly going: ChatDecision; readonly spoken: ChatDecision; readonly whisperTo: string | null; readonly onSaid: ((line: Promise<void>) => void) | undefined } {
   const { decision, unsaid } = reply;
   const village = host.village?.talk.speaking(unsaid, message.username, reply.villageSeenOfferId, snapshot) ?? { say: unsaid.say, whisper: false };
   const going = village.say === unsaid.say ? decision : heldBack(host, decision, message.username, reply.seenOfferId);
   // What answers a player's asking to live there is between the two: it is whispered, however they asked.
   const whisper = message.channel === "whisper" || village.whisper || decision.join !== undefined;
-  return { going, spoken: { ...going, say: village.say }, whisperTo: whisper ? message.username : null };
+  return { going, spoken: { ...going, say: village.say }, whisperTo: whisper ? message.username : null, onSaid: village.said };
 }
 
 /**

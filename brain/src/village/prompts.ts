@@ -188,8 +188,12 @@ export type PlayerPlace = "held" | { readonly x: number; readonly z: number } | 
 
 const spotWords = ({ x, z }: { readonly x: number; readonly z: number }): string => `around x ${x}, z ${z}`;
 
+/** "they may build a house touching your land, around x 12, z -4", or that theirs does already. */
+const theirHouseWords = (would: "may" | "would", place: PlayerPlace): string =>
+  place === "held" ? "their house already touches your land" : `they ${would} build a house touching your land${place === null ? "" : `, ${spotWords(place)}`}`;
+
 /** The facts line of a chat call whose speaker is a player, by what this bot may answer (`members`: the size a vote reads). */
-export function playerJoinText(kind: "ask" | "vote" | "agreed" | "refused" | "deciding", player: string, place: PlayerPlace, members: number): string {
+export function playerJoinText(kind: "ask" | "vote" | "answer" | "agreed" | "refused" | "deciding", player: string, place: PlayerPlace, members: number): string {
   const who = quotedSignText(player);
   const notAnOrder = "This is not one of their requests to follow.";
   switch (kind) {
@@ -199,15 +203,40 @@ export function playerJoinText(kind: "ask" | "vote" | "agreed" | "refused" | "de
     }
     case "vote":
       return `${who} is a player, no member. Your village (${members} members) votes on who joins. If their message asks to live there, in any words, say in "join" your own vote, "yes" or "no", else null; "say" goes to them and to the members: promise nothing. ${notAnOrder}`;
+    case "answer": {
+      const spot = place === null || place === "held" ? "" : `, ${spotWords(place)}`;
+      const held = place === "held" ? " Their house already touches your land." : "";
+      return `You invited ${who} to live on your village's land${spot}. If their message accepts or declines that, say in "join": "yes" or "no"; else null.${held}`;
+    }
     case "agreed": {
-      const land = place === "held" ? "their house already touches your land" : `they may build a house touching your land${place === null ? "" : `, ${spotWords(place)}`}`;
-      return `Your village already said yes to ${who}: ${land}.`;
+      const sign = place === "held" ? "" : `, and put a sign beside its door with ${who} on the first line`;
+      return `Your village already said yes to ${who}: ${theirHouseWords("may", place)}${sign}.`;
     }
     case "refused":
       return `Your village said no to ${who} lately.`;
     case "deciding":
       return `Your village is still deciding on ${who}: promise nothing.`;
   }
+}
+
+/** The facts line of a move for a player this bot could invite: its line can do it (D3). */
+export function playerInviteFactsText(player: string, place: PlayerPlace): string {
+  return `${quotedSignText(player)} is a player and your good friend: ${theirHouseWords("would", place)}. No invitation is open: your line can invite them, with "village" "propose".`;
+}
+
+/**
+ * Whispered to a player by code after the line that invited them (`invited`), or that said yes to their asking: where to
+ * build and how to sign.
+ */
+export function playerPlaceText(player: string, place: PlayerPlace, invited: boolean): string {
+  if (place === "held") return `Your house already touches our land${invited ? ": it counts once you say yes" : ""}.`;
+  const sign = `put a sign beside your door with ${quotedSignText(player)} on the first line.`;
+  return place === null ? `Build your house touching our land, and ${sign}` : `Our land is at x ${place.x}, z ${place.z}: build touching it, and ${sign}`;
+}
+
+/** Told to a bot whose line to a player proposed that it move to them: a player is the one who moves. */
+export function playerStaysText(player: string): string {
+  return `${quotedSignText(player)} is a player: you do not move to their land. Invite them to build beside yours.`;
 }
 
 /** The result of the vote on a player, whispered to them by code: the counts, and on a yes where to build and how to sign. */

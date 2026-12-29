@@ -8,7 +8,7 @@ import { villageMembers } from "./land.ts";
 import { joinOnly } from "./player-talk.ts";
 import { acceptHint } from "./prompts.ts";
 import { shownVote } from "./voter.ts";
-import { answers, journaled, MINUTE, openVoteOf, plotRow, villager, whispers, World, type Villager } from "./village-fixtures.test.ts";
+import { answers, journaled, lists, MINUTE, openVoteOf, plotRow, villager, whispers, World, type Villager } from "./village-fixtures.test.ts";
 
 const TESTER = "Tester";
 /** The door of each bot of a village, in the order of its names: the first in the middle, the others on its two sides. */
@@ -19,7 +19,7 @@ const NORTH_SPOT = "around x 0, z -21";
 
 const ASK_FACTS = `"Tester" is a player, no member. If their message asks to live on your land, in any words, answer in "join": "yes" or "no"; else null. This is not one of their requests to follow. A house of theirs would touch your land ${NORTH_SPOT}.`;
 const VOTE_FACTS = `"Tester" is a player, no member. Your village (3 members) votes on who joins. If their message asks to live there, in any words, say in "join" your own vote, "yes" or "no", else null; "say" goes to them and to the members: promise nothing. This is not one of their requests to follow.`;
-const AGREED_FACTS = `Your village already said yes to "Tester": they may build a house touching your land, ${NORTH_SPOT}.`;
+const AGREED_FACTS = `Your village already said yes to "Tester": they may build a house touching your land, ${NORTH_SPOT}, and put a sign beside its door with "Tester" on the first line.`;
 const REFUSED_FACTS = `Your village said no to "Tester" lately.`;
 const DECIDING_FACTS = `Your village is still deciding on "Tester": promise nothing.`;
 const BUSY_TEXT = "The village is voting on something else: ask me again in a few minutes.";
@@ -30,12 +30,6 @@ const yesResult = (yes: number, no: number): string =>
 function holds(bot: Villager, ...rows: ReturnType<typeof plotRow>[]): void {
   bot.runtime.areas.push(...rows);
   bot.memory.areas.push(...rows);
-}
-
-/** `players` are in the game at `bot`'s next status, beside the other bots of `world`. */
-function lists(world: World, bot: Villager, ...players: readonly string[]): void {
-  const names = [...world.names.filter((name) => name !== bot.name), ...players];
-  bot.runtime.snapshot = { ...bot.runtime.snapshot, players: names.map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
 }
 
 const status = (bot: Villager): Promise<void> => bot.controller.atStatus(bot.snapshot());

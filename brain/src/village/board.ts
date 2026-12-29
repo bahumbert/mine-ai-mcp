@@ -14,6 +14,7 @@ import { CareBook } from "./care.ts";
 import { NeedBoard, type NeedPeer } from "./need-board.ts";
 import type { Need, NeedDraft, NeedEnd } from "./need.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
+import { PlayerInvites } from "./player-invites.ts";
 import type { AwaitedReceipts } from "./receipts.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 import type { Column } from "./wall-line.ts";
@@ -99,6 +100,8 @@ export class VillageBoard {
   private readonly playerAnswers = new Map<string, { readonly by: string; readonly at: number }>();
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
   readonly votes: VoteBook;
+  /** The open invitations of players (`player-invites.ts`). */
+  readonly playerInvites: PlayerInvites;
   /** The care offers of the village: holds on a member's family, and the offers a carer was given lately (`care.ts`). */
   readonly care: CareBook;
   private readonly startMs: number;
@@ -116,6 +119,7 @@ export class VillageBoard {
       now: this.now,
       journal: options.journal ?? (() => {}),
     });
+    this.playerInvites = new PlayerInvites(this.startMs, this.now);
     this.care = new CareBook({
       payBackMs: (options.payBackMinutes ?? 10) * MINUTE_MS, forgetMs: options.offersForgetMinutes * MINUTE_MS, now: this.now,
       counted: (member, carer, item) => this.telling(member, `counting ${carer}'s care`, (peer) => peer.caredFor?.(carer, item)),
@@ -255,6 +259,7 @@ export class VillageBoard {
     this.releaseColumns(name);
     this.endWarehouseJob(name);
     for (const [player, { by }] of this.playerAnswers) if (same(by, name)) this.playerAnswers.delete(player);
+    this.playerInvites.leave(name);
     this.peers.delete(key(name));
     this.lapse();
   }

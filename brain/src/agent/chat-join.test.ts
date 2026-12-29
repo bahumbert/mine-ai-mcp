@@ -15,6 +15,11 @@ import { clockUntil, heardOnce, onClock, others, steveAt, talkOptions } from "./
 const DOOR = { x: 0, y: 64, z: 0 };
 const ASK_LINE = /"Steve" is a player, no member\. If their message asks to live on your land, in any words, answer in "join": "yes" or "no"; else null\./u;
 
+/** What code whispers after a yes given without a vote. */
+const PLACE_LINE = `Our land is at x 0, z -21: build touching it, and put a sign beside your door with "Steve" on the first line.`;
+/** A reply's words, then the place. */
+const TOLD_YES = [["Steve", "Sure, come."], ["Steve", PLACE_LINE]];
+
 /** Ayla, not running, with a signed home and its village note read; Steve is a player in the game and Theo another bot. */
 async function hostAgent(clock: FakeClock, options: Partial<AgentOptions> = {}) {
   // Theo is a bot of another village: no member, so only its being a bot keeps the line from it.
@@ -47,16 +52,16 @@ test("a player who asks to live there is shown the line, and a yes keeps the wor
   assert.match(bot.prompt(), ASK_LINE);
   assert.ok((bot.chat.requests[0]?.[0]?.content ?? "").includes(` "join": null, "say": "...",`), "the reply example lists the field before \"say\"");
   assert.equal(bot.word(), "yes");
-  assert.deepEqual(bot.said(), [["Steve", "Sure, come."]]);
+  assert.deepEqual(bot.said(), TOLD_YES);
 }));
 
-test("a join reply that also takes an order on runs nothing: no order, no stop, its words only", onClock(async (clock) => {
+test("a join reply that also takes an order on runs nothing: no order, no stop, its words and the place only", onClock(async (clock) => {
   for (const route of ["act", "later", "stop"] as const) {
     const bot = await hostAgent(clock);
     bot.chat.reply(reply({ join: "yes", route, type: "request", request: "build a house for Steve", starts_now: true, place: "speaker" }));
     await bot.handle(steveSays("Ayla, can I live near you?"));
     assert.deepEqual(bot.stack.map((work) => work.objective.text), [], route);
-    assert.deepEqual(bot.said(), [["Steve", "Sure, come."]], route);
+    assert.deepEqual(bot.said(), TOLD_YES, route);
     assert.equal(bot.word(), "yes", route);
   }
 }));
@@ -93,7 +98,7 @@ test("a join of a line naming her but read as not hers is sent back, and the cor
   bot.chat.reply(reply({ join: "yes", spoken_to: ["Theo"] }), reply({ join: "yes" }));
   await bot.handle(steveSays("Ayla, can I live near you?"));
   assert.equal(bot.word(), "yes");
-  assert.deepEqual(bot.said(), [["Steve", "Sure, come."]]);
+  assert.deepEqual(bot.said(), TOLD_YES);
 }));
 
 test("a null join with an order: the order is taken as before, and its line is said in public", onClock(async (clock) => {
