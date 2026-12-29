@@ -268,18 +268,24 @@ class PlannedMovementController implements MovementController {
     return beside > 1;
   }
 
-  /** A step in place holds no key at its stance; a body that was moved from it walks back without turning its head. */
+  /**
+   * A step in place holds no key while its body would come to rest in its cell; a body moved out of it walks back toward
+   * the stance without turning its head. Keys tapped at the stance itself kept it too fast to ever settle.
+   */
   #holdStance(snapshot: MovementSnapshot): void {
-    if (this.#staysInCell)
-      this.#controls = snapshot.onGround ? recenterControls(snapshot, this.#target, 0.05) : releasedControls;
+    if (!this.#staysInCell) return;
+    const { position, velocity, onGround } = snapshot;
+    const rest = blockPosition({ ...position, x: position.x + velocity.x * COAST_TICKS, z: position.z + velocity.z * COAST_TICKS });
+    const home = rest.x === this.step.from.x && rest.z === this.step.from.z;
+    this.#controls = onGround && !home ? recenterControls(snapshot, this.#target, 0.05) : releasedControls;
   }
 
   /**
-   * Releases the approach of a planned step at its braking point or drop edge, sets step-up controls and keeps a step in
-   * place at its stance. A body that left the planned line sideways or overshot it is `failed`, except a hanging one or
-   * a drop or step-up, which own their overshoot.
+   * Keeps the body to its planned line: releases the approach at its braking point or drop edge, sets step-up controls
+   * and keeps a step in place at its stance. A body that left the line sideways or overshot it is `failed`, except a
+   * hanging one or a drop or step-up, which own their overshoot.
    */
-  #brakeApproach(
+  #followLine(
     snapshot: MovementSnapshot,
     position: Position3,
     mustSettle: boolean,
@@ -436,8 +442,8 @@ class PlannedMovementController implements MovementController {
     }
     const descentFailure = this.#steerDescent(snapshot, position);
     if (descentFailure) return descentFailure;
-    const overshoot = this.#brakeApproach(snapshot, position, mustSettle, hanging);
-    if (overshoot) return overshoot;
+    const lostLine = this.#followLine(snapshot, position, mustSettle, hanging);
+    if (lostLine) return lostLine;
     this.#settleDropApproach(snapshot, position, horizontalMotion, arrival);
     // Last word for the tick: the braking release above would drop the
     // corrective strafe that keeps a hanging body over its column.

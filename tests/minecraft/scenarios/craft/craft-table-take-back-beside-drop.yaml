@@ -2,9 +2,10 @@ template: ../../templates/flat-single-action.yaml
 name: craft-table-take-back-beside-drop
 tags: [regression]
 description: >-
-  The actor stands off the centre of its cell on a one-wide ledge 25 blocks up, walled on three sides, the edge six
-  blocks to the west. It crafts a wooden pickaxe at a table it carries, which can only go to the west, and takes the
-  table back by digging it from its own cell. On the old code that dig then held forward along a line it did not face,
+  The actor stands off the centre of its cell on a ledge 25 blocks up, the edge six blocks to the west, walled on three
+  sides close around it (the walls end beside the west cell: walls along the whole ledge would stop an old-code walk
+  short of the edge). It crafts a wooden pickaxe at a table it carries, which goes to the west, and takes the table back
+  by digging it from its own cell. On the old code that dig then held forward along a line it did not face,
   walked the ledge and fell (long game cj1e, 29 December 2026: the bot died). It must stand where it stood, unhurt, with
   the table back in its inventory.
 
@@ -24,8 +25,8 @@ reset:
 geometry:
   # The ledge and its walls north, south and east: the only cell beside the actor that can take the table is west of it.
   - fill: { block: stone, from: [-5, -35, -1], to: [1, -35, 1] }
-  - fill: { block: stone, from: [-5, -34, -1], to: [1, -33, -1] }
-  - fill: { block: stone, from: [-5, -34, 1], to: [1, -33, 1] }
+  - fill: { block: stone, from: [-1, -34, -1], to: [1, -33, -1] }
+  - fill: { block: stone, from: [-1, -34, 1], to: [1, -33, 1] }
   - fill: { block: stone, from: [1, -34, 0], to: [1, -33, 0] }
 
 players:

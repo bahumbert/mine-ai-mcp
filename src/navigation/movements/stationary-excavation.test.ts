@@ -36,14 +36,14 @@ function atTableBesideDrop(at: Offset, side: Offset, ticksPerSecond = 20) {
   confirmFakeDigs(harness);
   const { bot } = harness;
   bot.entity.yaw = RECORDED_YAW;
-  const seen = { strayed: 0, keys: new Set<string>(), moved: 0, moving: () => {} };
+  const seen = { strayed: 0, keys: new Set<string>(), moved: 0, failed: 0, moving: () => {} };
   bot.on("physicsTick", () => {
     seen.strayed = Math.max(seen.strayed, Math.hypot(bot.entity.position.x - at.x, bot.entity.position.z - at.z));
     for (const key of MOVEMENT_KEYS) if (bot.controlState[key]) seen.keys.add(key);
   });
   const navigation = createNavigationRuntime(bot);
   navigation.onEvent((event) => {
-    assert.notEqual(event.kind, "step_failed", JSON.stringify(event));
+    if (event.kind === "step_failed") seen.failed++;
     if (event.kind !== "step_phase" || event.phase !== "moving" || !event.stepId.startsWith("excavate:")) return;
     seen.moved++;
     seen.moving();
@@ -77,6 +77,7 @@ for (const stance of stances)
       await run.clock.advance(2_000);
       assert.equal(outcome.status, "completed", JSON.stringify(outcome));
       assert.equal(run.seen.moved, 1, "the dig in place ran its movement phase");
+      assert.equal(run.seen.failed, 0);
       assert.equal(run.bot.blockAt(new Vec3(run.table.x, 63, run.table.z))?.name, "air");
       assert.ok(run.seen.strayed < 0.05, `the body strayed ${run.seen.strayed.toFixed(2)} blocks`);
       assert.equal(run.bot.entity.position.y, 63);
@@ -86,33 +87,64 @@ for (const stance of stances)
   }
 
 for (const ticksPerSecond of [20, 10]) {
-  test(`after a dig in place off the centre the body picks up at the table's cell and walks on, ${ticksPerSecond} tps`, async () => {
+  test(`after a dig in place off the centre the body walks onto the table's cell and on, ${ticksPerSecond} tps`, async () => {
     await using run = atTableBesideDrop(RECORDED_STANCE, SIDES.west!, ticksPerSecond);
     using _clock = run.clock.install();
 
     assert.equal((await run.go(clearedTargetGoal(run.table))).status, "completed");
     assert.ok(run.seen.strayed < 0.05, `the body strayed ${run.seen.strayed.toFixed(2)} blocks`);
 
-    assert.equal((await run.go(exactBlockGoal(run.table))).status, "completed", "the walk onto the drop");
+    assert.equal((await run.go(exactBlockGoal(run.table))).status, "completed", "the walk to where the drop would lie");
     assert.equal((await run.go(exactBlockGoal({ x: 3, y: 63, z: 0 }))).status, "completed", "a following walk");
+    assert.equal(run.seen.failed, 0);
     assert.equal(run.bot.entity.position.y, 63);
     run.assertReleased();
   });
 }
 
-test("a body knocked into the next cell during the dig is brought back to where it stood", async () => {
+/** Pushes along each axis and both ways, each enough to leave the cell and less than the block the guard allows. */
+const pushes: Record<string, Offset> = {
+  east: { x: 0.45, z: 0 }, west: { x: -0.45, z: 0 }, north: { x: 0, z: -0.4 }, south: { x: 0, z: 0.45 },
+  "south-east": { x: 0.4, z: 0.4 },
+};
+
+for (const [direction, push] of Object.entries(pushes))
+  test(`a body knocked ${direction} into the next cell during the dig walks back into its cell and settles`, async () => {
+    await using run = atTableBesideDrop(RECORDED_STANCE, SIDES.west!);
+    using _clock = run.clock.install();
+    run.seen.moving = () => {
+      if (run.seen.moved !== 1) return;
+      run.bot.entity.velocity.x = push.x;
+      run.bot.entity.velocity.z = push.z;
+    };
+
+    const outcome = await run.go(clearedTargetGoal(run.table));
+
+    await run.clock.advance(2_000);
+    assert.equal(outcome.status, "completed", JSON.stringify(outcome));
+    assert.ok(run.seen.strayed > 0.5, `the push moved the body ${run.seen.strayed.toFixed(2)}`);
+    assert.equal(run.seen.failed, 0, "the walk back ends the step, not its deadline");
+    assert.equal(Math.floor(run.bot.entity.position.x), 0, `ended at x ${run.bot.entity.position.x.toFixed(2)}`);
+    assert.equal(Math.floor(run.bot.entity.position.z), 0, `ended at z ${run.bot.entity.position.z.toFixed(2)}`);
+    run.assertReleased();
+  });
+
+test("a body thrown more than a block during the dig fails that step once, and the run still ends with the table dug", async () => {
   await using run = atTableBesideDrop(RECORDED_STANCE, SIDES.west!);
   using _clock = run.clock.install();
   run.seen.moving = () => {
-    if (run.seen.moved === 1) run.bot.entity.velocity.x = 0.5;
+    if (run.seen.moved !== 1) return;
+    run.bot.entity.velocity.x = 0.6;
+    run.bot.entity.velocity.y = 0.36;
   };
 
   const outcome = await run.go(clearedTargetGoal(run.table));
 
   await run.clock.advance(2_000);
   assert.equal(outcome.status, "completed", JSON.stringify(outcome));
-  assert.ok(run.seen.strayed > 0.6, `the push moved the body ${run.seen.strayed.toFixed(2)}`);
-  assert.equal(Math.floor(run.bot.entity.position.x), 0, `ended at x ${run.bot.entity.position.x.toFixed(2)}`);
-  assert.equal(Math.floor(run.bot.entity.position.z), 0);
+  assert.equal(run.seen.failed, 1, "the step failed once");
+  assert.ok(run.seen.strayed > 1, `the throw moved the body ${run.seen.strayed.toFixed(2)}`);
+  assert.equal(run.bot.blockAt(new Vec3(run.table.x, 63, run.table.z))?.name, "air");
+  assert.equal(run.bot.entity.position.y, 63);
   run.assertReleased();
 });

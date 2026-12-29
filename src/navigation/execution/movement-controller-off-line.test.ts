@@ -26,6 +26,28 @@ for (const kind of ["walk", "sprint"] as const)
         assert.equal(tickOf(kind, ahead, at(1.01), execution).kind, "failed");
       });
 
+test("a diagonal walk measures the distance across its line, not along an axis", () => {
+  const at = (x: number, z: number) => tickOf("walk", { x: 2, y: 63, z: 2 }, { position: { x, y: 63, z } }).kind;
+  // Far from the start on both axes and still on the line; then 0.99 and 1.01 across it.
+  assert.equal(at(1.9, 1.9), "running");
+  assert.equal(at(1.5 - 0.99 * Math.SQRT1_2, 1.5 + 0.99 * Math.SQRT1_2), "running");
+  assert.equal(at(1.5 - 1.01 * Math.SQRT1_2, 1.5 + 1.01 * Math.SQRT1_2), "failed");
+});
+
+test("a step in place strafes only while the body would come to rest outside its cell", () => {
+  // Facing +x, the stance at the cell's centre; `speed` is along x. A body in its cell and still moving must not be
+  // tapped toward the stance: the taps kept it above the settling speed until the deadline.
+  const keys = (x: number, speed: number) => {
+    const tick = tickOf("walk", from, { position: { x, y: 63, z: 0.5 }, velocity: { x: speed, y: 0, z: 0 } });
+    assert.ok(tick.kind === "running", tick.kind);
+    return Object.entries(tick.controls).filter(([, held]) => held).map(([control]) => control);
+  };
+  assert.deepEqual(keys(0.75, 0.05), [], "rests in the cell");
+  assert.deepEqual(keys(0.9, 0.2), ["back"], "coasting out of the cell");
+  assert.deepEqual(keys(1.1, -0.2), [], "coasting back into it");
+  assert.deepEqual(keys(1.01, 0), ["back"], "still, just outside");
+});
+
 test("the guard leaves alone a body in the air and the steps that own their sideways motion", () => {
   const beside = { position: { x: 1.2, y: 63, z: 2 } };
   assert.equal(tickOf("walk", ahead, { ...beside, onGround: false }).kind, "running");
