@@ -19,6 +19,8 @@ export interface InviteVoteOwner {
   /** Tells these bots this bot's card, as a line said to them does. */
   told(names: readonly string[]): void;
   journal(event: "invited" | "refused" | "lapsed" | "cancelled", partner: string, detail?: string): void;
+  /** Tells an invited player, once the vote passed; why the invitation lapses instead, or null. */
+  playerInvited(player: string, words: string): string | null;
 }
 
 export class InviteVotes {
@@ -55,15 +57,19 @@ export class InviteVotes {
     return vote?.kind === "invite" && (partner === undefined || sameOwner(vote.candidate, partner)) ? vote : undefined;
   }
 
-  /** The checks, then the vote with this bot's yes; nothing is posted and nothing is said to the friend before it passes. */
+  /** The checks of a move on a bot, then the vote on inviting it. */
   invite(offer: VillageOffer, invited: VillageFacts, words: string): ProposedToVote {
-    const { board, self, memory } = this.owner.deps;
     const refusal = invitationRefusal(offer, invited);
-    if (refusal !== null) return { no: `${offer.partner} cannot move beside you now: ${refusal}.` };
-    const opened = board.votes.openVote({ kind: "invite", asker: self, candidate: offer.partner, host: self, door: null }, this.now());
-    if (!("vote" in opened)) return { no: clashText(opened, offer.partner) };
+    return refusal === null ? this.putToVote(offer.partner, words) : { no: `${offer.partner} cannot move beside you now: ${refusal}.` };
+  }
+
+  /** The vote on inviting `partner` with this bot's yes; nothing is posted and nothing is said to them before it passes. */
+  putToVote(partner: string, words: string): ProposedToVote {
+    const { board, self, memory } = this.owner.deps;
+    const opened = board.votes.openVote({ kind: "invite", asker: self, candidate: partner, host: self, door: null }, this.now());
+    if (!("vote" in opened)) return { no: clashText(opened, partner) };
     this.words.set(opened.vote.id, words);
-    if (this.hasVoters(offer.partner)) memory.rememberOwnOutcome(votesFirstFact(offer.partner));
+    if (this.hasVoters(partner)) memory.rememberOwnOutcome(votesFirstFact(partner));
     const asking = board.askVoters(opened.vote); // journals the opening before anything can close the vote
     this.owner.asker.cast(opened.vote, true);
     return { asking };
@@ -113,6 +119,11 @@ export class InviteVotes {
     const { board, self } = this.owner.deps;
     const partner = vote.candidate;
     if (this.owner.knows.bandOf(partner) !== "friend") return this.unfriended(partner);
+    if (this.owner.knows.isNoAgent(partner)) {
+      const why = this.owner.playerInvited(partner, words);
+      if (why !== null) this.lapse(partner, why);
+      return;
+    }
     const invited = this.owner.asker.factsInGame(partner);
     if (invited === null) return this.lapse(partner, `${partner} is not in the game`);
     const offer: VillageOffer = {

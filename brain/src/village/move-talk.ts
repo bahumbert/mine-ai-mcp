@@ -16,7 +16,8 @@ import { villageMembers } from "./land.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import type { VoteAsker } from "./vote-asker.ts";
 import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
-import { acceptHint, invitationPutText, inviteRefusedText, noAnswerYetText, proposalPutText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
+import type { PlayerTalk } from "./player-talk.ts";
+import { acceptHint, invitationPutText, inviteRefusedText, noAnswerYetText, playerInviteFactsText, playerStaysText, proposalPutText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
 import { needsVote } from "./vote.ts";
 
 /** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
@@ -25,6 +26,8 @@ export interface VillageLine {
   readonly whisper: boolean;
   /** Set when the line opened a vote: resolves once the voters it asks were whispered. */
   readonly asking?: Promise<void>;
+  /** Set when code has more to say after the line: given the line's sending, which resolves once it is out. */
+  readonly said?: (line: Promise<void>) => void;
 }
 
 /** What the talk reads of the village part it belongs to, and what it asks it to do. */
@@ -35,6 +38,8 @@ export interface MoveTalkHost {
   readonly asker: VoteAsker;
   readonly joins: JoinVotes;
   readonly invites: InviteVotes;
+  /** The talk with a player: inviting one is a move proposed (players-in-villages D3). */
+  readonly players: Pick<PlayerTalk, "placeFor" | "invite" | "cancelInvitation">;
   readonly note: () => VillageNote;
   readonly save: (note: VillageNote) => void;
   /** Where the bot stood at its last status; null before the first. */
@@ -59,6 +64,8 @@ export class MoveTalk {
     const move = this.moveInput(speaker, snapshot);
     const shown = knows.isBot(speaker) ? joins.facts(speaker, move) : move;
     const view = { self: deps.self, board: deps.board, joins, facts: (partner: string) => knows.facts(partner), stands: (partner: string) => this.stands(partner) };
+    // A player offers nothing: there is no yes of this bot's to check.
+    if (!knows.isBot(speaker)) return shown;
     return shown && { ...shown, acceptProblem: (aboutElse) => acceptProblem(view, speaker, shown.seenOfferId, aboutElse) };
   }
 
@@ -73,13 +80,19 @@ export class MoveTalk {
   private moveInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
     const { deps, knows } = this.host;
     this.host.saw(snapshot);
-    if (!knows.isBot(speaker)) return undefined;
+    if (!knows.isBot(speaker)) return this.playerInput(speaker);
     const offer = deps.board.offerBetween(deps.self, speaker);
     if (offer !== null && sameOwner(offer.partner, deps.self)) return this.offeredInput(offer, snapshot);
     const pending = this.host.note().pending;
     if (pending !== null && sameOwner(pending.partner, speaker)) return { facts: this.pendingLine(pending), offered: false };
     if (offer === null && this.host.invites.openOn(speaker) === undefined && !same(knows.offerPartner(), speaker)) return undefined;
     return this.proposerInput(speaker, snapshot, offer);
+  }
+
+  /** A player this bot could invite now is one it can propose to; nothing else of a move is said of a player. */
+  private playerInput(speaker: string): ChatInput["village"] {
+    if (!same(this.host.knows.offerPartner(), speaker)) return undefined;
+    return { facts: playerInviteFactsText(speaker, this.host.players.placeFor(speaker)), offered: false, proposable: true };
   }
 
   /** What may be proposed to `speaker`, with what a member's village does with an invitation of theirs (spec S4 D3). */
@@ -206,7 +219,8 @@ export class MoveTalk {
 
   /** The bot among `names` this one's village still votes on inviting: nothing of this bot's is said to it meanwhile. */
   underVote(names: readonly string[]): string | undefined {
-    return names.find((name) => this.host.invites.openOn(name) !== undefined);
+    // A player is still talked to and obeyed while the members vote on inviting them (players-in-villages D3).
+    return names.find((name) => this.host.knows.isBot(name) && this.host.invites.openOn(name) !== undefined);
   }
 
   /**
@@ -225,7 +239,8 @@ export class MoveTalk {
   speaking(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): VillageLine {
     const action = decision.village?.action;
     const plain: VillageLine = { say: decision.say, whisper: false };
-    if (decision.say.trim() === "" || !this.host.knows.isBot(speaker)) return plain;
+    if (decision.say.trim() === "") return plain;
+    if (!this.host.knows.isBot(speaker)) return this.speakingToPlayer(decision, speaker, snapshot);
     // Under its invitation's vote its words go to the members, not to the friend (spec S4 D3): a cancel ends the vote.
     if (action !== "cancel" && action !== "propose" && this.underVote([speaker]) !== undefined) {
       this.host.deps.log(`village: ${speaker} is not told ${JSON.stringify(decision.say)}: your village still votes on inviting it`);
@@ -243,6 +258,24 @@ export class MoveTalk {
     // While their join is voted on, an accept or a refuse is this host's vote: its words would tell them (spec S4 D3).
     if (this.host.joins.openOn(speaker, this.host.deps.self) !== undefined) return { say: "", whisper: false };
     return seenOfferId === undefined ? plain : { say: decision.say, whisper: true };
+  }
+
+  /**
+   * A line to a player (players-in-villages D3): a proposal invites them, who is the one to move, and a cancel takes it
+   * back. They post no offer, so an accept or a refuse reads nothing.
+   */
+  private speakingToPlayer(decision: ChatDecision, speaker: string, snapshot: BotSnapshot): VillageLine {
+    const action = decision.village?.action;
+    const plain: VillageLine = { say: decision.say, whisper: false };
+    if ((action !== "propose" && action !== "cancel") || !this.host.knows.isNoAgent(speaker)) return plain;
+    this.host.saw(snapshot);
+    if (action === "cancel") {
+      if (this.host.invites.cancel(speaker)) return { say: "", whisper: false };
+      this.host.players.cancelInvitation(speaker);
+      return plain;
+    }
+    if (decision.village?.mover === "me") return this.unsent(playerStaysText(speaker));
+    return this.host.players.invite(speaker, decision.say);
   }
 
   private propose(partner: string, named: "me" | "them" | undefined, say: string): VillageLine {

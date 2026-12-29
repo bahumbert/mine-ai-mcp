@@ -4,7 +4,7 @@ import type { ChatLine, Nearby, OpeningDecision, OpeningInput } from "../mind.ts
 import { placedLine, withoutAnyPlaceSaid } from "../relations/places.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { openingFacts } from "../village/opening.ts";
-import type { MoveTalk } from "../village/move-talk.ts";
+import type { MoveTalk, VillageLine } from "../village/move-talk.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { addressed, nearby, playersNear } from "./nearby.ts";
@@ -266,7 +266,7 @@ export class Openings {
       const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, o.snapshot);
       // Voters asked instead: the friend hears nothing beside it, and the talk goes on (collaboration S4).
       if (!line.whisper) return silent(line.asking !== undefined ? "the proposal went to the vote" : "the proposal was not whispered");
-      this.sayProposal(c, line.say, partner, { snapshot: o.snapshot, now, wallNow });
+      this.sayProposal(c, line, partner, { snapshot: o.snapshot, now, wallNow });
       return;
     }
     host.keepOwn(c, decision.say, now, wallNow);
@@ -334,11 +334,13 @@ export class Openings {
     return true;
   }
 
-  /** The whisper that proposes a move, sent and kept as an opening line is ({@link openingLine}). */
-  private sayProposal(c: Conversation, say: string, partner: string, { snapshot, now, wallNow }: { readonly snapshot: BotSnapshot; readonly now: number; readonly wallNow: number }): void {
+  /** The whisper that proposes a move, sent and kept as an opening line is ({@link openingLine}); the village is told of its sending. */
+  private sayProposal(c: Conversation, { say, said }: Pick<VillageLine, "say" | "said">, partner: string, { snapshot, now, wallNow }: { readonly snapshot: BotSnapshot; readonly now: number; readonly wallNow: number }): void {
     const line = this.openingLine(say, [partner], snapshot.position);
     this.host.keepOwn(c, line.text, now, wallNow);
-    this.deps.speak(line.text, [partner], partner, false, line.place).catch(() => undefined);
+    const sent = this.deps.speak(line.text, [partner], partner, false, line.place);
+    said?.(sent);
+    sent.catch(() => undefined);
   }
 
   /** Her opening line as it goes to `to`: one that asks a bot for the carried trade ends with her place `at`. */
@@ -376,7 +378,7 @@ export class Openings {
     });
     this.host.beginOwn(c, slot, [partner]);
     this.deps.budget.noteOpening(this.deps.self, [partner]);
-    this.sayProposal(c, line.say, partner, o);
+    this.sayProposal(c, line, partner, o);
     this.host.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;
   }

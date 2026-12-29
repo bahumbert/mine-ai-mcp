@@ -136,22 +136,22 @@ export class VillageController implements VillagePeer {
     this.record = new VillagePlayers({ deps, knows: this.knows, note: () => this.state, save: (note) => this.save(note), tellMembers: () => this.tellMembers() });
     this.rows = new VillageRows(deps, () => this.tellMembers(), (told) => this.record.keepWords(told));
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
-    this.players = new PlayerTalk({ deps, knows: this.knows, asker: this.asker, record: this.record, online: () => this.online, saw: (snapshot) => this.saw(snapshot) });
+    this.invites = new InviteVotes({
+      deps, knows: this.knows, asker: this.asker, told: (names) => this.told(names),
+      journal: (event, partner, detail) => this.journal(event, partner, detail), playerInvited: (player, words) => this.players.inviteVoted(player, words),
+    });
+    this.players = new PlayerTalk({ deps, knows: this.knows, asker: this.asker, invites: this.invites, record: this.record, online: () => this.online, saw: (snapshot) => this.saw(snapshot) });
     this.claimVotes = new ClaimVoting(deps);
     this.joins = new JoinVotes({
       deps, asker: this.asker, knows: this.knows, note: () => this.state,
       agree: (offer) => this.move.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
-    });
-    this.invites = new InviteVotes({
-      deps, knows: this.knows, asker: this.asker, told: (names) => this.told(names),
-      journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.move = new PendingMove({
       deps, knows: this.knows, rows: this.rows, joins: this.joins, note: () => this.state, save: (note) => this.save(note),
       online: () => this.online, dimension: () => this.dimension, told: (names) => this.told(names), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
     this.talk = new MoveTalk({
-      deps, knows: this.knows, asker: this.asker, joins: this.joins, invites: this.invites, note: () => this.state, save: (note) => this.save(note),
+      deps, knows: this.knows, asker: this.asker, joins: this.joins, invites: this.invites, players: this.players, note: () => this.state, save: (note) => this.save(note),
       position: () => this.lastPosition, saw: (snapshot) => this.saw(snapshot), atStatus: (snapshot) => this.atStatus(snapshot),
       agree: (offer) => this.move.agree(offer), endPending: (why) => this.move.end(why), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
@@ -279,6 +279,7 @@ export class VillageController implements VillagePeer {
   }
 
   voteLogged(vote: Vote): void {
+    if (vote.result === "cancelled") this.players.voteCancelled(vote.id);
     this.asker.closed(vote);
     this.joins.keepRefusal(vote);
   }

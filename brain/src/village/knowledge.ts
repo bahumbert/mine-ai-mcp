@@ -19,6 +19,7 @@ import { freeTold, warehouseTold } from "./places-note.ts";
 import { liveWords, wordOf, type PlayerWord } from "./player-words.ts";
 import { claimOffered, offerFor, type Candidate, type ClaimFacts, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
+import { needsVote } from "./vote.ts";
 
 const MINUTE_MS = 60_000;
 
@@ -166,10 +167,21 @@ export class VillageKnowledge {
     return "partner" in found ? found.partner : null;
   }
 
-  /** Whether this bot's village is voting on its invitation of a player. */
+  /** Whether this bot has an invitation of a player out, or its village is voting on one. */
   private invitingAPlayer(): boolean {
-    const vote = this.deps.board.votes.openVoteOf(this.deps.self);
+    const { board, self } = this.deps;
+    if (board.playerInvites.by(self) !== undefined) return true;
+    const vote = board.votes.openVoteOf(self);
     return vote?.kind === "invite" && this.isNoAgent(vote.candidate);
+  }
+
+  /**
+   * Whether taking `player` in is this village's vote (players-in-villages D4): three members or more, with another bot
+   * of this brain to ask. A bot whose other members are players answers alone.
+   */
+  votesOnPlayer(player: string): boolean {
+    const { board, self } = this.deps;
+    return needsVote(this.facts(player).members) && board.membersOf(self).some((name) => this.isBot(name));
   }
 
   /** A member invites once it knows a free house in this dimension and its home is signed. */
@@ -344,7 +356,8 @@ export class VillageKnowledge {
 
   /**
    * The players in the game this bot could invite (players-in-villages D3 "Candidate"): it has a signed home and no
-   * pending move, holds no word of them, is in no vote on them nor was voted down on them, and they are no member.
+   * pending move, holds no word of them, knows of no invitation of them or vote on them, was not voted down on them, and
+   * they are no member.
    */
   private playerCandidates(): Candidate[] {
     const { listed, note } = this.view();
@@ -353,7 +366,7 @@ export class VillageKnowledge {
     const members = villageMembers(memory.areas, self);
     const words = this.liveWords();
     const invitable = (name: string): boolean => wordOf(words, name) === undefined && !this.votedOut(name) &&
-      board.votes.openVoteOn(name) === undefined && !members.some((member) => sameOwner(member, name));
+      board.playerInvites.of(name) === undefined && board.votes.openVoteOn(name) === undefined && !members.some((member) => sameOwner(member, name));
     return listed.filter((name) => this.isNoAgent(name) && invitable(name)).map((name) => ({
       name, band: this.bandOf(name), score: Math.round(this.deps.rating(name)),
       homeDistance: null, reachable: true, refusedLately: false, knowsHome: false,

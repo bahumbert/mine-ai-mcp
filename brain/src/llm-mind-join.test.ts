@@ -9,7 +9,7 @@ import type { ChatInput, PlayerJoinInput } from "./mind.ts";
 import { PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 import { chatWorst } from "./prompt-fixtures.ts";
 import { ScriptedModel, testPersona } from "./testing-model.ts";
-import { acceptHint, answerInstructions, playerJoinText } from "./village/prompts.ts";
+import { acceptHint, answerInstructions, playerInviteFactsText, playerJoinText } from "./village/prompts.ts";
 
 const signal = new AbortController().signal;
 const PLAYER = "N".repeat(16);
@@ -91,3 +91,31 @@ test("the worst player line (16 character name, vote, feeling hint) adds at most
   assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room, `${budget?.estimated} tokens against ${room}`);
   assert.ok(added <= 600, `${added} characters added`);
 });
+
+const SPOT = { x: -30_000_000, z: -30_000_000 };
+
+/** The tokens of the worst chat call with these village and player parts, against the chat room. */
+async function worstTokens(parts: Pick<ChatInput, "village" | "player">) {
+  const { calls, chat, mind } = mindOver();
+  chat.reply(reply);
+  await mind.chat({ ...chatWorst(), message: { username: PLAYER, channel: "chat", message: "Ayla, can I live near you?", addressed: true }, ...parts }, signal);
+  return calls[0]?.budget;
+}
+
+// The calls a player speaker can be shown once a bot may invite one: what each asks, and how much room it takes.
+const invitable = (): NonNullable<ChatInput["village"]> => ({ facts: playerInviteFactsText(PLAYER, SPOT), offered: false, proposable: true });
+const WORST_CALLS: readonly [string, Pick<ChatInput, "village" | "player">][] = [
+  ["an invitation and an ask", { village: invitable(), player: { kind: "ask", facts: playerJoinText("ask", PLAYER, SPOT, 2), hint: acceptHint("friend", PLAYER)! } }],
+  ["an invitation and a vote", { village: invitable(), player: { kind: "vote", facts: playerJoinText("vote", PLAYER, SPOT, 99), hint: acceptHint("friend", PLAYER)! } }],
+  ["an answer to an invitation", { player: { kind: "answer", facts: playerJoinText("answer", PLAYER, SPOT, 99), seenInviteId: "invite-1" } }],
+  ["agreed", { player: { kind: "agreed", facts: playerJoinText("agreed", PLAYER, SPOT, 2) } }],
+];
+
+for (const [name, parts] of WORST_CALLS) {
+  test(`the worst player line with ${name} fits the chat room`, async () => {
+    const budget = await worstTokens(parts);
+    console.log(`player worst with ${name}: ${budget?.estimated}/${room} tokens`);
+    assert.equal(budget?.overBudget, false);
+    assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room, `${budget?.estimated} tokens against ${room}`);
+  });
+}

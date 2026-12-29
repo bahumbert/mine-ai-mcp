@@ -4,17 +4,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position } from "../runtime-client.ts";
 import { testPersona } from "../testing.ts";
-import { AYLA_DOOR, homeAt, MINUTE, openVoteOf, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
+import { AYLA_DOOR, homeAt, lists, MINUTE, openVoteOf, plotRow, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 const TESTER = "Tester";
 const BO_DOOR: Position = { x: 21, y: 64, z: 0 };
 const INVITE = { invitePlayer: { partner: TESTER } };
-
-/** `players` are in the game at `bot`'s next status, beside the other bots of `world`. */
-function lists(world: World, bot: Villager, ...players: readonly string[]): void {
-  const names = [...world.names.filter((name) => name !== bot.name), ...players];
-  bot.runtime.snapshot = { ...bot.runtime.snapshot, players: names.map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
-}
 
 const status = (bot: Villager): Promise<void> => bot.controller.atStatus(bot.snapshot());
 

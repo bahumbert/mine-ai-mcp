@@ -1480,6 +1480,31 @@ test("the bot's own turn beside a called partner: one opening asked with the lin
   assert.equal(t.budget.active, budget, "an own turn takes no budget slot");
 });
 
+for (const path of ["opening", "own turn"] as const) {
+  // A player's invitation is followed by code's own place line, which must not reach them before the line it follows.
+  test(`the village is told when the proposal of an ${path} is out, not before`, async () => {
+    let release!: () => void;
+    const sent = new Promise<void>((resolve) => { release = resolve; });
+    const followed: number[] = [];
+    const { village } = villageOffering("whisper");
+    const t = setup({
+      sent, decisions: path === "opening" ? [PROPOSE] : [DIRK_OPENING, PROPOSE],
+      village: { ...village, speaking: (decision) => ({ say: decision.say, whisper: true, said: (line: Promise<void>) => { void line.then(() => followed.push(t.spoken.length)); } }) },
+    });
+    if (path === "opening") await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal);
+    else {
+      await talkWithDirk(t);
+      await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+    }
+    await flush();
+    assert.deepEqual(followed, [], "the line is not sent yet");
+    release();
+    await flush();
+    assert.deepEqual(followed, [path === "opening" ? 1 : 2]);
+    assert.equal(t.spoken.at(-1)?.text, PROPOSE.say);
+  });
+}
+
 test("a turn whose answer does not name its partner says nothing, logs why, and the talk goes on", async () => {
   const { village } = villageOffering("whisper");
   const t = setup({ village, decisions: [DIRK_OPENING, { ...PROPOSE, say: "Hello there" }] });

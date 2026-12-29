@@ -156,7 +156,8 @@ export function acquaintancesFor(host: TradeWorkHost, snapshot: BotSnapshot, wan
 function openActivities(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds: number, inReach: readonly string[], share: TradingShare): Activity[] {
   const { persona } = host.options;
   const others = partners(host);
-  return withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, others, caringNeeds), others, host.asks, monotonicNow(), share, inReach);
+  const company = socialPartners(host, snapshot); // chatting also counts the player in view it could invite
+  return withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, others, caringNeeds, company), others, host.asks, monotonicNow(), share, inReach);
 }
 
 /** Whether trading can be taken on now, by the draw's own test: what its near chests held at the last read is there to trade with too. */

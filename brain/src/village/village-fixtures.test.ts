@@ -159,6 +159,12 @@ export function answers(world: World, id: string, said: Readonly<Record<string, 
 /** The lines the bot sent, each with whom it was whispered to. */
 export const whispers = (bot: Villager) => bot.runtime.submitted.flatMap((sent) => sent.tool === "send_message" ? [sent.input] : []);
 
+/** `players` are in the game at `bot`'s next status, beside the other bots of `world`. */
+export function lists(world: World, bot: ReturnType<typeof villager>, ...players: readonly string[]): void {
+  const names = [...world.names.filter((name) => name !== bot.name), ...players];
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, players: names.map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
+}
+
 /** Ayla and Dirk, best friends at 70, each with a signed home. */
 export function friends(o: { readonly ayla?: Spec; readonly dirk?: Spec } = {}) {
   const world = new World(["Ayla", "Dirk"]);
