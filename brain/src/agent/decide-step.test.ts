@@ -99,7 +99,7 @@ test("an order's work call with nothing lacked says who can be asked and has the
   assert.equal(read.filter((sql) => sql.includes("placed_containers")).length, 1);
 });
 
-test("no line of who can be asked outside an order: an own goal, a need's errand, a situation event, a persona that cannot take from a chest", async () => {
+test("no line of who can be asked outside an order, nor for a warehouse's sign: an own goal, a need's errand, a situation event, a persona that cannot take from a chest", async () => {
   const without = (skill: string) => testPersona({ skills: personaSkills(testPersona()).filter((entry) => entry !== skill) });
   const cases: Record<string, Parameters<typeof chestHost>[0]> = {
     "own goal": { objective: { text: "gather wood", requester: null, purpose: null } },
@@ -107,9 +107,14 @@ test("no line of who can be asked outside an order: an own goal, a need's errand
     "no ask_chest": { persona: without("ask_chest") },
     "no get_items": { persona: without("get_items") },
     "a situation event": {},
+    "the only house is a warehouse's sign": {},
   };
   for (const [name, options] of Object.entries(cases)) {
     const h = chestHost(options);
+    if (name === "the only house is a warehouse's sign") {
+      h.runtime.areas = [plotRow(60, "warehouse", { x: 2, y: 64, z: 0 }, "Bo", { village: true })];
+      h.host.memory.areas.push(...h.runtime.areas);
+    }
     if (name === "a situation event") {
       const info = { kind: "bedtime", cause: "night has come", raisedAt: 0 } as const;
       const view = situationView({ info, snapshot: await h.runtime.status(), places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
@@ -144,15 +149,6 @@ test("the nearest owner lends me nothing: its offer is no ask, and the order's c
   assert.match(h.sent(0), /\n- "Bo" lends only to their village and friends/u);
   assert.ok(h.sent(0).includes(`\n- you can ask "Cy" for items from their chest `), h.sent(0));
   assert.ok(h.sent(0).includes(USAGE));
-});
-
-test("a house that is a warehouse's sign is nobody to ask", async () => {
-  const h = chestHost();
-  h.runtime.areas = [plotRow(60, "warehouse", { x: 2, y: 64, z: 0 }, "Bo", { village: true })];
-  h.host.memory.areas.push(...h.runtime.areas);
-  h.reply();
-  await h.decide();
-  assert.doesNotMatch(h.sent(0), /you can ask "|"skill":"ask_chest"/u);
 });
 
 test("an objective that keeps what its goal offer named gets the offer and the ask_chest line in its first work call, with no step; not once it is carried (plan Task 12c)", async () => {

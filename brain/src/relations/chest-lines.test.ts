@@ -6,7 +6,7 @@ import { BodyStopped } from "../runtime-stopped.ts";
 import { FakeRuntime } from "../testing.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard, type ChestAnswer, type ChestPlace } from "./chest-board.ts";
-import { askedOps, chestOfferText, chestPart, offersAskChest } from "./chest-lines.ts";
+import { chestOfferText, chestPart, offersAskChest } from "./chest-lines.ts";
 
 const NOW = 1_000_000;
 const WALL = Date.parse("2026-12-24T10:00:00.000Z");
@@ -342,11 +342,7 @@ test("what the running work lacks is read from the lacks it was given, none with
   assert.deepEqual(chests.lacked([]), ["bread"]);
 });
 
-test("the line of who can be asked brings the take op, stands where the offer does, and a situation event drops both", () => {
+test("the line of who can be asked stands where the offer does: a tight budget sheds it last", () => {
   const chestLines = { askable: `you can ask "Ayla" for items`, states: ["a", "b", "c"] };
-  assert.deepEqual(askedOps({ chestLines, situation: undefined }), ["take"]);
-  assert.deepEqual(askedOps({ chestLines: { ...chestLines, putOffer: "room" }, situation: undefined }), ["take", "put"]);
-  assert.equal(chestPart({ chestLines, situation: undefined }).render(2), `- you can ask "Ayla" for items.\n- a.\n- and 2 more about chests.`, "a tight budget sheds it last");
-  assert.deepEqual(askedOps({ chestLines, situation: {} as never }), []);
-  assert.equal(chestPart({ chestLines, situation: {} as never }).render(0), "");
+  assert.equal(chestPart({ chestLines, situation: undefined }).render(2), `- you can ask "Ayla" for items.\n- a.\n- and 2 more about chests.`);
 });
