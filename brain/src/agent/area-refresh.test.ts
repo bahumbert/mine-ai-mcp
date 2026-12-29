@@ -11,6 +11,7 @@ import type { GoalInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { searchShelter } from "../shelter/dig-in.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { markNeighbours } from "../village/neighbour-mark.ts";
 import { others } from "./agent-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { AreaRefresh } from "./area-refresh.ts";
@@ -70,6 +71,20 @@ test("a failed or cut-short read keeps the last list and logs once until a read 
     await refresh.refresh(runtime, areas);
     assert.equal(logs.length, 2, `a ${name} read after a good one is logged again`);
   }
+});
+
+test("rows the bot holds with a neighbour's mark read the same from the runtime: no change is reported", async () => {
+  const runtime = new FakeRuntime();
+  const isTester = (owner: string): boolean => owner === "Tester";
+  runtime.setNeighbourRule?.(isTester);
+  runtime.areas = [row(1), row(2, { owner: "Tester", village: true })];
+  let changes = 0;
+  const refresh = new AreaRefresh(() => undefined, () => { changes += 1; });
+  const areas = markNeighbours(runtime.areas, isTester); // as the village part re-marks the list held
+  await refresh.refresh(runtime, areas);
+  await refresh.refresh(runtime, areas);
+  assert.equal(changes, 0);
+  assert.equal(areas[1]?.neighbour, true);
 });
 
 /** The bot's memory over the fake runtime, the bot named as the fake's own rows are; `onAreasChanged` is the land survey's drop. */

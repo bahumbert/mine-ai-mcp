@@ -194,7 +194,7 @@ export type BrainEvent =
   | TradeEvent
   | RelationEvent
   /** A step of a village move (collaboration S1): offered, answered, ended or done, with the other bot. */
-  | { readonly kind: "village"; readonly event: "proposed" | "invited" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved"; readonly partner: string; readonly detail?: string }
+  | { readonly kind: "village"; readonly event: "proposed" | "invited" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved" | "player_invited" | "player_yes" | "player_no" | "player_lapsed" | "player_built" | "neighbour"; readonly partner: string; readonly detail?: string }
   /** The warehouse this bot built (collaboration S3), with its door. */
   | { readonly kind: "village"; readonly event: "warehouse_built"; readonly detail: string }
   | { readonly kind: "village"; readonly event: "free_built"; readonly detail: string }

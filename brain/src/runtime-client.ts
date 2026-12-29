@@ -14,7 +14,8 @@ import { isLostSession, isStartingRefusal, restartedError } from "./runtime-erro
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
-import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
+import { peerAreasOfReply, peerRegionsInput, protectPlotInput, protectRegionInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
+import { NeighbourMarking, type NeighbourRuled } from "./village/neighbour-mark.ts";
 import { craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 import { readKnownChests } from "./chest-facts.ts";
@@ -64,7 +65,7 @@ export interface CraftingNeeds extends CoreCraftingNeeds {
 }
 
 /** What a brain needs from one bot. Implemented over MCP ({@link McpBotRuntime}) and by fakes in tests. */
-export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, SideCallsRuntime {
+export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, SideCallsRuntime, NeighbourRuled {
   setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** The stop the body met (a call threw it), until a call is answered; null while the body runs. */
@@ -201,7 +202,7 @@ export interface ToolClient {
   close(): Promise<void>;
 }
 
-export class McpBotRuntime implements BotRuntime {
+export class McpBotRuntime extends NeighbourMarking implements BotRuntime {
   private readonly fights = new FightHistory();
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
@@ -212,7 +213,7 @@ export class McpBotRuntime implements BotRuntime {
   /** Called once, when a call is answered after the body was stopped. */
   onBodyBack?: () => void;
 
-  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>, private readonly username: string) {}
+  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>, private readonly username: string) { super(); }
 
   /** The tools' input schemas, listed once per session (empty when the listing cannot be read). */
   private toolSchemas: Map<string, unknown> | null = null;
@@ -472,13 +473,11 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
-    const input = { corner_a: request.min, corner_b: request.max, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }), ...(request.land !== undefined && { land: request.land }), ...(request.village === true && { village: true }) };
-    return regionOutcome(this.call("protect_region", input, request.reason));
+    return this.markedOutcome(regionOutcome(this.call("protect_region", protectRegionInput(request), request.reason)));
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
-    const input = { plot: { kind: request.kind, center: request.centre, ...(request.small === true && { small: true }) }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }), ...(request.village === true && { village: true }) };
-    return regionOutcome(this.call("protect_region", input, request.reason));
+    return this.markedOutcome(regionOutcome(this.call("protect_region", protectPlotInput(request), request.reason)));
   }
 
   async unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }> {
@@ -491,7 +490,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
-    return readProtectedRegions((sql) => this.readQueryBotData(sql), this.username);
+    return this.markedRead(readProtectedRegions((sql) => this.readQueryBotData(sql), this.username));
   }
 
   async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {

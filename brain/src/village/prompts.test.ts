@@ -159,7 +159,12 @@ const INVITE_LINE = `Vote: "Theo" wants to invite "Dirk" to live on your village
 const CLAIM: NonNullable<ChatInput["vote"]> = { ...VOTE, kind: "claim", size: 5, door: { x: 12, y: 64, z: -7 } };
 const CLAIM_LINE = `Vote: "Theo" asks to take the free house at 12 64 -7 as theirs (5 members). Say in "vote": "yes" or "no".`;
 
+const ASK: NonNullable<ChatInput["vote"]> = { ...VOTE, kind: "ask", candidate: "Tester", feeling: "friend (70)" };
+const ASK_LINE = `Vote: "Tester", a player, asks to live on your village's land (3 members, you are one). The most yes wins, a tie refuses. Say in "vote": "yes" or "no".`;
+
 test("each kind of vote has its line, word for word", () => {
+  assert.equal(voteBlock(ASK), ASK_LINE);
+  assert.equal(voteBlock({ ...ASK, hint: acceptHint("dislike", "Tester")! }), `${ASK_LINE}\n${acceptHint("dislike", "Tester")}`);
   assert.equal(voteBlock(VOTE), JOIN_LINE);
   assert.equal(voteBlock(INVITE), INVITE_LINE);
   assert.equal(voteBlock(CLAIM), CLAIM_LINE);

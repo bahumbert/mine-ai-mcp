@@ -199,12 +199,18 @@ export function blocked(areas: readonly ProtectedArea[], self: string, box: Plot
 }
 
 /**
- * The bases a new farm or pen keeps its distance from (spec D8): the rows of others that are a plot row or a seen row. Not a
- * village row (a village's own land is not a zone), not a row joined to a village row or to the bot's own home plot
- * (`touchesKeptLand`: that land is the row's own), and not a plain unseen box or a levelling margin.
+ * The bases a new farm or pen keeps its distance from (spec D8): the rows of others that are a plot row or a seen row, and a
+ * neighbour's house, plot or box. Not a village row (a village's own land is not a zone), not a row joined to a village row
+ * or to the bot's own home plot (`touchesKeptLand`: that land is the row's own), and not a plain unseen box or a levelling
+ * margin.
  */
 export function knownBases(areas: readonly ProtectedArea[], self: string): readonly ProtectedArea[] {
-  return areas.filter((area) => !sameOwner(area.owner, self) && area.village !== true && (area.seen === true || area.plot !== undefined) && !touchesKeptLand(area, areas, self));
+  return areas.filter((area) => !sameOwner(area.owner, self) && isBaseRow(area) && !touchesKeptLand(area, areas, self));
+}
+
+/** Whether a row of another is a base by its own kind: a neighbour's always, else a plot or seen row that is no village row. */
+function isBaseRow(area: ProtectedArea): boolean {
+  return area.neighbour === true || (area.village !== true && (area.seen === true || area.plot !== undefined));
 }
 
 /**
@@ -216,11 +222,11 @@ export function basesApartFrom(bases: readonly ProtectedArea[], partner: string 
 }
 
 /**
- * Whether `area` is joined by its sides (`plotsTouch`) to a village row or to the bot's own home plot row: a village home
- * on its full 21 x 21 box, a small one too.
+ * Whether `area` is joined by its sides (`plotsTouch`) to a village row (not a neighbour's) or to the bot's own home plot
+ * row: a village home on its full 21 x 21 box, a small one too.
  */
 function touchesKeptLand(area: ProtectedArea, areas: readonly ProtectedArea[], self: string): boolean {
-  return areas.some((other) => other !== area && (other.village === true || (other.plot?.kind === "home" && sameOwner(other.owner, self))) && plotsTouch(other, area));
+  return areas.some((other) => other !== area && ((other.village === true && other.neighbour !== true) || (other.plot?.kind === "home" && sameOwner(other.owner, self))) && plotsTouch(other, area));
 }
 
 /**

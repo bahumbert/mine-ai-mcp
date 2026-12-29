@@ -79,7 +79,9 @@ export class PendingMove {
     // A move agreed again ends what was given up on that partner.
     const { gaveUp = [], ...state } = this.parts.note();
     const still = gaveUp.filter((name) => !sameOwner(name, partner));
-    this.parts.save({ ...state, ...(still.length > 0 && { gaveUp: still }), pending: { partner, role, door, at: new Date(knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
+    // A mover's words of players were about the land it leaves: emptied, not dropped, which would read them anew.
+    const players = role === "mover" && state.players !== undefined ? { players: [] } : {};
+    this.parts.save({ ...state, ...players, ...(still.length > 0 && { gaveUp: still }), pending: { partner, role, door, at: new Date(knows.wall()).toISOString(), ...(role === "mover" && { from: own }), ...(voted && { voted: true as const }) } });
     this.parts.joins.agreed(role, partner);
   }
 

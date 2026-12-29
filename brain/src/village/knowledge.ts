@@ -16,6 +16,7 @@ import { homeSigned, isDoorRow, isVillagePlot, isWarehouseDoor, landRows, onVill
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { freeTold, warehouseTold } from "./places-note.ts";
+import { liveWords, wordOf, type PlayerWord } from "./player-words.ts";
 import { claimOffered, offerFor, type Candidate, type ClaimFacts, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
 
@@ -72,6 +73,28 @@ export class VillageKnowledge {
 
   isBot(name: string): boolean {
     return !sameOwner(name, this.deps.self) && this.deps.board.isLocal(name);
+  }
+
+  /** Whether `name` is an agent, in any case: a bot of the board, or one the launcher names (players-in-villages D1). */
+  isAgent(name: string): boolean {
+    return this.deps.board.isLocal(name) || this.deps.otherAgents().some((other) => sameOwner(other, name));
+  }
+
+  /**
+   * Whether a house of `owner` makes a neighbour (D1): a player on positive evidence, never an agent, with no live yes.
+   * None while the note keeps no players: an older world's player members are not known yet.
+   */
+  isNeighbour(owner: string): boolean {
+    const { players, seenPlayers = [], knownAgents = [] } = this.view().note;
+    const isOwner = (name: string) => sameOwner(name, owner);
+    if (players === undefined || isOwner(this.deps.self) || this.isAgent(owner) || knownAgents.some(isOwner) || !seenPlayers.some(isOwner)) return false;
+    return wordOf(this.liveWords(), owner)?.answer !== "yes";
+  }
+
+  /** The words of players that still hold (D2), of `words`: by default those the note keeps. */
+  liveWords(words: readonly PlayerWord[] = this.view().note.players ?? []): PlayerWord[] {
+    const { offersForgetMinutes, goneForGoodMinutes } = this.deps.settings;
+    return liveWords(words, this.wall(), { noMs: offersForgetMinutes * MINUTE_MS, yesMs: goneForGoodMinutes * MINUTE_MS });
   }
 
   /** The houses other bots' cards say they claimed (S3 D6): a claimer need not be a member of this bot's land yet. */
@@ -222,12 +245,13 @@ export class VillageKnowledge {
     const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : null;
     const warehouseEnded = memory.villageWarehouseEnded;
     const { needs } = this.view();
+    const players = this.liveWords();
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
       ...(home?.house.starter === true && { small: true as const }),
       ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(warehouseEnded.length > 0 && { warehouseEnded }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
-      ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }),
+      ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }), ...(players.length > 0 && { players }),
     };
   }
 

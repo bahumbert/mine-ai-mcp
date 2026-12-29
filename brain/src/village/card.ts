@@ -14,6 +14,7 @@ import type { ItemCount, Position, ProtectedArea } from "../runtime-client.ts";
 import { isDoorRow, releaseRow, type LandWriter, type ListedHome } from "./land.ts";
 import type { NeedTold } from "./needs-told.ts";
 import { type EndedPlace, type EndedWarehouse, hasEnded, takesPlaceOf, warehouseNoteOf, type WarehouseNote } from "./places-note.ts";
+import type { PlayerWord } from "./player-words.ts";
 
 export interface CardHouse {
   readonly owner: string;
@@ -89,6 +90,8 @@ export interface LandCard {
   readonly needs?: readonly NeedTold[];
   /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
   readonly tastes?: Preferences;
+  /** The words of players the owner keeps that still hold (players-in-villages D2); absent with none. */
+  readonly players?: readonly PlayerWord[];
 }
 
 /** A plot a card asks for and has not yet been written: a farm, a pen, or a warehouse (owned by its builder). */
