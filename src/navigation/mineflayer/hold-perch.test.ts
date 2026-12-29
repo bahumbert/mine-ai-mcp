@@ -35,7 +35,8 @@ async function perched(clock: FakeClock, options: { readonly column?: string; re
   return { fake, world, bot, dig, finishedAt };
 }
 
-for (const rate of [20, 10]) for (const column of ["vine", "ladder", "twisting_vines_plant"]) {
+// The hold waits on nothing from the server: the second rate on one column.
+for (const [column, rate] of [["vine", 20], ["vine", 10], ["ladder", 20], ["twisting_vines_plant", 20]] as const) {
   test(`a dig from a hang on ${column} holds the body until the finish, then lets go (${rate} tps)`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _clock = clock.install();
