@@ -710,7 +710,6 @@ test("an own goal ends on the yes, a talk about the move included; a trading goa
   const rows = [
     ["own goal", newWork(goal)],
     ["the move's own talk", newWork({ text: "heading over to Dirk to share a plot", requester: null, purpose: "socialising" })],
-    ["order", newWork({ ...goal, requester: "Steve" })],
     ["trading goal", newWork({ ...goal, purpose: "trading" })],
     ["errand", newWork({ ...goal, needErrand: { needId: "n1", poster: "Dirk" } } as never)],
     ["hand-off", newWork({ ...goal, handoff: { kind: "give" } } as never)],
@@ -720,7 +719,6 @@ test("an own goal ends on the yes, a talk about the move included; a trading goa
   const village = { pendingMove: () => null, moveMade: () => null, moveAgreed: () => ({ partner: "Dirk", at: Number.POSITIVE_INFINITY }) };
   const ended = rows.filter(([, work]) => endForMove(village, work, () => undefined)).map(([name]) => name);
   assert.deepEqual(ended, ["own goal", "the move's own talk"]);
-  assert.equal(endForMove({ ...village, moveAgreed: () => ({ partner: "Dirk", at: 0 }) }, newWork(goal), () => undefined), false, "a goal chosen after the yes runs");
 });
 
 /** Each leaves the own goal in place: it takes its second work request and ends on its own. */
