@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
+import { type ChestStop, takeFromChests } from "../gathering/chest-stock.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { shippedFoods } from "../testing-foods.ts";
 import { contextFor, HOUSE_RECIPES } from "./skill-fixtures.test.ts";
 
 // The text a hide that ran out with the threat still near ends with (`HELD_BY_THREAT_WORDS`, src/survival/state/request-stall.ts).
@@ -105,4 +107,131 @@ test("the next action after a spent hold sends its drop again", async () => {
   const next = await getItems(runtime, "porkchop", 5, ctx);
   assert.equal(calls(runtime, "collect_mob_drop").length, 2, "the next run sends the drop order again");
   assert.equal(next.status, "done", JSON.stringify(next));
+});
+
+/** Two kept places, none loaded: sheep 50 blocks away and cow 60, so the food loop walks to the sheep first. */
+function keptPlacesWorld(): FakeRuntime {
+  const unloaded = (mob: string, drop: string): MobWhereabouts => ({ mob, hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, drops: [{ item: drop, chance: 1, food: 2 }] });
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.walkOnNavigate = true;
+  runtime.food = shippedFoods();
+  runtime.mobDrops = { mutton: [{ mob: "sheep", chance: 1, hostile: false, loaded: 0, biomes: ["plains"] }], beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"] }] };
+  runtime.whereabouts = { sheep: unloaded("sheep", "mutton"), cow: unloaded("cow", "beef") };
+  runtime.snapshot = {
+    ...runtime.snapshot,
+    sightings: [
+      { species: "sheep", places: [{ x: 50, y: 64, z: 0, distance: 50, minutesAgo: 3, count: 1 }] },
+      { species: "cow", places: [{ x: 60, y: 64, z: 0, distance: 60, minutesAgo: 3, count: 1 }] },
+    ],
+  };
+  return runtime;
+}
+
+test("two kept food places and the first walk answers a spent hold: one walk, the step fails with the hold's words, no walk to the second place; the next action walks to the kept place again", async () => {
+  const runtime = keptPlacesWorld();
+  const ctx = context(runtime);
+  runtime.failNext.navigate = { error: SPENT_HOLD };
+  const result = await getItems(runtime, "food", 5, ctx);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(calls(runtime, "navigate").length, 1, "the spent hold ends the food loop: no walk to the other place");
+  assert.notEqual((result as { sourceFailure?: true }).sourceFailure, true, "a spent hold is no refusal of the source: the loop does not go on");
+  assert.match(detailOf(result), /the threat still prevents leaving cover/u);
+  const next = await getItems(runtime, "food", 5, ctx);
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(calls(runtime, "navigate")[1]?.input.x, 50, "the next run walks to the kept place again");
+});
+
+/** Known chests of oak logs (`x, y, z, block, item, count`); a withdraw puts what it asks in the inventory. */
+type ChestRow = readonly [number, number, number, string, string, number];
+function chestsWorld(rows: readonly ChestRow[]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.queryBotData = async () => rows;
+  runtime.succeedEffects.use_container = (input) => {
+    if (input.operation !== "withdraw") return;
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
+  };
+  return runtime;
+}
+
+test("two chests and the first leg answers a spent hold: one leg, the step fails with the hold's words, nothing gathered; the next action walks both legs again", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5], [12, 64, 0, "chest", "oak_log", 74]]);
+  const ctx = context(runtime);
+  runtime.failNext.use_container = { error: SPENT_HOLD };
+  const result = await getItems(runtime, "oak_log", 20, ctx);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(calls(runtime, "use_container").length, 1, "the spent hold ends the chest stops: no second chest leg");
+  assert.equal(calls(runtime, "collect_block").length, 0, "nothing is gathered after a spent hold");
+  assert.match(detailOf(result), /the threat still prevents leaving cover/u);
+  const next = await getItems(runtime, "oak_log", 20, ctx);
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(calls(runtime, "use_container").length, 3, "the next run sends its two legs again");
+});
+
+test("the first chest gives part and the next leg answers a spent hold: the clause of what it gave leads, the step fails, nothing gathered", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5], [12, 64, 0, "chest", "oak_log", 74]]);
+  const withdraw = runtime.succeedEffects.use_container;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw?.(input);
+    runtime.failNext.use_container = { error: SPENT_HOLD };
+  };
+  const result = await getItems(runtime, "oak_log", 20);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(calls(runtime, "use_container").length, 2, "the first leg gave, the second answers the hold");
+  assert.equal(calls(runtime, "collect_block").length, 0, "nothing is gathered after a spent hold");
+  assert.match(detailOf(result), /^took 5 oak_log from the chest at x=10 y=64 z=0; .*the threat still prevents leaving cover/u);
+});
+
+test("a chest leg that fails for another reason goes on to the second chest", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5], [12, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now" };
+  const result = await getItems(runtime, "oak_log", 20);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(calls(runtime, "use_container").length, 2, "the second chest is walked to");
+});
+
+test("a chest leg that answers a spent hold after the whole count is in the bag: done, nothing gathered", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5], [12, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: SPENT_HOLD, status: "cancelled", effect: () => runtime.addItem("oak_log", 20) };
+  const result = await getItems(runtime, "oak_log", 20);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(calls(runtime, "collect_block").length, 0, "the count is carried: nothing is gathered");
+});
+
+test("a chest leg the reflex cuts with the hold's words keeps its cut: the stop gave nothing and says why", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5]]);
+  runtime.failNext.use_container = { error: SPENT_HOLD, status: "cancelled" };
+  const stop: ChestStop = { x: 10, y: 64, z: 0, blockName: "chest", takes: [{ item: "oak_log", count: 5 }] };
+  const taking = await takeFromChests(context(runtime), [stop]);
+  assert.equal(taking.stopped, false);
+  assert.match(taking.held ?? "", /the threat still prevents leaving cover/u);
+  assert.match(taking.cut ?? "", /the threat still prevents leaving cover/u, "the partner-chest fetch reads the cut as body_taken");
+});
+
+test("a food chest that answers a spent hold ends the food loop: no walk to the kept place", async () => {
+  const runtime = keptPlacesWorld();
+  runtime.food = shippedFoods();
+  runtime.queryBotData = async () => [[10, 64, 0, "chest", "bread", 5]];
+  runtime.failNext.use_container = { error: SPENT_HOLD };
+  const result = await getItems(runtime, "food", 5);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(calls(runtime, "use_container").length, 1, "the chest leg answers the hold: no second source is tried");
+  assert.equal(calls(runtime, "navigate").length, 0, "no walk to the kept place after a spent hold at the chest");
+  assert.match(detailOf(result), /the threat still prevents leaving cover/u);
+});
+
+test("a held fetch for its own items wears what it gained: the helmet carried from the first chest is put on", async () => {
+  const runtime = chestsWorld([[10, 64, 0, "chest", "iron_helmet", 1], [12, 64, 0, "chest", "oak_log", 74]]);
+  runtime.snapshot = { ...runtime.snapshot, gearBetter: [{ item: "iron_helmet", slot: "head", sourceSlot: 9 }] } as typeof runtime.snapshot;
+  const withdraw = runtime.succeedEffects.use_container;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw?.(input);
+    runtime.failNext.use_container = { error: SPENT_HOLD };
+  };
+  const result = await runStep({ skill: "get_items", items: [{ item: "iron_helmet", count: 1 }, { item: "oak_log", count: 20 }] }, context(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /the threat still prevents leaving cover/u);
+  assert.equal(calls(runtime, "equip").length, 1, "the gained helmet is worn after the held fetch");
+  assert.equal((calls(runtime, "equip")[0]?.input.items as { item_name: string }[] | undefined)?.[0]?.item_name, "iron_helmet");
 });

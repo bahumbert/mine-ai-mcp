@@ -161,18 +161,19 @@ async function withLastAction<T>(body: Body, run: () => Promise<T>): Promise<{ r
 }
 
 /**
- * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
- * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the failure
- * that says what is still lacking and what the fetch said: the items are gone, or the reflex had the body at the fetch's last
- * action and the give is taken again. Each action of it that brings items tells the trades so (`takingOut`).
+ * Takes what is short from the bot's own near chests (a spent hold there ends it here: `get_items` is not run), then runs
+ * `get_items` once for the rest (crafts or gathers it, as any fetch), both bounded by the pay-back time left on the wall clock;
+ * null when nothing was short afterwards, else the failure that says what is still lacking and what the fetch said: the items
+ * are gone, or the reflex had the body at the fetch's last action and the give is taken again. Each action that brings items tells the trades (`takingOut`).
  */
 async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], back: GetBack, walksOn: boolean): Promise<SkillResult | null> {
   const { getBackMs } = back;
   const timeout = timeoutSignal(getBackMs);
   const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout]) };
   const asked = (of: readonly Short[]): ItemCount[] => of.map(({ item, lacking }) => ({ item, count: lacking }));
-  const { value: fetched, last } = await withLastAction(context.body, async () => {
-    await fetchFromOwnChests(bounded, partner, asked(short), walksOn);
+  const { value: fetched, last } = await withLastAction(context.body, async (): Promise<SkillResult | null> => {
+    const held = await fetchFromOwnChests(bounded, partner, asked(short), walksOn);
+    if (held !== undefined) return { status: "failed", detail: held };
     const rest = await shortOf(context, partner, short);
     if (rest.length === 0) return null;
     return bounded.signal.aborted ? { status: "stopped" } : runStep({ skill: "get_items", items: asked(rest) }, bounded);

@@ -7,6 +7,7 @@ import { placeText } from "#src/world/place-text.js";
 import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
+import { stalledRequest } from "./gather-action.ts";
 import { CHEST_STOCK_ROWS } from "./limits.ts";
 import { carried, readBag, type Stacks } from "./stacks.ts";
 
@@ -89,13 +90,16 @@ export interface ChestTaking {
   readonly stopped: boolean;
   /** Why the last stop gave nothing, when the survival reflex had the body there. */
   readonly cut?: string;
+  /** The text of a spent hold (`stalledRequest`) that ended the stops: the next leg would send the same order again. */
+  readonly held?: string;
 }
 
 /**
  * Walks to each stop in order (`use_container` walks to its chest itself) and withdraws what it takes there (in a hand-off
  * as {@link withdrawBesideTrades} does, else as {@link withdrawByBag}). The no-gain watch is told where the leg heads (a long
  * walk gains no item). A failed leg is skipped: gathering covers the count. A `partial` that moved items counts. An abort
- * stops before the next stop. `isOwn`: which stops are the character's own chests, whose items are its stock (`tookStock`);
+ * stops before the next stop. A spent hold (`stalledRequest`) ends the stops too: the next leg would be refused the same
+ * way, so it is handed back as `held`. `isOwn`: which stops are the character's own chests, whose items are its stock (`tookStock`);
  * another's chest is a gain like a gathered one. Absent: every stop is its own.
  */
 export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[], isOwn: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
@@ -107,6 +111,9 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
     cut = gave.length === 0 && (outcome.preempted || bodyTaken(outcome)) ? outcome.error ?? `use_container ${outcome.status}` : undefined;
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true };
+    // The cut of a stop the reflex took is kept on this way out too (`partner-chest.ts` `fetchLeft` reads it).
+    const error = outcome.error ?? undefined;
+    if (stalledRequest(error)) return { clauses, stopped: false, held: error, ...(cut !== undefined && { cut }) };
   }
   return { clauses, stopped: false, ...(cut !== undefined && { cut }) };
 }

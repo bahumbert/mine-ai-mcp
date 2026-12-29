@@ -4,7 +4,7 @@ import test from "node:test";
 import { Body } from "../body.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
-import type { SkillContext } from "../skills.ts";
+import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { checkTradeDecision } from "./checks.ts";
@@ -158,6 +158,23 @@ test("a stop during the chest walk ends the give with nothing handed over", asyn
   const result = await runHandoff(contextFor(runtime, { signal: stop.signal }), give(5), undefined, due);
   assert.equal(handoffOutcome(result).outcome, "dropped");
   assert.deepEqual(inputs(runtime, "drop_item"), []);
+});
+
+test("a get-back whose chest stop ends in a spent hold: no walk back and no gathering of the rest, the give is dropped as cut (no try counted) with the hold's words", async () => {
+  const runtime = atHome([chest(10, [{ item: "oak_log", count: 5 }])]);
+  runtime.failNext.use_container = { error: "[HOSTILE_CONTACT] hide response for pillager#121315 at 2722,72,-330 (25.6 blocks). [HOSTILE_SETTLED] hide ended with hidden at health 7: Hidden, but health is still 7: the 90-second hold ran out; the threat still prevents leaving cover." };
+  runtime.snapshot = { ...runtime.snapshot, players: [] };
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), give(5), undefined, due));
+  assert.equal(ended.outcome, "dropped", ended.detail);
+  assert.equal(ended.cut, true, "the hold had the body: no failed try is counted");
+  assert.match(ended.detail, /the threat still prevents leaving cover/u, "the hand-over's failure says what the hold said");
+  assert.equal(inputs(runtime, "use_container").length, 1, "the held chest is walked to once");
+  assert.deepEqual(inputs(runtime, "navigate"), [], "no walk back under the shooter");
+  assert.deepEqual(inputs(runtime, "collect_block"), [], "the rest is not gathered into the same hold");
+  assert.deepEqual(inputs(runtime, "drop_item"), []);
+  // The bot stands at its chest after the hold: its next action finishes from there.
+  const next = await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
 });
 
 /** Ayla, her bag empty, offered Theo the 5 bread that lie in her near chest (with 8 torches) for 5 iron. */

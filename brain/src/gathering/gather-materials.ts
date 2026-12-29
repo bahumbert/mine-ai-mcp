@@ -16,6 +16,7 @@ import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, huntSources, newKnowledge, rareFruitless, type Knowledge } from "./how-to-get.ts";
 import { bagCounts, freeBag, heldWithReserve, keptWithOwed } from "./held-items.ts";
+import { finished, heldStopDone } from "./held-stop.ts";
 import { keepInputRefusal, setback } from "./input-refusal.ts";
 import { itemsNeeding } from "./made-from.ts";
 import { planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
@@ -443,14 +444,6 @@ async function mobGivesAny(runtime: BotRuntime, items: readonly ItemCount[]): Pr
   return false;
 }
 
-/** The gathering's result when it got everything, saying which of her own items it used up (`extra`: more of them, `why`: what kept them from a replacement). */
-function finished(state: RoundState, detail: string, extra: readonly ItemCount[] = [], why = "none near to replace it"): GatherResult {
-  const usedOwn = [...state.usedOwn, ...extra];
-  if (usedOwn.length === 0) return { status: "done", detail };
-  const used = `used ${describeMaterials(usedOwn)} of what you carried`;
-  return { status: "done", detail: `${detail}; ${used} (${why})`, usedOwn: used };
-}
-
 /** A failure while a kept item is still short says what the asked craft would take first, the failure's own words as the reason. */
 async function failing(context: GatherContext, state: RoundState, result: GatherResult): Promise<GatherResult> {
   if (result.status !== "failed" || !state.guard.active) return result;
@@ -497,8 +490,9 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   }
   // A fire, or a stalled request (`[HOSTILE_STALLED]`, or a spent hold), that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire or send the same order again
   // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped). A spent hold with the bill carried and nothing lost is done (plan 2026-12-28-fix-repeated-holds T1).
-  if (step.status === "failed" && (errorCode(step.detail) === "FIRE" || stalledRequest(step.detail)) && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
-    return stalledRequest(step.detail) && knowledge.lost.size === 0 && shortfall(bill, (await context.runtime.status()).inventory).length === 0 ? finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "), restockShort(state.wanted, bill, keep, (await context.runtime.status()).inventory), "a stall stopped the replacement") : failedWithProgress(context, state, bill, step, knowledge);
+  if (step.status === "failed" && (errorCode(step.detail) === "FIRE" || stalledRequest(step.detail))) {
+    const inventory = (await context.runtime.status()).inventory;
+    if (shortfall(state.wanted, inventory).length > 0) return heldStopDone(state, bill, keep, stalledRequest(step.detail), knowledge.lost.size, inventory) ?? failedWithProgress(context, state, bill, step, knowledge);
   }
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
