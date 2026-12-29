@@ -72,6 +72,11 @@ class PlannedMovementController implements MovementController {
   readonly #target: Position3;
   readonly #start: Position3;
   readonly #horizontalDistance: number;
+  /**
+   * A step that stays in its cell (a dig from where the body stands) has no line to walk: its target is that stance, and
+   * a line drawn to it from the cell's centre led a body off a cliff (long game cj1e, 29 December).
+   */
+  readonly #staysInCell: boolean;
   readonly #direction: { readonly x: number; readonly z: number } | null;
   readonly #movementDeadline: number;
   /**
@@ -107,8 +112,9 @@ class PlannedMovementController implements MovementController {
     // backwards, faced it, and walked back to a centre it had already crossed.
     this.#start = { x: step.from.x + 0.5, y: start.position.y, z: step.from.z + 0.5 };
     this.#horizontalDistance = Math.hypot(this.#target.x - this.#start.x, this.#target.z - this.#start.z);
+    this.#staysInCell = samePosition(step.from, step.to);
     this.#direction =
-      this.#horizontalDistance === 0
+      this.#staysInCell || this.#horizontalDistance === 0
         ? null
         : {
             x: (this.#target.x - this.#start.x) / this.#horizontalDistance,
@@ -251,8 +257,27 @@ class PlannedMovementController implements MovementController {
   }
 
   /**
-   * Releases the approach of a planned step at its braking point or drop edge, and sets step-up controls. A body that
-   * overshot the planned line is `failed`, except a hanging one or a drop or step-up, which own their overshoot.
+   * A grounded walk or sprint whose body is more than a block beside its planned line (a step in place: from its stance)
+   * has lost it, and nothing read along the line would end it before its deadline.
+   */
+  #strayedSideways(snapshot: MovementSnapshot): boolean {
+    if (!snapshot.onGround || (this.step.kind !== "walk" && this.step.kind !== "sprint")) return false;
+    const x = snapshot.position.x - this.#target.x;
+    const z = snapshot.position.z - this.#target.z;
+    const beside = this.#direction ? Math.abs(x * this.#direction.z - z * this.#direction.x) : Math.hypot(x, z);
+    return beside > 1;
+  }
+
+  /** A step in place holds no key at its stance; a body that was moved from it walks back without turning its head. */
+  #holdStance(snapshot: MovementSnapshot): void {
+    if (this.#staysInCell)
+      this.#controls = snapshot.onGround ? recenterControls(snapshot, this.#target, 0.05) : releasedControls;
+  }
+
+  /**
+   * Releases the approach of a planned step at its braking point or drop edge, sets step-up controls and keeps a step in
+   * place at its stance. A body that left the planned line sideways or overshot it is `failed`, except a hanging one or
+   * a drop or step-up, which own their overshoot.
    */
   #brakeApproach(
     snapshot: MovementSnapshot,
@@ -260,7 +285,11 @@ class PlannedMovementController implements MovementController {
     mustSettle: boolean,
     hanging: boolean,
   ): MovementTick | undefined {
-    if (!this.#direction) return undefined;
+    if (this.#strayedSideways(snapshot)) return { kind: "failed" };
+    if (!this.#direction) {
+      this.#holdStance(snapshot);
+      return undefined;
+    }
     const projected = this.#projected(snapshot);
     // Overshoot is what a hanging body is being pulled back from, so it is
     // not grounds to abandon it mid-column and let the fall resume.
