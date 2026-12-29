@@ -3,6 +3,7 @@
 // village note and passes it in; the change of home itself is move.ts.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -36,6 +37,8 @@ export interface PendingMoveParts {
 export class PendingMove {
   /** The move the mover made last, with its partner and the door it made at, until a new move is noted (plan 2026-12-23-collab-s1-move-in Task 9m). */
   private madeMove: { readonly partner: string; readonly door: Position } | null = null;
+  /** When the pending move was noted (`monotonicNow`); null for a note kept across a restart. */
+  private notedAt: number | null = null;
 
   constructor(private readonly parts: PendingMoveParts) {}
 
@@ -70,6 +73,7 @@ export class PendingMove {
   private notePending(role: VillageMove["role"], partner: string, voted: boolean): void {
     const { deps, knows } = this.parts;
     this.madeMove = null;
+    this.notedAt = monotonicNow();
     const own = deps.memory.home?.door ?? null;
     const door = role === "mover" ? knows.homeOf(partner) : own;
     // A move agreed again ends what was given up on that partner.
@@ -124,6 +128,12 @@ export class PendingMove {
   made(partner: string): Position | null {
     const made = this.madeMove;
     return made !== null && sameOwner(made.partner, partner) ? made.door : null;
+  }
+
+  /** Whom the mover agreed to move beside and when this process noted it; null for the host, with no move, and after a restart. */
+  agreed(): { readonly partner: string; readonly at: number } | null {
+    const pending = this.parts.note().pending;
+    return pending?.role === "mover" && this.notedAt !== null ? { partner: pending.partner, at: this.notedAt } : null;
   }
 
   /** The mover's pending move, partner online or not; null for the host and with no move. `dimension` is the door's, when known. */

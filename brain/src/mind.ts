@@ -412,8 +412,8 @@ export type WorkDecision =
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true; readonly say?: string };
 
-/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2); `move-made`: the move it was for was made (plan 2026-12-23-collab-s1-move-in Task 9m). */
-export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over" | "move-made";
+/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2); `move-made`: the move it was for was made (plan 2026-12-23-collab-s1-move-in Task 9m); `move-agreed`: the bot agreed to move since the goal was chosen (plan 2026-12-29-agreed-move-chooses-again). */
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over" | "move-made" | "move-agreed";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /**

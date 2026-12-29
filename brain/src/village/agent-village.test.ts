@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentOptions } from "../agent.ts";
+import type { BrainEvent } from "../brain-log.ts";
+import type { VillageOffer } from "./offer.ts";
 import { clockUntil, journaledAgent, onClock, others, say, spokenTo, stepRunnerFor } from "../agent/agent-fixtures.test.ts";
 import { ARMED } from "../agent/trade-fixtures.test.ts";
 import { placeText } from "../../../src/world/place-text.ts";
@@ -19,6 +21,7 @@ import { FakeRuntime, testPersona, until } from "../testing.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { newWork } from "../agent/work.ts";
 import { VillageBoard } from "./board.ts";
+import { endForMove } from "./errand.ts";
 import { joinAyla, joinBoard, voteOf } from "./vote-fixtures.test.ts";
 import { AYLA_DOOR, DIRK_DOOR, homeAt, plotRow } from "./village-fixtures.test.ts";
 
@@ -543,7 +546,7 @@ for (const { title, armed, drawn } of [
 }
 
 /** The village calls a test sets by hand: a move agreed or ended while a step runs (the controller's own methods, and the private `notePending` of its pending move). */
-type VillageHand = { move: { notePending(role: "mover" | "host", partner: string, voted: boolean): void }; moveDone(door: Position): void; moveEnded(by: string): void };
+type VillageHand = { move: { notePending(role: "mover" | "host", partner: string, voted: boolean): void; acceptedByPartner(offer: Pick<VillageOffer, "proposer" | "partner" | "mover">): void }; moveDone(door: Position): void; moveEnded(by: string): void };
 
 /**
  * Ayla, a mover whose move with Dirk is pending (Dirk online unless `online` is false). Its goal and work replies are the
@@ -645,6 +648,80 @@ test("a building order from a player goes on when the move is made during its st
   assert.equal(action.requests.length, 2, "the player's order takes its second work request: the move does not end it");
   assert.equal(events.filter((event) => event.kind === "objective" && event.event === "finished" && event.ended === "move-made").length, 0);
 });
+
+// The own goal chosen before the mover agreed to move (plan 2026-12-29-agreed-move-chooses-again).
+
+const BASE_GOAL = { objective: "I need to find a spot to set up my own base since I'm not moving in with Dirk just yet.", for: "exploring" } as const;
+const goStep = (x: number) => ({ step: { skill: "go_to", x, y: 64, z: 3 } });
+const endRows = (events: readonly BrainEvent[]) => events.flatMap((event) => (event.kind === "objective" && event.event === "finished" ? [event] : []));
+
+for (const row of [
+  { how: "it accepted an invitation", agree: (village: VillageHand) => village.move.notePending("mover", "Dirk", false) },
+  { how: "its own offer was accepted", agree: (village: VillageHand) => village.move.acceptedByPartner({ proposer: "Ayla", partner: "Dirk", mover: "proposer" }) },
+]) {
+  test(`an own goal running when the bot agrees to move (${row.how}) ends at its step's end, not as a failure; the next goal is told of the move and runs as any other`, async (t) => {
+    const { events, planner, action, village, runtime } = moverAgent(t, { pending: false });
+    onNavigates(runtime, () => row.agree(village));
+    planner.reply(BASE_GOAL, { objective: "I'll look around the swamp.", for: "exploring" });
+    action.reply(goStep(3), goStep(4), { done: "seen the swamp" });
+    await until(() => endRows(events).length >= 2 || action.requests.length >= 4);
+    const [before, after] = endRows(events);
+    assert.deepEqual([before?.ended, before?.outcome, before?.detail], ["move-agreed", "done", 'you agreed to move beside "Dirk" since this goal was chosen']);
+    assert.match(planner.requests[1]?.[1]?.content ?? "", /move beside "Dirk" as you agreed/u);
+    assert.equal(after?.ended, "model", "the goal chosen after the agreement ends on its own");
+    assert.equal(action.requests.length, 3, "one work request for the old goal, then a step and a done for the new one");
+  });
+}
+
+test("an order running when the bot agrees to move goes on; the own goal under it ends when it comes back on top", async (t) => {
+  const { events, planner, chat, action, village, runtime } = moverAgent(t, { pending: false, preferences: true });
+  const release = action.hold();
+  planner.reply(BASE_GOAL);
+  chat.reply({ say: "On it.", route: "act", request: "build a shed", work: "building" });
+  action.reply(goStep(3), goStep(4), { done: "built" });
+  await until(() => action.requests.length >= 1);
+  runtime.inbox.push(say("Steve", "Ayla, build a shed"));
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "taken" && event.requester === "Steve"));
+  onNavigates(runtime, () => village.move.notePending("mover", "Dirk", false));
+  release();
+  await until(() => endRows(events).length >= 2);
+  assert.deepEqual(endRows(events).slice(0, 2).map((event) => [event.requester, event.ended]), [["Steve", "model"], [null, "move-agreed"]]);
+});
+
+test("only the bot's own goal begun before the yes ends on it: an order, a trading goal, an errand, a trade's hand-off, a situation and the move's own work keep their course", () => {
+  const goal = { text: "explore the hills", requester: null, purpose: "exploring" } as const;
+  const situation = newWork(goal, null, { id: "s1", info: { kind: "hungry" } } as never);
+  const moveWork = Object.assign(newWork(goal), { move: "Dirk" });
+  const rows = [
+    ["own goal", newWork(goal)],
+    ["order", newWork({ ...goal, requester: "Steve" })],
+    ["trading goal", newWork({ ...goal, purpose: "trading" })],
+    ["errand", newWork({ ...goal, needErrand: { needId: "n1", poster: "Dirk" } } as never)],
+    ["hand-off", newWork({ ...goal, handoff: { kind: "give" } } as never)],
+    ["situation", situation],
+    ["the move's own work", moveWork],
+  ] as const;
+  const village = { pendingMove: () => null, moveMade: () => null, moveAgreed: () => ({ partner: "Dirk", at: Number.POSITIVE_INFINITY }) };
+  const ended = rows.filter(([, work]) => endForMove(village, work, () => undefined)).map(([name]) => name);
+  assert.deepEqual(ended, ["own goal"]);
+  assert.equal(endForMove({ ...village, moveAgreed: () => ({ partner: "Dirk", at: 0 }) }, newWork(goal), () => undefined), false, "a goal chosen after the yes runs");
+});
+
+/** Each leaves the own goal in place: it takes its second work request and ends on its own. */
+for (const row of [
+  { name: "the host of a move agreed during its own goal keeps that goal", pending: false, during: (village: VillageHand) => village.move.notePending("host", "Dirk", false) },
+  { name: "a move agreed and cancelled before the step's end ends no goal", pending: false, during: (village: VillageHand) => { village.move.notePending("mover", "Dirk", false); village.moveEnded("Dirk"); } },
+  { name: "a move noted before a restart ends no goal: the goal was chosen with it", pending: true, during: () => undefined },
+]) {
+  test(row.name, async (t) => {
+    const { events, planner, action, village, runtime } = moverAgent(t, { pending: row.pending });
+    onNavigates(runtime, () => row.during(village));
+    planner.reply(BASE_GOAL);
+    action.reply(goStep(3), { done: "seen enough" });
+    await until(() => endRows(events).length >= 1);
+    assert.deepEqual([action.requests.length, endRows(events)[0]?.ended], [2, "model"]);
+  });
+}
 
 test("the goal pick puts the bot's caring needs on the card its member is told", async (t) => {
   const board = newBoard();
