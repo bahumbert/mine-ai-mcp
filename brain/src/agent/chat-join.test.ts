@@ -77,6 +77,25 @@ test("a join read from a line said to another bot keeps nothing", onClock(async 
   assert.deepEqual(bot.said(), []);
 }));
 
+for (const to of ["unclear", "Theo"]) {
+  test(`a join of a public line left alone as not hers (${to}) keeps nothing and takes no line`, onClock(async (clock) => {
+    const bot = await hostAgent(clock);
+    bot.chat.reply(reply({ join: "yes", spoken_to: [to], asks: "may I live here" }));
+    await bot.handle({ ...steveSays("can I live near you?"), addressed: false });
+    assert.equal(bot.word(), undefined);
+    assert.deepEqual(bot.said(), []);
+    assert.equal(bot.board.takePlayerAnswer("Steve", "Theo"), true, "the line is free for another bot");
+  }));
+}
+
+test("a join of a line naming her but read as not hers is sent back, and the corrected reply answers it", onClock(async (clock) => {
+  const bot = await hostAgent(clock);
+  bot.chat.reply(reply({ join: "yes", spoken_to: ["Theo"] }), reply({ join: "yes" }));
+  await bot.handle(steveSays("Ayla, can I live near you?"));
+  assert.equal(bot.word(), "yes");
+  assert.deepEqual(bot.said(), [["Steve", "Sure, come."]]);
+}));
+
 test("a null join with an order: the order is taken as before, and its line is said in public", onClock(async (clock) => {
   const bot = await hostAgent(clock);
   bot.chat.reply(reply({ join: null, say: "On my way!", route: "act", type: "request", request: "come to Steve", starts_now: true }));

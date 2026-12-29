@@ -29,7 +29,7 @@ import { VillageGifts } from "./gifts.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
-import { villageMembers, type KinHomes } from "./land.ts";
+import { houseOnLand, villageMembers, type KinHomes } from "./land.ts";
 import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
@@ -393,8 +393,8 @@ export class VillageController implements VillagePeer {
    * stands beside the land already (a free house's taker, S3 D4).
    */
   private outsiders(): number {
-    const { areas } = this.deps.memory;
-    const neighbours = areas.filter((area) => area.neighbour === true).map((area) => area.owner);
+    const { areas, home } = this.deps.memory;
+    const neighbours = areas.filter((area) => area.neighbour === true && home !== null && houseOnLand(areas, area.owner, this.deps.self, home)).map((area) => area.owner);
     const housed = new Set([this.deps.self, ...villageMembers(areas, this.deps.self), ...neighbours].map((name) => name.toLowerCase()));
     return [...this.online].filter((name) => !housed.has(name)).length;
   }

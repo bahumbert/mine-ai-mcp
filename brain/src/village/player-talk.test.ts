@@ -5,6 +5,7 @@ import test from "node:test";
 import { flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { Position } from "../runtime-client.ts";
 import { villageMembers } from "./land.ts";
+import { joinOnly } from "./player-talk.ts";
 import { acceptHint } from "./prompts.ts";
 import { shownVote } from "./voter.ts";
 import { answers, journaled, MINUTE, openVoteOf, plotRow, villager, whispers, World, type Villager } from "./village-fixtures.test.ts";
@@ -21,7 +22,7 @@ const VOTE_FACTS = `"Tester" is a player, no member. Your village (3 members) vo
 const AGREED_FACTS = `Your village already said yes to "Tester": they may build a house touching your land, ${NORTH_SPOT}.`;
 const REFUSED_FACTS = `Your village said no to "Tester" lately.`;
 const DECIDING_FACTS = `Your village is still deciding on "Tester": promise nothing.`;
-const BUSY_TEXT = "The village is deciding on another newcomer: ask me again in a few minutes.";
+const BUSY_TEXT = "The village is voting on something else: ask me again in a few minutes.";
 const yesResult = (yes: number, no: number): string =>
   `Yes: the members agree (${yes} yes, ${no} no). Build your house touching our land, ${NORTH_SPOT}, and put a sign beside its door with "Tester" on the first line.`;
 
@@ -277,8 +278,26 @@ test("two bots of one village read the same line: one takes it, the other says n
   const late = bo.controller.players.apply(TESTER, "no", "No way.", { kind: "ask", facts: ASK_FACTS });
   assert.deepEqual(await late, { say: "" });
   assert.equal(word(bo), undefined);
-  world.time += 3 * MINUTE + 1;
+  world.time += 3 * MINUTE;
+  assert.deepEqual(await bo.controller.players.apply(TESTER, "no", "No way.", { kind: "ask", facts: ASK_FACTS }), { say: "" }, "at startMinutes it is still taken");
+  world.time += 1;
   assert.deepEqual(await bo.controller.players.apply(TESTER, "no", "No way.", { kind: "ask", facts: ASK_FACTS }), { say: "No way." });
+});
+
+test("a village row of theirs away from the land is not told as their house here", async () => {
+  const { world, ayla } = await village("Ayla", "Bo", "Cy");
+  holds(ayla, { ...plotRow(60, "home", { x: 300, y: 64, z: 0 }, TESTER, { village: true }), landId: 9 });
+  await status(ayla);
+  await answer(ayla, "yes");
+  answers(world, openVoteOf(world, "Ayla").id, { Bo: true });
+  await flush();
+  assert.deepEqual(toTester(ayla), [yesResult(2, 0)]);
+});
+
+test("a reply that answers an asking takes on no trade and no village move", () => {
+  const trade = { action: "propose" as const, give: [], get: [{ item: "bread", count: 1 }], first: "them" as const };
+  const kept = joinOnly({ say: "ok", route: "talk", request: "", join: "yes", trade, village: { action: "propose", mover: "them" } }, TESTER, () => undefined);
+  assert.deepEqual(kept, { say: "ok", route: "talk", request: "", join: "yes" });
 });
 
 test("a player's name in another case is the same player", async () => {

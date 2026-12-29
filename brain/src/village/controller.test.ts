@@ -416,6 +416,10 @@ test("a neighbour whose house stands beside the land is no outsider a free house
   ayla.runtime.snapshot = { ...ayla.runtime.snapshot, players: [...ayla.runtime.snapshot.players, { username: "Tester", position: { x: 3, y: 64, z: 3 } }] };
   await ayla.controller.atStatus(ayla.snapshot());
   assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, { standing: 0 }, "a player with no house could take one");
+  const far = { ...plotRow(61, "home", { x: 300, y: 64, z: 0 }, "Tester", { village: true }), landId: 9 };
+  ayla.memory.areas.push(far);
+  ayla.runtime.areas.push(far);
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, { standing: 0 }, "a house away from the land leaves them one to take");
   holdsVillageHome(ayla, 60, "Tester", { x: -21, y: 64, z: 0 });
   assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, undefined);
 });

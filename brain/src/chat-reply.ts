@@ -105,6 +105,15 @@ export function countedAnswers<T extends Answers>(decision: T): T {
   return rest as T;
 }
 
+/**
+ * The answers of a reply whose line is left alone as not this bot's: a "join" is none of them (players-in-villages D4),
+ * since no word would reach the player, and the line stays free for the bot it is for.
+ */
+export function leftAloneAnswers(input: ChatInput, reply: ChatReply): Answers {
+  const { join: _join, ...answers } = answerFields(input, reply);
+  return answers;
+}
+
 /** The "join" of a reply that counts: one read from a line said to another is none. */
 function countedJoin({ join, saidToAnother: elsewhere }: Answers): ChatDecision["join"] {
   return elsewhere === true ? undefined : join;
@@ -147,16 +156,14 @@ export function replyExample(work: boolean, talkFields: string, asked: readonly 
 }
 
 /**
- * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, a player's
- * asking to live there, or an offer to live together (its accept or refuse). Such a line is hers to answer though it may
- * name another bot; a "join" read from a line said to another is none. What an answer does (what may be lent) is decided
- * elsewhere.
+ * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, or an offer
+ * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer
+ * does (what may be lent) is decided elsewhere. A "join" is not one: the player's line is for whom it reads as.
  */
 export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
-  const answers = answerFields(input, reply);
-  const { village, lend, lent, help, vote } = answers;
+  const { village, lend, lent, help, vote } = answerFields(input, reply);
   const offerAnswered = input.village?.offered === true && (village?.action === "accept" || village?.action === "refuse");
-  return offerAnswered || lend !== undefined || lent !== undefined || help !== undefined || vote !== undefined || countedJoin(answers) !== undefined;
+  return offerAnswered || lend !== undefined || lent !== undefined || help !== undefined || vote !== undefined;
 }
 
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */

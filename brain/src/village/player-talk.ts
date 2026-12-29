@@ -10,7 +10,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { VillageDeps } from "./controller.ts";
 import type { VillageKnowledge } from "./knowledge.ts";
-import { villageLand, villageMembers } from "./land.ts";
+import { houseOnLand, villageLand, villageMembers } from "./land.ts";
 import { wordOf } from "./player-words.ts";
 import { acceptHint, PLAYER_VOTE_BUSY_TEXT, playerJoinText, playerResultText, type PlayerPlace } from "./prompts.ts";
 import type { VillagePlayers } from "./village-players.ts";
@@ -142,12 +142,12 @@ export class PlayerTalk {
     return needsVote(mine.members) ? "vote" : "ask";
   }
 
-  /** `speaker`'s house when a village row of theirs is held already, else the spot nearest this bot's home where one would touch its land. */
+  /** `speaker`'s house when one of theirs is on the land already, else the spot nearest this bot's home where one would touch it. */
   private placeFor(speaker: string): PlayerPlace {
     const { memory, self } = this.owner.deps;
-    if (memory.areas.some((area) => area.village === true && sameOwner(area.owner, speaker))) return "held";
     const home = memory.home;
     if (home === null) return null;
+    if (houseOnLand(memory.areas, speaker, self, home)) return "held";
     const { dimension, door } = home;
     const areas = memory.areas.filter((area) => sameDimension(area, dimension));
     const distance = (spot: { readonly x: number; readonly z: number }) => Math.hypot(spot.x - door.x, spot.z - door.z);

@@ -237,8 +237,8 @@ export function joinReplyFields(input: Pick<ChatInput, "player">, reply: { reado
   return reply.join === "yes" || reply.join === "no" ? { join: reply.join } : {};
 }
 
-/** Whispered to a player who asks while the village votes on someone else. */
-export const PLAYER_VOTE_BUSY_TEXT = "The village is deciding on another newcomer: ask me again in a few minutes.";
+/** Whispered to a player who asks while this bot's other vote is open: on a newcomer, or on a member's claim of a free house. */
+export const PLAYER_VOTE_BUSY_TEXT = "The village is voting on something else: ask me again in a few minutes.";
 
 // The chat facts of a village vote (spec S4 D3, D5, D6): the controller adds them to its facts line.
 
