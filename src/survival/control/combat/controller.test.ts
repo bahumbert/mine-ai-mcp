@@ -2618,7 +2618,8 @@ test("a retreat releases sprint even when enabling forward movement fails", asyn
     /forward rejected/,
   );
 
-  assert.deepEqual(writes, ["sprint:true", "forward:true", "forward:false", "sprint:false"]);
+  // Every exit releases jump too, last, after forward and sprint.
+  assert.deepEqual(writes, ["sprint:true", "forward:true", "forward:false", "sprint:false", "jump:false"]);
 });
 
 test("ends bow combat when a windup outlasts its guard limit", async () => {
@@ -3764,8 +3765,11 @@ test("a creeper whose fuse is running is not walked toward; the bot sprints clea
 
 test("with rock straight behind it, the sprint clear turns along the face instead of stopping", async () => {
   // A wall one block west of the bot, at head and feet height: the direct line
-  // away from a creeper to the east is blocked, and so are both diagonals.
-  const fixture = creeperFixture({ wall: (position) => position.x < -0.5 });
+  // away from a creeper to the east is blocked, and so are both diagonals. The
+  // bot stands in the middle of its block, so its body never overlaps the wall's
+  // column; the wall is set by block cell, as the planner reads it.
+  const fixture = creeperFixture({ wall: (position) => Math.floor(position.x) < 0 });
+  fixture.bot.entity.position.set(0.5, 64, 0.5);
   fixture.script.onAttack = () => {
     fixture.target.position = fixture.target.position.offset(3, 0, 0);
   };
@@ -3970,7 +3974,9 @@ test("an inactive distant creeper permits a supported approach without a separat
 test("a sprint clear keeps the side it chose while it stays open, instead of zigzagging along a wall", async () => {
   // Rock straight behind; the creeper drifts a little across the away line
   // every tick, which would flip a fan chosen afresh from +z to -z and back.
-  const fixture = creeperFixture({ wall: (position) => position.x < -0.5 });
+  // The bot stands in the middle of its block, clear of the wall's column (see the test above).
+  const fixture = creeperFixture({ wall: (position) => Math.floor(position.x) < 0 });
+  fixture.bot.entity.position.set(0.5, 64, 0.5);
   fixture.target.position = new Vec3(2, 64, 0.2);
   let ticks = 0;
   fixture.script.onAttack = () => {

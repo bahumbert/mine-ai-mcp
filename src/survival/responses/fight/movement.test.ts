@@ -78,3 +78,39 @@ test(`the ${route} to a ${quarry}${threatens ? " that threatens may" : " that do
   assert.equal(refusedLandings.length, 1, "the fight asked for one route");
   assert.equal(refusedLandings[0] === 0, threatens, `${refusedLandings[0]} farmland states refuse a landing`);
 });
+
+test("a creeper escape with every heading walled reports the refusal counts in its blast_escape evidence", async () => {
+  // Stone on the eight cells around the bot, at feet and head height: no heading is open.
+  const cells: Record<string, string> = {};
+  for (const x of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
+    if (x === 0 && z === 0) continue;
+    cells[`${x},64,${z}`] = "stone";
+    cells[`${x},65,${z}`] = "stone";
+  }
+  const { bot, clock } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), position: new Vec3(0.5, 64, 0.5),
+    slots: { 36: { name: "stone_sword" } }, cells, entities: { 7: { name: "creeper", position: new Vec3(3.5, 64, 0.5) } } });
+  using _timers = clock.install();
+  using _pace = serverTickPace(bot);
+  await using runtime = createNavigationRuntime(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
+  using footingRecovery = new FootingRecovery(bot, runtime.world);
+  const survival = survivalResources(), policy = new SurvivalPolicyState(bot);
+  const target = bot.entities[7]!;
+  using protectedProgress = new ProtectedAttackProgress(survival.budgets, target.id, 300);
+  using endermanProgress = new EndermanProgress(survival.budgets, 300);
+  const stop = new AbortController();
+  const decisions: unknown[] = [];
+  using scene = new FightScene({ bot, navigation: runtime, perception, footingRecovery, survival, policy,
+    reportDecision: (decision) => { decisions.push(decision); } },
+    { target, movement: "pursue", signal: stop.signal, ownerSignal: stop.signal, minimumHealth: 0 }, protectedProgress, endermanProgress);
+  const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });
+  using _readiness = weapons.readiness;
+  const locomotion = new FightMovement(scene, weapons);
+  // The ring hides the creeper from sight, so a lit fuse is pending first.
+  perception.creeperClearance.require([{ id: target.id, position: target.position, distance: 3, swelling: true, observed: true }]);
+  await clock.settle(locomotion.retreat(), 2_000);
+  const blast = decisions.map(decision => decision as { evidence?: { boundary?: string; refused?: { wall: number } | null } })
+    .find(decision => decision.evidence?.boundary === "blast_escape")?.evidence;
+  assert.ok(blast, "the blocked escape reports a blast_escape decision");
+  assert.ok((blast.refused?.wall ?? 0) > 0, `the walls are counted: ${JSON.stringify(blast.refused)}`);
+});
