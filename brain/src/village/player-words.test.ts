@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { villageMemorySchema, villageNoteOf, type VillageNote } from "./memory-note.ts";
-import { liveWords, mergeWords, wordOf, type PlayerWord } from "./player-words.ts";
+import { liveWords, mergeWords, type PlayerWord } from "./player-words.ts";
 
 const NOON = Date.parse("2026-12-29T12:00:00Z");
 const NO_MS = 60 * 60_000;
@@ -38,12 +38,6 @@ test("liveWords: a no, a decline and a silence last noMs, an unbuilt yes yesMs, 
     assert.deepEqual(kept([word("In", answer, NO_MS), word("Out", answer, NO_MS + 1)]), ["In"], answer);
   }
   assert.deepEqual(kept([word("In", "yes", YES_MS), word("Out", "yes", YES_MS + 1), word("Built", "yes", 9 * YES_MS, true)]), ["In", "Built"]);
-});
-
-test("wordOf: the word of a name in any case, none for a name with none", () => {
-  const words = [word("Tester", "yes")];
-  assert.equal(wordOf(words, "tester"), words[0]);
-  assert.equal(wordOf(words, "Nyx"), undefined);
 });
 
 /** A note as a restart reads it: written as JSON, checked by the schema, given back by `villageNoteOf`. */

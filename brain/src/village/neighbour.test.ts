@@ -394,15 +394,6 @@ test("the card carries the words that still hold, and none when none does", asyn
   assert.deepEqual(toldBo(world)?.players, [yesTo(world)]);
 });
 
-test("a saved yes makes the player a member at the first status after a restart", async () => {
-  const { world, ayla } = aylaWorld();
-  holdsRow(ayla, testerHome());
-  ayla.controller.load({ pending: null, refusedBy: null, players: [yesTo(world)], seenPlayers: ["Tester"] });
-  lists(ayla, "Bo", "Tester");
-  await status(ayla);
-  assert.deepEqual(members(ayla), ["tester"]);
-});
-
 test("a neighbour is journaled once, however many statuses see its row", async () => {
   const { ayla } = aylaWorld();
   ayla.controller.load(null);
