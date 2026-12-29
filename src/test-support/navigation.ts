@@ -19,6 +19,8 @@ import type {
   MovementSnapshot,
 } from "../navigation/execution/movement-controller.js";
 import type { AttemptToken } from "../navigation/execution/mutations.js";
+import { excavateGoal } from "../navigation/goals/excavate.js";
+import type { Goal } from "../navigation/goals/goal.js";
 import { MineflayerBot } from "../navigation/mineflayer/bot.js";
 import type { PlanningState } from "../navigation/movements/catalogue.js";
 import type { MovementKind, PlannedOperation, PlannedStep, RoutePlan } from "../navigation/movements/movement.js";
@@ -27,7 +29,7 @@ import type { NavigationOutcome } from "../navigation/orchestration/outcome.js";
 import { OverlayInterner, PlanningOverlay } from "../navigation/search/planning-overlay.js";
 import type { NavigationEvent, TelemetrySink } from "../navigation/telemetry/index.js";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
-import type { NavigationObservation, Position3 } from "../navigation/world/world.js";
+import type { BlockPosition, NavigationObservation, Position3 } from "../navigation/world/world.js";
 
 export class FakeNavigationBot implements NavigationBot {
   current = observation();
@@ -239,6 +241,17 @@ export async function settle(navigator: Navigator, request: NavigationRequest): 
   const admission = navigator.startRun(request);
   if (admission.kind !== "started") throw new Error(`The navigator is busy with run ${admission.activeRunId}.`);
   return admission.handle.outcome;
+}
+
+/** The excavate goal, satisfied once the target is empty: the request ends when the dig has cleared it. */
+export function clearedTargetGoal(target: BlockPosition): Goal {
+  return { resolve: (observation) => {
+    const goal = excavateGoal(target).resolve(observation);
+    return goal.kind === "invalid" ? goal : { ...goal, isSatisfied: (_node, world) => {
+      const block = world.blockAt(target.x, target.y, target.z);
+      return block.kind === "loaded" && block.traits.empty;
+    } };
+  } };
 }
 
 /** A telemetry sink that hands every event to one handler. */

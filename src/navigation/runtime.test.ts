@@ -1,7 +1,5 @@
 import { exactBlockGoal } from "./goals/index.js";
-import { excavateGoal } from "./goals/excavate.js";
-import type { Goal } from "./goals/goal.js";
-import type { BlockPosition } from "./world/world.js";
+import { clearedTargetGoal } from "../test-support/navigation.js";
 import { createMovementPolicy } from "./movements/policy.js";
 import { RouteOutcomes } from "./route-outcomes.js";
 import { createNavigationRuntime, runGuardedNavigation } from "./runtime.js";
@@ -97,17 +95,6 @@ for (const ticksPerSecond of [20, 10]) test(`runtime refuses a guarded shallow s
   }
   assert.deepEqual(listenerCounts(bot), idleListeners);
 });
-
-/** Finish the navigation request when excavation has actually cleared its target. */
-function clearedTargetGoal(target: BlockPosition): Goal {
-  return { resolve: (observation) => {
-    const goal = excavateGoal(target).resolve(observation);
-    return goal.kind === "invalid" ? goal : { ...goal, isSatisfied: (_node, world) => {
-      const block = world.blockAt(target.x, target.y, target.z);
-      return block.kind === "loaded" && block.traits.empty;
-    } };
-  } };
-}
 
 /** A dry bot on the fake ground, with the world view and surface `createNavigationRuntime` builds over it, and the listeners they add counted. */
 function guardedRoute() {
