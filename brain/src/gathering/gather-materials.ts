@@ -443,12 +443,12 @@ async function mobGivesAny(runtime: BotRuntime, items: readonly ItemCount[]): Pr
   return false;
 }
 
-/** The gathering's result when it got everything, saying which of her own items it used up. */
-function finished(state: RoundState, detail: string): GatherResult {
-  const { usedOwn } = state;
+/** The gathering's result when it got everything, saying which of her own items it used up (`extra`: more of them, `why`: what kept them from a replacement). */
+function finished(state: RoundState, detail: string, extra: readonly ItemCount[] = [], why = "none near to replace it"): GatherResult {
+  const usedOwn = [...state.usedOwn, ...extra];
   if (usedOwn.length === 0) return { status: "done", detail };
   const used = `used ${describeMaterials(usedOwn)} of what you carried`;
-  return { status: "done", detail: `${detail}; ${used} (none near to replace it)`, usedOwn: used };
+  return { status: "done", detail: `${detail}; ${used} (${why})`, usedOwn: used };
 }
 
 /** A failure while a kept item is still short says what the asked craft would take first, the failure's own words as the reason. */
@@ -495,10 +495,10 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
     const detail = `stopped: ${hostile.name}#${hostile.id} at ${hostile.cell} interrupted gathering ${hostile.count} times in ${minutes} min and ${hostile.moved ? "keeps coming back" : "has not moved"}`;
     return failedWithProgress(context, state, bill, { status: "failed", detail }, knowledge);
   }
-  // A fire, or a stalled request (`[HOSTILE_STALLED]`), that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire or send the same order again
-  // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped).
+  // A fire, or a stalled request (`[HOSTILE_STALLED]`, or a spent hold), that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire or send the same order again
+  // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped). A spent hold with the bill carried and nothing lost is done (plan 2026-12-28-fix-repeated-holds T1).
   if (step.status === "failed" && (errorCode(step.detail) === "FIRE" || stalledRequest(step.detail)) && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
-    return failedWithProgress(context, state, bill, step, knowledge);
+    return stalledRequest(step.detail) && knowledge.lost.size === 0 && shortfall(bill, (await context.runtime.status()).inventory).length === 0 ? finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "), restockShort(state.wanted, bill, keep, (await context.runtime.status()).inventory), "a stall stopped the replacement") : failedWithProgress(context, state, bill, step, knowledge);
   }
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {

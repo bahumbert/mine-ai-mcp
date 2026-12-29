@@ -1,7 +1,7 @@
 // Runs one body action for a gathering and reads what its result reports (a tool that broke, blocks broken).
 import { z } from "zod";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
-import { STALLED_CODE } from "../../../src/survival/state/request-stall.ts";
+import { HELD_BY_THREAT_WORDS, STALLED_CODE } from "../../../src/survival/state/request-stall.ts";
 import type { ActOutcome } from "../body.ts";
 import { MAX_STEP_TOOL_LOSSES, MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
@@ -34,10 +34,11 @@ export const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TI
 
 /**
  * Whether a failed step's text says its request stalled (`[HOSTILE_STALLED]`, src/survival/state/request-stall.ts): the
- * fights and evades went on with no progress, so the same order sent again meets them again.
+ * fights and evades went on with no progress, so the same order sent again meets them again. A hide that ran out with
+ * the threat still near (`HELD_BY_THREAT_WORDS`) is the same: the next hold is spent on the same cell.
  */
 export function stalledRequest(detail: string | undefined): boolean {
-  return detail?.includes(STALLED_CODE) === true;
+  return detail?.includes(STALLED_CODE) === true || detail?.includes(HELD_BY_THREAT_WORDS) === true;
 }
 
 /**

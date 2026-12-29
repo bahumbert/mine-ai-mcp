@@ -5,7 +5,7 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { collectRefusal, contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
-import { act, wornOutTool } from "./gather-action.ts";
+import { act, stalledRequest, wornOutTool } from "./gather-action.ts";
 import { gatherMaterials } from "./gather-materials.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
 import { newKnowledge, type Knowledge } from "./how-to-get.ts";
@@ -300,5 +300,15 @@ test("a failed action says it was refused for want of a tool only when a collect
     assert.equal(failed?.status === "failed" ? failed.toolRefused : undefined, expected, name);
     assert.deepEqual(failed?.status === "failed" ? failed.sealTools : undefined, expected && (refused.result.sealed as { tools: string[] }).tools, name);
   }
+});
+
+// A hide that ran out with the threat still near (`HELD_BY_THREAT_WORDS`): the fetch's failure carries these words.
+const SPENT_HOLD = "[HOSTILE_CONTACT] hide response for pillager#121315 at 2722,72,-330 (25.6 blocks) (cover: no recovery source, closing in against a shooter). [HOSTILE_SETTLED] hide ended with hidden at health 7: Hidden, but health is still 7: the 90-second hold ran out; the threat still prevents leaving cover.";
+
+test("stalledRequest is true for a spent hold with the threat still near, false for a hold nothing can restore, and for no text", () => {
+  assert.equal(stalledRequest(SPENT_HOLD), true);
+  assert.equal(stalledRequest("[HOSTILE_CONTACT] the hold ran out at health 4; required 18; the threat still prevents leaving cover"), true);
+  assert.equal(stalledRequest("[HOSTILE_CONTACT] hide ended with hidden at health 3: Hidden, but health is still 3: nothing carried can restore it"), false);
+  assert.equal(stalledRequest(undefined), false);
 });
 

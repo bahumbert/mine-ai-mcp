@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
-import { huntFarther, newHuntScope } from "./hunt-walk.ts";
+import { huntFarther, isNotLoaded, newHuntScope } from "./hunt-walk.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { ForegroundTool } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
@@ -57,6 +57,12 @@ const hunts = (runtime: FakeRuntime) => calls(runtime, "collect_mob_drop").map((
 const walks = (runtime: FakeRuntime) => calls(runtime, "navigate").map((input) => [input.x, input.z]).filter(([x, z]) => x !== 0 || z !== 0);
 const carried = (runtime: FakeRuntime, item: string) => runtime.snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 const detailOf = (result: { readonly status: string; readonly detail?: string }) => result.detail ?? "";
+
+test("a refused hunt whose failure also carries a spent hold is not a walk-to-the-place refusal", () => {
+  const held = "[HOSTILE_SETTLED] hide ended with hidden at health 7: Hidden, but health is still 7: the 90-second hold ran out; the threat still prevents leaving cover.";
+  assert.equal(isNotLoaded({ status: "failed", detail: `${REFUSED}; ${held}` }), false);
+  assert.equal(isNotLoaded({ status: "failed", detail: REFUSED }), true);
+});
 
 test("get_items cooked_porkchop: a refused hunt walks to the pig seen at x 112, and the second hunt there gets it", async () => {
   const runtime = porkWorld();

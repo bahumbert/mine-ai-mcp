@@ -10,6 +10,8 @@ export const STALL_EVADES = 10;
 /** World ticks without objective progress, with at least two completed fight or evade responses, after which the request is returned. */
 export const STALL_TICKS = 1680;
 export const STALLED_CODE = "[HOSTILE_STALLED]";
+/** The words a hold that ran out with the threat still near ends with (`recover.ts`): a fetch whose failure carries them is stalled too. */
+export const HELD_BY_THREAT_WORDS = "the threat still prevents leaving cover";
 
 export interface StallFacts {
   readonly requestId: string;
