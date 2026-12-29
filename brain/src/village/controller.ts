@@ -305,6 +305,7 @@ export class VillageController implements VillagePeer {
   moveDone(door: Position): void { this.move.done(door); }
   moveMade(partner: string): Position | null { return this.move.made(partner); }
   pendingMove(): PendingVillageMove | null { return this.move.ofMover(); }
+  moveAgreed(): { readonly partner: string; readonly at: number } | null { return this.move.agreed(); }
 
   // --- at each status, and telling ---
 

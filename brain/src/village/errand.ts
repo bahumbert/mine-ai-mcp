@@ -1,15 +1,15 @@
 // One bot's side of the needs (collaboration S2b, spec D4-D7): what it reads to ask for help, why its needs ended and
 // whether it still asks a member (its board peer's part; the notes it keeps are in `kept-notes.ts`), and the taker's
 // errand: what its steps report of the need, its hand-over to the poster (`errand-hand-over.ts`; no trade payment), and
-// how it ends. Also how an own building objective ends once its village move is made (`moveOver`), beside the errand's
-// own end.
+// how it ends. Also how an own objective ends for its village move, made or newly agreed (`endForMove`), beside the
+// errand's own end.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { describeItemList, type Step } from "../actions.ts";
 import type { Activity } from "../activities.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { AgentMemory } from "../agent/agent-memory.ts";
-import type { Work } from "../agent/work.ts";
+import { isOwnGoal, type Work } from "../agent/work.ts";
 import type { Objective, WorkInput } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { carriedOf } from "../relations/items.ts";
@@ -226,21 +226,36 @@ export function errandOver(village: { endedWhy(id: string): NeedEnd | null } | n
   return true;
 }
 
+/** Ends an objective for its village move: made, or agreed since the goal was chosen. */
+type MoveFinish = (outcome: "done", detail: string, ended: "move-made" | "move-agreed") => void;
+
 /**
- * At an own building objective's turn: a move it was picked for, or one that was pending with its partner online at a turn
- * of its own (`work.move`), is watched; once the mover has made it the objective ends as done, before any model call.
- * Whether it did. A player's order (a requester) is never ended by a move.
+ * At an objective's turn, before any model call: ends it for the village move, and says whether it did. A move an own
+ * building objective was picked for, or one pending with its partner online at a turn of its own (`work.move`), is
+ * watched until the mover has made it. Any other own goal ends once if the mover agreed to move after it began. A
+ * player's order (a requester) is never ended by a move.
  */
-export function moveOver(village: Pick<VillageController, "pendingMove" | "moveMade"> | null, work: Work, finish: Finish): boolean {
+export function endForMove(village: Pick<VillageController, "pendingMove" | "moveMade" | "moveAgreed"> | null, work: Work, finish: MoveFinish): boolean {
   if (village === null || work.situation !== null || work.objective.requester !== null) return false;
   if (work.move === undefined && work.objective.purpose === "building") {
     const pending = village.pendingMove();
     if (pending !== null && pending.partnerOnline) work.move = pending.partner;
   }
-  if (work.move === undefined) return false;
+  if (work.move === undefined) return endGoalChosenBeforeMove(village, work, finish);
   const door = village.moveMade(work.move);
   if (door === null) return false;
-  finish("done", `your house for your move with ${quoted([work.move])}, door at ${placeText(door)}, stands with its claim sign: the move you agreed on is made`);
+  finish("done", `your house for your move with ${quoted([work.move])}, door at ${placeText(door)}, stands with its claim sign: the move you agreed on is made`, "move-made");
+  return true;
+}
+
+/**
+ * Ends an own goal chosen before the mover agreed to move (one whose goal call was then in flight too), so that the goal tier chooses again with the move among
+ * its facts; a trading goal keeps its course (live 2026-12-29: a mover went on with its contrary goal for 27 min).
+ */
+function endGoalChosenBeforeMove(village: Pick<VillageController, "moveAgreed">, work: Work, finish: MoveFinish): boolean {
+  const agreed = village.moveAgreed();
+  if (agreed === null || (work.chosenAt ?? work.startedAtMonotonic) >= agreed.at || !isOwnGoal(work) || work.objective.purpose === "trading") return false;
+  finish("done", `you agreed to move beside ${quoted([agreed.partner])} since this goal was chosen`, "move-agreed");
   return true;
 }
 
