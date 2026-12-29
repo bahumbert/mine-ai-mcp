@@ -227,12 +227,19 @@ export function villageMembers(areas: readonly ProtectedArea[], self: string): s
   return members;
 }
 
-/** The bot's own plots and the village's, in `dimension`, by region id. */
+/**
+ * The bot's own plots and the village's, in `dimension`, by region id. A member's plot whose land id a neighbour's row
+ * shares may have it through that row (the store gives a new plot the id of the first one it touches): it gets an id of
+ * its own that no row has, so it joins by its sides only.
+ */
 export function landRows(areas: readonly ProtectedArea[], self: string, dimension: string): Plot[] {
+  const neighbourLands = new Set(areas.filter((area) => area.neighbour === true).map((area) => area.landId ?? area.regionId));
   const plots: Plot[] = [];
   for (const area of areas) {
     const plot = plotOf(area);
-    if (plot !== undefined && sameDimension(area, dimension) && (sameOwner(area.owner, self) || isMemberRow(area))) plots.push(plot);
+    const own = sameOwner(area.owner, self);
+    if (plot === undefined || !sameDimension(area, dimension) || !(own || isMemberRow(area))) continue;
+    plots.push(!own && neighbourLands.has(plot.landId) ? { ...plot, landId: -plot.regionId } : plot);
   }
   return plots.sort(byRegionId);
 }

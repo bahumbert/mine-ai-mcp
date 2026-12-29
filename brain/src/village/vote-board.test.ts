@@ -30,15 +30,15 @@ test("a vote id is not used again by a brain started later: the journal and the 
 test("a vote on a player who asks to live there asks every bot of the host's land, the asking host included; a member player counts in the size", () => {
   for (const [said, result, refusedLately] of [[true, "passed", false], [false, "refused", true]] as const) {
     const { b, clock } = voteBoard();
-    b.join("A", votePeer(["A", "B", "C", "Pia"]).fake);
+    const a = votePeer(["A", "B", "C", "Pia"]);
+    b.join("A", a.fake);
     b.join("B", votePeer().fake);
     b.join("C", votePeer().fake);
     const vote = voteOf(b.votes.openVote({ kind: "ask", asker: "A", candidate: "Tester", host: "A", door: null }, clock.now()));
     assert.deepEqual([vote.asked, vote.size, actingBot(vote)], [["A", "B", "C"], 4, "A"]);
     b.votes.answerVote(vote.id, "A", said, clock.now());
     b.votes.answerVote(vote.id, "B", said, clock.now());
-    if (said) b.votes.answerVote(vote.id, "C", said, clock.now());
-    assert.equal(b.votes.openVoteOf("A"), undefined, `${result}: closed`);
+    assert.equal(a.calls.at(-1), `closed ${result}`);
     assert.equal(b.votes.refusedLately("Tester", "A", clock.now()), refusedLately, result);
   }
 });

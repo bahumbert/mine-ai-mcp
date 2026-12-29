@@ -80,18 +80,21 @@ export class VillageKnowledge {
     return this.deps.board.isLocal(name) || this.deps.otherAgents().some((other) => sameOwner(other, name));
   }
 
-  /** Whether a house of `owner` makes a neighbour (D1): a player on positive evidence, never an agent, with no live yes. */
+  /**
+   * Whether a house of `owner` makes a neighbour (D1): a player on positive evidence, never an agent, with no live yes.
+   * None while the note keeps no players: an older world's player members are not known yet.
+   */
   isNeighbour(owner: string): boolean {
-    const { seenPlayers = [], knownAgents = [] } = this.view().note;
+    const { players, seenPlayers = [], knownAgents = [] } = this.view().note;
     const isOwner = (name: string) => sameOwner(name, owner);
-    if (isOwner(this.deps.self) || this.isAgent(owner) || knownAgents.some(isOwner) || !seenPlayers.some(isOwner)) return false;
+    if (players === undefined || isOwner(this.deps.self) || this.isAgent(owner) || knownAgents.some(isOwner) || !seenPlayers.some(isOwner)) return false;
     return wordOf(this.liveWords(), owner)?.answer !== "yes";
   }
 
-  /** The words of players that still hold (D2). */
-  liveWords(): PlayerWord[] {
+  /** The words of players that still hold (D2), of `words`: by default those the note keeps. */
+  liveWords(words: readonly PlayerWord[] = this.view().note.players ?? []): PlayerWord[] {
     const { offersForgetMinutes, goneForGoodMinutes } = this.deps.settings;
-    return liveWords(this.view().note.players ?? [], this.wall(), { noMs: offersForgetMinutes * MINUTE_MS, yesMs: goneForGoodMinutes * MINUTE_MS });
+    return liveWords(words, this.wall(), { noMs: offersForgetMinutes * MINUTE_MS, yesMs: goneForGoodMinutes * MINUTE_MS });
   }
 
   /** The houses other bots' cards say they claimed (S3 D6): a claimer need not be a member of this bot's land yet. */

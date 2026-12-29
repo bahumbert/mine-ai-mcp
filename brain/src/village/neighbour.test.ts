@@ -117,7 +117,7 @@ function besideNeighbour(): { readonly runtime: FakeRuntime; readonly context: S
 /** The rows of the land that are no neighbour's: the bot's home and Bo's. */
 const membersLand = (runtime: FakeRuntime): ProtectedArea[] => runtime.areas.filter((area) => area.plot?.kind === "home" && area.owner !== "Tester");
 
-test("a farm step beside a neighbour finishes, on the bot's own land and clear of the neighbour's plot", async () => {
+test("a farm step beside a neighbour finishes, clear of the neighbour's plot", async () => {
   const { runtime, context } = besideNeighbour();
   const result = await runStep({ skill: "farm", crop: "wheat_seeds" }, context);
   assert.equal(result.status, "done", JSON.stringify(result));
@@ -239,8 +239,11 @@ test("a new neighbour in the middle of a row of homes: the far member stays list
   const { ayla } = aylaWorld();
   ayla.controller.load(null);
   await status(ayla);
-  holdsRow(ayla, testerHome());
-  holdsRow(ayla, plotRow(61, "home", { x: 42, y: 64, z: 0 }, "Bo", { village: true }));
+  // Written by the store's own rule: each plot takes the land id of the one it touches.
+  for (const [owner, x] of [["Tester", 21], ["Bo", 42]] as const) {
+    await ayla.runtime.protectPlot({ kind: "home", centre: { x, y: 64, z: 0 }, owner, label: "home", reason: "test", village: true });
+  }
+  ayla.memory.areas.push(...ayla.runtime.areas.filter((row) => !ayla.memory.areas.some((held) => held.regionId === row.regionId)));
   const land = () => villageLand(ayla.memory.areas, "Ayla", DIM, HOST_DOOR).length;
   assert.equal(land(), 3);
   lists(ayla, "Bo", "Tester");
@@ -268,10 +271,11 @@ test("a world of bots only marks nothing, and its note keeps the agents and an e
   ayla.controller.load(null);
   lists(ayla, "Bo", "Cy", "Ayla");
   await status(ayla);
+  const saved = ayla.notes.length;
   await status(ayla);
   assert.equal(ayla.memory.areas.every((row, index) => row === rows[index]), true, "no row is replaced");
   assert.deepEqual(ayla.note(), { pending: null, refusedBy: null, players: [], knownAgents: ["Bo", "Cy"] });
-  assert.equal(ayla.notes.length, 1, "saved once, on the change");
+  assert.equal(ayla.notes.length, saved, "saved on a change only");
 });
 
 /** A yes to Tester said at the world's wall time, unbuilt unless `built`. */
@@ -322,9 +326,60 @@ test("the members are told again only when the words kept changed", async () => 
 
 test("a card of a bot not of the land is not read", async () => {
   const { world, ayla } = aylaWithBo();
+  await status(ayla);
   world.board.tell("Cy", "Ayla", cardOf("Cy", { dimension: DIM, players: [yesTo(world)] }));
   await status(ayla);
   assert.deepEqual(ayla.note().players, []);
+});
+
+test("a lapsed word still on a teller's card is not kept again, nor taken over a live one", async () => {
+  const { world, ayla } = aylaWithBo();
+  const lapsed = (minutes: number) => new Date(world.wall - minutes * 60_000).toISOString();
+  ayla.controller.load({ pending: null, refusedBy: null, players: [{ name: "Tester", answer: "declined", at: lapsed(0) }] });
+  boTells(world, [{ name: "Tester", answer: "yes", at: lapsed(1441) }, { name: "Nyx", answer: "no", at: lapsed(61) }]);
+  await status(ayla);
+  await status(ayla);
+  assert.deepEqual(ayla.notes.filter((note) => note.kind === "village" && note.players?.some((word) => word.name === "Nyx" || word.answer === "yes")), []);
+});
+
+test("with the note never recalled, a card's words write no note", async () => {
+  const { world, ayla } = aylaWorld();
+  holdsRow(ayla, plotRow(60, "home", EAST, "Bo", { village: true }));
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  assert.deepEqual(ayla.notes, []);
+});
+
+test("an older world whose rows are not read whole yet marks none and takes no word, and keeps its player once they are", async () => {
+  const { world, ayla } = aylaWorld();
+  ayla.runtime.areas.push(plotRow(60, "home", EAST, "Bo", { village: true }), testerHome());
+  ayla.memory.areas.push(plotRow(60, "home", EAST, "Bo", { village: true }));
+  const whole = ayla.runtime.readProtectedRegions;
+  ayla.runtime.readProtectedRegions = async () => ({ values: [], complete: false });
+  ayla.controller.load(null);
+  lists(ayla, "Tester");
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  ayla.memory.areas.push(testerHome());
+  await status(ayla);
+  assert.equal(ayla.note().players, undefined);
+  assert.deepEqual(members(ayla), ["Bo", "tester"]);
+  ayla.runtime.readProtectedRegions = whole;
+  await status(ayla);
+  await status(ayla);
+  assert.deepEqual(members(ayla), ["Bo", "tester"]);
+  assert.deepEqual(ayla.note().players?.map((word) => [word.name.toLowerCase(), word.answer, word.built]), [["tester", "yes", true]]);
+});
+
+test("a member whose plot took a neighbour's land id, not touching the land, is no part of it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  for (const [owner, x] of [["Tester", 21], ["Bo", 42]] as const) {
+    await runtime.protectPlot({ kind: "home", centre: { x, y: 64, z: 0 }, owner, label: "home", reason: "test", village: true });
+  }
+  const rows = markNeighbours(await runtime.protectedRegions(), isTester);
+  assert.deepEqual(villageLand(rows, "self", DIM, HOST_DOOR).map((plot) => plot.centre.x), [0]);
+  assert.deepEqual(villageLand(await runtime.protectedRegions(), "self", DIM, HOST_DOOR).map((plot) => plot.centre.x), [0, 21, 42]);
 });
 
 test("the card carries the words that still hold, and none when none does", async () => {

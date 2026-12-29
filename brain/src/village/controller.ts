@@ -322,6 +322,8 @@ export class VillageController implements VillagePeer {
     this.move.atStatus();
     this.gone.atStatus();
     this.invites.dropUnfriended();
+    // Read before the cards' rows are written: an older note's members are those of the rows told before this run.
+    const older = this.players.readOlder();
     const written = this.rows.writeCards(snapshot.dimension, () => ({
       owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null, claimed: this.knows.claimsTold(),
     }));
@@ -334,7 +336,7 @@ export class VillageController implements VillagePeer {
       this.knownMembers.add(member);
       this.deps.board.tell(this.deps.self, member, this.knows.card());
     }
-    return written;
+    return Promise.all([written, older]).then(() => undefined);
   }
 
   /**

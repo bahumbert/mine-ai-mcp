@@ -20,6 +20,8 @@ export interface PlayerKeeping {
 export class VillagePlayers {
   /** Whether the stored note was recalled: until then no player is recorded, so a note not read is never written over. */
   private recalled = false;
+  /** Whether a read of the rows for an older note's players is out. */
+  private reading = false;
   /** The neighbours journaled in this run (lower case). */
   private readonly journaled = new Set<string>();
 
@@ -34,21 +36,42 @@ export class VillagePlayers {
   /** Records who is a player among `listed` (`player-evidence.ts`), then marks the rows held again: a word may lapse too. */
   saw(listed: readonly string[]): void {
     if (!this.recalled) return;
-    const { deps: { self, memory, otherAgents }, knows, note, save } = this.owner;
-    const isAgent = (name: string) => knows.isAgent(name);
-    const older = withOlderMembers(note(), memory.areas, { self, isAgent }, new Date(knows.wall()).toISOString());
-    const next = withSeenNames(older, { self, listed, otherAgents: otherAgents(), isAgent });
+    const { deps: { self, otherAgents }, knows, note, save } = this.owner;
+    const next = withSeenNames(note(), { self, listed, otherAgents: otherAgents(), isAgent: (name) => knows.isAgent(name) });
     if (next !== note()) save(next);
     this.markRows();
   }
 
   /**
-   * The words of players a card tells (D2), merged with those kept that still hold; the rows are marked and the members
-   * told again only when a word changed.
+   * Gives a note from before players were kept its built yes (`withOlderMembers`), from the store's rows read whole:
+   * until such a read answers, no row is marked and no card's word is taken. The next status reads again after a read
+   * that failed or was cut short (the memory's own read of the rows logs that).
+   */
+  async readOlder(): Promise<void> {
+    const { deps: { self, runtime }, knows, note, save } = this.owner;
+    if (!this.recalled || this.reading || note().players !== undefined) return;
+    this.reading = true;
+    try {
+      const read = await runtime.readProtectedRegions();
+      if (!read.complete) return;
+      save(withOlderMembers(note(), read.values, { self, isAgent: (name) => knows.isAgent(name) }, new Date(knows.wall()).toISOString()));
+      this.markRows();
+    } catch {
+      // Nothing is kept: the next status reads again.
+    } finally {
+      this.reading = false;
+    }
+  }
+
+  /**
+   * The words of players a card tells (D2) that still hold, merged with those kept that do; the rows are marked and the
+   * members told again only when a word changed. None is taken before the note is recalled and keeps players.
    */
   keepWords(told: readonly PlayerWord[]): void {
-    const held = this.owner.knows.liveWords();
-    const words = mergeWords(held, told);
+    const { knows, note } = this.owner;
+    if (!this.recalled || note().players === undefined) return;
+    const held = knows.liveWords();
+    const words = mergeWords(held, knows.liveWords(told));
     if (JSON.stringify(words) !== JSON.stringify(held)) this.keep(words);
   }
 
