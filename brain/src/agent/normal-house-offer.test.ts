@@ -11,9 +11,9 @@ import { newWork } from "./work.ts";
 import { plotBox, plotGap, sharedSide } from "../../../src/world/plots.ts";
 import { Agent } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { billOfMaterials } from "../building/blueprint.ts";
+import { billOfMaterials, DIG_ROLE } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
-import { planTemplate } from "../building/plan.ts";
+import { planTemplate, siteAt } from "../building/plan.ts";
 import { stageCells } from "../building/stage-progress.ts";
 import { FixedGameData } from "../gathering/fixed-game-data.ts";
 import { housesOf, starterFor, templateFor, TEMPLATES } from "../building/templates.ts";
@@ -237,6 +237,20 @@ test("a build refused for its place holds that place as a whole: the next offer 
     const home = await homePlot(bot);
     assert.notEqual(sideOf(home, spotOf(await bot.offer())), sideOf(home, first), name);
   }
+});
+
+test("a rustic-medium build refused on a standing home holds that spot: the next offer does not name it, even within the kept 60 s", async () => {
+  const bot = await atSmallHome();
+  const first = spotOf(await bot.offer());
+  // The walls of a rustic-medium house stand at the offered spot (the walls at the door's two heights, as the build reads them).
+  const medium = templateFor("rustic-medium")!;
+  for (const cell of planTemplate(medium, siteAt(first, null, "north")).cells) {
+    if ((cell.y === first.y || cell.y === first.y + 1) && cell.role !== DIG_ROLE) bot.runtime.world.set(`${cell.x},${cell.y},${cell.z}`, "cobblestone");
+  }
+  const offered = stepOf(await bot.offer());
+  const refused = await buildOffered(bot, { ...offered, template: medium.id, x: first.x, y: first.y, z: first.z });
+  assert.match(refused.status === "failed" ? refused.detail : refused.status, /a house already stands at/u);
+  assert.notDeepEqual(spotOf(await bot.offer()), first);
 });
 
 test("a site that cannot be levelled without a platform in the air is held, whatever the y the step named", async () => {
