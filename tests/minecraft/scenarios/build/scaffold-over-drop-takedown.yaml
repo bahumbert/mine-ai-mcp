@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+name: scaffold-over-drop-takedown
+tags: [acceptance, regression]
+description: >-
+  The bot stands on a one-wide ledge of ground 24 blocks above a cave floor and builds three fences on a strip of ground
+  across the void: its route has to bridge with dirt, the fences are placed from the bridge, and the build then takes its
+  scaffold down. On its own bridge over the drop it digs none of it: it walks back to the ledge first and takes down what
+  it reaches from there, the rest stays and is reported. The take-down used to dig the bridge block the bot stood on
+  (village game nW1, 2026-12-28: a 25 block fall, dead at full health).
+
+geometry:
+  - fill: { block: stone, from: [-3, -36, 0], to: [0, -36, 0] }
+  - fill: { block: stone, from: [11, -36, -1], to: [11, -36, 1] }
+
+players:
+  - name: Actor
+    pos: [-0.5, -35, 0.5]
+    inventory:
+      - { item: oak_fence, count: 3 }
+      - { item: dirt, count: 16 }
+
+params:
+  action: build_structure
+  input:
+    blocks:
+      - { x: 11, y: -35, z: -1, block_name: oak_fence }
+      - { x: 11, y: -35, z: 0, block_name: oak_fence }
+      - { x: 11, y: -35, z: 1, block_name: oak_fence }
+  expect: { status: settled }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    # Zero recorded deaths and no fall wound: a fall from the bridge to the floor is 25 blocks.
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: health, who: Actor, health: 20 }
+    - kind: blocksAt
+      block: oak_fence
+      positions: [[11, -35, -1], [11, -35, 0], [11, -35, 1]]
+    # The bridge's first two blocks are dug from the ledge: a take-down that never ran leaves them.
+    - kind: blocksAt
+      block: air
+      positions: [[1, -36, 0], [2, -36, 0]]
+    # Out of reach from the ledge (4.78 from the eye): still standing only if nothing was dug from the bridge.
+    - kind: blockAt
+      block: dirt
+      pos: [5, -36, 0]

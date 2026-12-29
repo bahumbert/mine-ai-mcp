@@ -38,7 +38,9 @@ async function digRound(bot: Bot, request: BuildRequest, before: readonly Placed
     },
   });
   try {
-    await build(bot, { ...request, route, removeWrongBlocks: true, cells: [...request.cells, ...before.map(({ position }) => ({ position, blockName: DIG_CLEAR_BLOCK }))] }, true, takedown);
+    const cells = [...request.cells, ...before.map(({ position }) => ({ position, blockName: DIG_CLEAR_BLOCK }))];
+    const takingDown = { cells: new Set(before.map(({ position }) => keyOf(position))), placed: progress.scaffold };
+    await build(bot, { ...request, route, removeWrongBlocks: true, cells, takingDown }, true, takedown);
   } catch (error) {
     request.signal?.throwIfAborted();
     void error;

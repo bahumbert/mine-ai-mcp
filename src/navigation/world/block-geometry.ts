@@ -85,7 +85,7 @@ export function isOpenFallCell(block: BlockObservation): boolean {
 
 /** Follow a fall to its landing; mining supplies its stricter empty-cell rule (P1 review, 2026-11-09). */
 export function dropColumn(
-  world: WorldView, x: number, floorY: number, z: number,
+  world: Pick<WorldView, "blockAt">, x: number, floorY: number, z: number,
   isOpen: (block: BlockObservation) => boolean = isOpenFallCell,
 ): {
   depth: number; bottom: BlockObservation; deepWater: boolean;
