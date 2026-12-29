@@ -1,5 +1,5 @@
 // The situation event of the work tier's user message as a part with shrink levels (spec D5): split out of prompt-parts.ts.
-import { RECOVER_OPTION_LABEL, SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
+import { BED_DIG_WITHHELD, RECOVER_OPTION_LABEL, SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import type { Objective, WorkInput } from "./mind.ts";
 import { cut, type PromptPart } from "./prompt-budget.ts";
 
@@ -23,7 +23,8 @@ function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>, shorte
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
   const notRecover = (shortened ? situation.view.notRecoverShort : undefined) ?? situation.view.notRecover;
-  const notListed = (situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`) + (notRecover === undefined ? "" : ` Not listed: ${RECOVER_OPTION_LABEL}: ${notRecover}.`);
+  const bedDigs = situation.view.withheld?.some(({ text }) => text === BED_DIG_WITHHELD) === true;
+  const notListed = (situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`) + (bedDigs ? ` Not listed: ${BED_DIG_WITHHELD}.` : "") + (notRecover === undefined ? "" : ` Not listed: ${RECOVER_OPTION_LABEL}: ${notRecover}.`);
   const { refused } = situation;
   const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${notRecover !== undefined && refused.reason.startsWith(`${RECOVER_OPTION_LABEL}: `) ? 'see "Not listed" above' : refused.reason}. Choose one of the options listed above.`;
   // A deciding hit may add one chat line (spec 2026-12-23-relation-score-range section 5); a later call of it cannot speak one.
