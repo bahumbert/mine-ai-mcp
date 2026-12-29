@@ -59,6 +59,8 @@ export interface Work {
   readonly doneLabels: string[];
   /** Its last `store_items` that knew left things for lack of room: its work calls offer room in another's chest. */
   noRoom?: boolean;
+  /** This work, for storing, was told once that a drop would bury what a store keeps: the next drop buries (`skills/drop-items.ts`). */
+  burialRefused?: boolean;
   readonly steps: StepRecord[];
   /** What was carried after each of `steps` (name:count, sorted; null when unknown); not shown to the model, so prompts do not change. */
   readonly carried: (string | null)[];

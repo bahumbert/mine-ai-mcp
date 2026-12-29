@@ -5,12 +5,12 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom, noFreeCellOf } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
 import { hasRoom, sameDimension } from "../bot-data-sql.ts";
-import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
+import { bestTool, burialRefusalText, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
-import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
+import type { BotSnapshot, CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { ActOutcome } from "../body.ts";
-import { usableWarehouse } from "../village/warehouse.ts";
+import { type StorePlace, usableWarehouse, warehouseTakesNow } from "../village/warehouse.ts";
 import { answered } from "./step-outcome.ts";
 
 /**
@@ -29,7 +29,8 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareEntry).
     const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
     if (kind === undefined) return false;
-    const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
+    // Room for a craft is no putting away: it is never refused.
+    const dropped = await dropItems({ ...context, burialRefusal: undefined }, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
     if ((await context.runtime.status()).inventory.length < INVENTORY_SLOTS) return true;
   }
@@ -78,16 +79,22 @@ export function keepLastOfKind(entries: readonly { item: string; count?: number 
   return { entries: result.filter((entry) => entry.count !== 0), kept };
 }
 
+/** What a drop deposits before it buries: the own chest, what goes into it, and the kinds the own chests already hold a full stack of. */
+interface ChestDeposit {
+  readonly chest: KnownContainer;
+  readonly held: ReadonlySet<string>;
+  readonly items: readonly { readonly item_name: string; readonly count: number }[];
+}
+
 /**
- * Deposits what a drop gives up into the nearest own chest (one she placed, or one in her own protected region) in the
- * dimension she is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened (`use_container`: it
- * walks there itself). Only the kinds the chests in that read do not hold a full stack of ({@link heldKinds}, summed over all
- * of them, a full chest too) are taken: the rest comes back as `rest`, for the burial (owner 2026-12-12: a home must not fill
- * with cobblestone). `"stopped"` on an abort; null when there is no chest, the protected areas cannot be read whole, nothing to store or the deposit moved nothing:
- * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
- * #8: a village chest, the Nether). A result where the deposit ends the step, with nothing buried ({@link depositBroke}).
+ * The deposit of a drop: into the nearest own chest (one she placed, or one in her own protected region) in the dimension she
+ * is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened. Only the kinds the chests in that read do
+ * not hold a full stack of ({@link heldKinds}, summed over all of them, a full chest too) go in: the rest is for the burial
+ * (owner 2026-12-12: a home must not fill with cobblestone). Null when there is no chest, the protected areas cannot be read
+ * whole or nothing is to go in: all is then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house;
+ * review 2026-10-19 #8: a village chest, the Nether).
  */
-async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | SkillResult | "stopped" | null> {
+async function ownChestDeposit(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot): Promise<ChestDeposit | null> {
   if (context.self === undefined) return null;
   // A warehouse plot's chests are stores for the members, never the place a drop deposits into (collaboration S3 D5).
   const chests = await privateContainers(context.runtime, context.self, before.position, CHEST_REACH, before.dimension);
@@ -95,7 +102,15 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   if (chest === undefined) return null;
   const held = chestHeldKinds(chests);
   const items = entries.filter((entry) => !held.has(entry.item)).map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carriedOf(before.inventory, entry.item), carriedOf(before.inventory, entry.item)) })).filter((entry) => entry.count > 0);
-  if (items.length === 0) return null;
+  return items.length === 0 ? null : { chest, held, items };
+}
+
+/**
+ * Sends the deposit (`use_container`: it walks to the chest itself) and reads what went in; the kinds that did not go in come
+ * back as `rest`, for the burial. `"stopped"` on an abort; null when the deposit moved nothing: the items are then buried as
+ * ever. A result where the deposit ends the step, with nothing buried ({@link depositBroke}).
+ */
+async function storeInChest(context: SkillContext, { chest, held, items }: ChestDeposit, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | SkillResult | "stopped" | null> {
   const outcome = await context.body.act("use_container", { operation: "deposit", x: chest.x, y: chest.y, z: chest.z, items }, why, { signal: context.signal });
   // A deposit that answered (`succeeded`, or `partial` when a stop came after it) is the step's result even then (plan 2026-12-20-goal-met-reads-done Task 6c).
   if (context.signal.aborted && !answered(outcome)) return "stopped";
@@ -184,6 +199,45 @@ async function refusedDropHint(context: SkillContext, before: BotSnapshot, spare
   return junkHint(before, spared, await storeHintAtHome(context, before), undefined, false, shared);
 }
 
+/** Whether the warehouse the bot may use (never one of a village it is no member of) can take things now. */
+async function sharedStoreTakes(context: SkillContext, before: BotSnapshot): Promise<boolean> {
+  const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
+  return note !== null && warehouseTakesNow(context.runtime, note, { inventory: before.inventory, chestItem: before.chestItem, owed: context.owed?.() ?? [] });
+}
+
+/**
+ * The place `store_items` can take things now, the character's `first` before the other: the warehouse
+ * ({@link sharedStoreTakes}), or a home of the bot's dimension whose store has room. Null with neither.
+ */
+async function storePlaceNow(context: SkillContext, before: BotSnapshot, first: StorePlace): Promise<StorePlace | null> {
+  for (const place of first === "home" ? (["home", "warehouse"] as const) : (["warehouse", "home"] as const)) {
+    const takes = place === "warehouse" ? await sharedStoreTakes(context, before) : (await storeHintAtHome(context, before))?.room === true;
+    if (takes) return place;
+  }
+  return null;
+}
+
+/**
+ * In work for storing, once: a drop that would bury what `store_items` can keep now is refused with that step (plan
+ * 2026-12-29-put-away-not-buried: told to put spare things away, two bots of two buried them and said they were tucked
+ * away). The same drop sent again buries: the choice stays the model's. `entries` are what the step still gives up, `deposit`
+ * what an own chest takes of them; only what would be buried is named. Null to go on.
+ */
+async function refuseBurialOnce(context: SkillContext, entries: readonly { item: string; count?: number }[], deposit: ChestDeposit | null, before: BotSnapshot): Promise<SkillResult | null> {
+  const refusal = context.burialRefusal;
+  if (refusal === undefined || refusal.work.burialRefused === true) return null;
+  const buried = entries.filter(({ item }) => (deposit === null || deposit.held.has(item)) && carriedOf(before.inventory, item) > 0);
+  if (buried.length === 0) return null;
+  const place = await storePlaceNow(context, before, refusal.first);
+  // A stop while the chests were read: nothing was told, so the refusal is still owed.
+  if (context.signal.aborted) return { status: "stopped" };
+  if (place === null) return null;
+  refusal.work.burialRefused = true;
+  // A count is named only where the drop gave up less than is carried: without one the store takes all of the kind.
+  const named = buried.map(({ item, count }) => (count !== undefined && count < carriedOf(before.inventory, item) ? { item, count } : { item }));
+  return { status: "failed", mend: true, detail: burialRefusalText(named, place) };
+}
+
 /**
  * Buries the items in a pit; only a place with no pit within reach (water all around, bedrock) puts them on the ground,
  * and the action itself walks off from them. The step says what was really dropped, never what was asked (live 2026-10-10 run 7: 26
@@ -212,7 +266,10 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   // What may go instead is said with the refusal, or the same drop came back (run 11: up to 7 times in a row).
   const hinted = new Set([...needed, ...(context.owed?.() ?? []).map((o) => o.item)]);
   if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusedDropHint(context, before, hinted)}`}` };
-  const stored = await storeInChest(context, entries, before, why);
+  const deposit = await ownChestDeposit(context, entries, before);
+  const refused = await refuseBurialOnce(context, entries, deposit, before);
+  if (refused !== null) return refused;
+  const stored = deposit === null ? null : await storeInChest(context, deposit, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);
   if ("status" in stored) return stored;

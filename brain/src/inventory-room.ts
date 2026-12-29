@@ -158,6 +158,16 @@ const itemsJson = (names: readonly string[]): string => JSON.stringify(names.map
 /** The JSON step that stores `names` at home ({@link homeStoreName}). */
 const homeStoreStep = (names: readonly string[], shared: boolean): string => `{"skill":"store_items","items":${itemsJson(names)}${shared ? ',"to":"home"' : ""}}`;
 
+/**
+ * What a drop is refused with, in work for storing, instead of burying `items` that a store keeps at `place` (plan
+ * 2026-12-29-put-away-not-buried; the words as measured: after them `store_items` came in 30 answers of 30).
+ */
+export function burialRefusalText(items: readonly { readonly item: string; readonly count?: number }[], place: "home" | "warehouse"): string {
+  const it = items.length === 1 ? "it" : "them";
+  const where = place === "warehouse" ? "in the shared warehouse" : "in a chest at your home";
+  return `nothing dropped: this drop would bury ${it} for good, and you are to put ${it} away: {"skill":"store_items","items":${JSON.stringify(items)},"to":"${place}"} keeps ${it} ${where}; the same drop sent again buries ${it}`;
+}
+
 /** Why `what` is in no drop step: this order may not have it dropped; on a `housemate`'s order, which may, making room must not bury it. */
 const keptFromDrop = (what: string, housemate: boolean): string => (housemate ? `do not drop ${what} to make room` : `you may not drop ${what} on this order`);
 
