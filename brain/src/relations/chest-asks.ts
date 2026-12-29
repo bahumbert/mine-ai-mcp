@@ -11,7 +11,7 @@ import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { AskEnds } from "./ask-ends.ts";
 import { allowedOf, isPlayerOwner, leftToTake, lessThanAsked, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
-import { askableText, chestWorkLines, closedOffer, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
+import { askableText, askNews, chestWorkLines, closedOffer, itemsText, neverRead, whyRefused, type AskNews, type ChestWorkLines } from "./chest-lines.ts";
 import { ChestReports } from "./chest-reports.ts";
 import { leftLine } from "./left-line.ts";
 import { LoanGrants } from "./loan-grants.ts";
@@ -181,6 +181,13 @@ export class ChestAsks {
   /** As asker: the work prompt's line of what I can ask back ({@link leftLine}). */
   leftLine(claims: readonly OwnedBox[], dimension: string): Promise<string | undefined> {
     return leftLine(this.deps, claims, dimension);
+  }
+
+  /** As asker: the reader of my ask to `owner` that waits now ({@link askNews}), for a wait for them; none with no ask waiting. */
+  awaited(owner: string): (() => Promise<AskNews>) | undefined {
+    const { board, self, now } = this.deps;
+    const ask = board.pending(owner, self, now());
+    return ask === undefined ? undefined : () => askNews(this.deps, ask, this.unread);
   }
 
   /** Whether `speaker` has an ask this bot can still answer. */

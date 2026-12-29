@@ -12,6 +12,7 @@ import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { BrainEvent } from "./brain-log.ts";
 import type { ChestBoard } from "./relations/chest-board.ts";
+import type { AskNews } from "./relations/chest-lines.ts";
 import type { Follows } from "./skills/follows.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import { askChest } from "./skills/ask-chest.ts";
@@ -136,6 +137,8 @@ export interface SkillContext {
   readonly self?: string;
   /** The asks of the bots of this brain for items out of another's chests (spec 2026-12-23-collab-s2a-chests D4, D10); absent: nobody is asked. */
   readonly chestBoard?: ChestBoard;
+  /** The reader of this bot's chest ask to `owner` that waits now (`ChestAsks.awaited`): a `wait` for them ends with its answer. None with no ask waiting. */
+  readonly awaitedAsk?: (owner: string) => (() => Promise<AskNews>) | undefined;
   /** Where a step writes its journal entry (`chest_left`); absent with no journal. */
   readonly journal?: (event: BrainEvent) => void;
   /** Whether the name is a bot the brain lists: with a chest board, any other name is a player, whom `ask_chest` may ask too (D10); absent: none is. */

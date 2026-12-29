@@ -177,11 +177,17 @@ export async function loanRows({ self, runtime, now, grantMinutes, wallNow = Dat
   return rows.map((row) => (row === null ? null : { ...row, ofLoan: Date.parse(row.expiresAt) >= end - WRITTEN_SLACK_MS }));
 }
 
+/** A loan's line, and whether its grant rows are there to be read: until then nothing can be taken or put by it. */
+interface LentLine {
+  readonly text: string;
+  readonly recorded: boolean;
+}
+
 /**
  * What an open loan lets the bot take: each asked item the grant rows still allow, nothing once all are at 0. Rows that cannot
  * be read give the items without counts (logged once a loan, in `unread`); a body that is away is thrown.
  */
-async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<ChestLoan>): Promise<string | undefined> {
+async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<ChestLoan>): Promise<LentLine | undefined> {
   // A loan with nothing left waits for its revoke: there is nothing to say of it.
   if (leftToTake(loan).length === 0) return undefined;
   const { items, ask: { owner } } = loan;
@@ -189,17 +195,17 @@ async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<C
   const put = opOf(loan.ask) === "put";
   try {
     const rows = (await loanRows(deps, loan)).flatMap((row) => (row?.ofLoan === true ? [row] : []));
-    if (rows.length === 0) return `${name} said yes to ${put ? "keeping " : ""}${itemsText(items)}: not recorded yet, you cannot ${put ? "put it there" : "take it"}`;
+    if (rows.length === 0) return { text: `${name} said yes to ${put ? "keeping " : ""}${itemsText(items)}: not recorded yet, you cannot ${put ? "put it there" : "take it"}`, recorded: false };
     // The rows may still show the grant from before the lender moved it: the loan says no more than it holds.
     const held = new Map(leftToTake(loan).map(({ item, count }) => [item, count]));
     const left = items.flatMap(({ item }) => rows.filter((row) => row.item === item).map((row) => ({ item, count: Math.min(row.remaining, held.get(item) ?? 0) }))).filter(({ count }) => count > 0);
-    return left.length === 0 ? undefined : openLine(name, loan, left);
+    return left.length === 0 ? undefined : { text: openLine(name, loan, left), recorded: true };
   } catch (error) {
     if (bodyAway(error)) throw error;
     if (!unread.has(loan)) deps.log(`could not read what ${owner} lent me, so its line names no counts: ${String(error)}`);
     unread.add(loan);
     const stillLent = leftToTake(loan).map(({ item }) => item);
-    return stillLent.length === 0 ? undefined : `${name} said yes to ${put ? "keeping " : ""}${stillLent.join(" and ")}`;
+    return stillLent.length === 0 ? undefined : { text: `${name} said yes to ${put ? "keeping " : ""}${stillLent.join(" and ")}`, recorded: false };
   }
 }
 
@@ -218,6 +224,16 @@ function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]):
   return `${name} ${ask.back === true ? "gives you back" : "lends you"} ${itemsText(left)} from their chests${how}`;
 }
 
+/** The line of an ask that ended with nothing lent: refused, its owner gone, or not answered in time. */
+function endedLine(ask: ChestAsk, state: "refused" | "left" | "no answer", name: string): string {
+  if (state === "refused") return refusedLine(ask, name, itemsText(ask.items));
+  const asked = askedFor(ask);
+  if (state === "left") return `${name} left the game: your ask ${asked} is over`;
+  if (neverRead(ask)) return `${name} had not read your ask ${asked} in time`;
+  const late = opOf(ask) === "put" ? "you may not put it there" : "nothing is lent";
+  return `${name} did not answer your ask ${asked}${ask.late === "yes" ? `; their yes came too late: ${late}` : ""}`;
+}
+
 /**
  * What became of one ask of mine: waiting, or for the grant's minutes after it was made, how it ended. Nothing for one that
  * was lent (the loan's line says that) or whose owner left and is in the game again.
@@ -225,14 +241,34 @@ function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]):
 function askLine({ self, board, now, grantMinutes, isOnline }: ChestLinesDeps, ask: ChestAsk): string | undefined {
   const state = board.state(ask.owner, self, now());
   const name = quotedName(ask.owner);
-  const asked = askedFor(ask);
-  if (state === "waiting") return `you asked ${name} ${asked}: no answer yet`;
+  if (state === "waiting") return `you asked ${name} ${askedFor(ask)}: no answer yet`;
   if (state === null || state === "lent" || now() - ask.postedAt >= grantMinutes * MINUTE_MS) return undefined;
-  if (state === "refused") return refusedLine(ask, name, itemsText(ask.items));
-  if (state === "left") return isOnline(ask.owner) ? undefined : `${name} left the game: your ask ${asked} is over`;
-  if (neverRead(ask)) return `${name} had not read your ask ${asked} in time`;
-  const late = opOf(ask) === "put" ? "you may not put it there" : "nothing is lent";
-  return `${name} did not answer your ask ${asked}${ask.late === "yes" ? `; their yes came too late: ${late}` : ""}`;
+  if (state === "left" && isOnline(ask.owner)) return undefined;
+  return endedLine(ask, state, name);
+}
+
+/** My ask as a wait for its owner reads it: `answered` once there is nothing more to wait for, with the chest lines' words. */
+export interface AskNews {
+  readonly answered: boolean;
+  readonly words: string;
+}
+
+/**
+ * What `ask`, waiting when a wait for its owner began, reads as now. A yes is answered once its grant rows are there: until
+ * then nothing can be taken. A player who left the game is the wait's to see: the board keeps their ask.
+ */
+export async function askNews(deps: ChestLinesDeps, ask: ChestAsk, unread: WeakSet<ChestLoan>): Promise<AskNews> {
+  const { board, self, now, grantMinutes } = deps;
+  const name = quotedName(ask.owner);
+  const put = opOf(ask) === "put";
+  const state = board.state(ask.owner, self, now());
+  // While a wait runs, only the owner's stop takes its ask off the board.
+  if (board.ask(ask.owner, self) !== ask || state === null) return { answered: true, words: `${name} took back their yes: ${put ? "you may not put it there" : "nothing is lent"}` };
+  if (state === "waiting") return { answered: false, words: `${name} has not answered yet` };
+  if (state !== "lent") return { answered: true, words: endedLine(ask, state, name) };
+  const loan = board.loan(ask.owner, self, now(), grantMinutes * MINUTE_MS, opOf(ask));
+  const lent = loan === undefined ? undefined : await lentLine(deps, loan, unread);
+  return lent === undefined ? { answered: true, words: `${name} said yes, with nothing left to ${put ? "put" : "take"}` } : { answered: lent.recorded, words: lent.text };
 }
 
 /** The chest lines of one work call: `offer` and `putOffer` in words, a line for each open loan, then one for each ask of mine. */
@@ -242,7 +278,7 @@ export async function chestWorkLines(deps: ChestLinesDeps, offer: ChestOffer | u
   for (const loan of board.loansTo(self)) {
     if (board.loan(loan.ask.owner, self, now(), grantMinutes * MINUTE_MS, opOf(loan.ask)) !== loan) continue;
     const line = await lentLine(deps, loan, unread);
-    if (line !== undefined) lent.push(line);
+    if (line !== undefined) lent.push(line.text);
   }
   const asked = board.asksBy(self).flatMap((ask) => askLine(deps, ask) ?? []);
   const states = [...lent, ...asked];

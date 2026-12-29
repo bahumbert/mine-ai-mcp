@@ -20,12 +20,12 @@ interface VillageContextHost {
   readonly villageMove?: VillageMoveState | null;
 }
 
-/** What the chest steps need of the brain: the chest board, which names are bots, where its whisper is recorded and the journal. Left out with relations off: no ask could be answered. */
-export function chestContext(host: VillageContextHost): Pick<SkillContext, "chestBoard" | "isAgent" | "recordOwnWhisper" | "journal"> {
+/** What the chest steps and `wait` need of the brain: the chest board, its waiting asks, which names are bots, where its whisper is recorded and the journal. Left out with relations off: no ask could be answered. */
+export function chestContext(host: VillageContextHost): Pick<SkillContext, "chestBoard" | "awaitedAsk" | "isAgent" | "recordOwnWhisper" | "journal"> {
   const { chestBoard, otherAgents, journal } = host.options;
   if (chestBoard === undefined || host.relations === null) return {};
-  const { recordOwnWhisper } = host.relations;
-  return { chestBoard, isAgent: (name) => isListedAgent(otherAgents, name), ...(recordOwnWhisper !== undefined && { recordOwnWhisper }), ...(journal !== undefined && { journal }) };
+  const { recordOwnWhisper, chests } = host.relations;
+  return { chestBoard, isAgent: (name) => isListedAgent(otherAgents, name), ...(chests !== null && { awaitedAsk: (owner: string) => chests.awaited(owner) }), ...(recordOwnWhisper !== undefined && { recordOwnWhisper }), ...(journal !== undefined && { journal }) };
 }
 
 /**
