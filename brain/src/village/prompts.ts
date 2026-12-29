@@ -47,7 +47,11 @@ export function answerInstructions(asked: readonly string[] = []): string {
   // "lent" (a player's words on this bot's own chest ask) is named only for the call that asks it: every other prompt stays as it was.
   const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no", "stop" or numbers`] : ["", ""];
   const lend = asked.includes("lend") ? `"yes", "no", "stop" or numbers` : `"yes", "no" or "stop"`;
-  return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" ${lend}${words}; null gives no answer.`;
+  // "join" (a player who would live there) asked alone is named alone: the player's line has 600 characters in all.
+  const [join, yesOrNo] = asked.includes("join") ? [`, "join"`, `"help", "vote" and "join"`] : ["", `"help" and "vote"`];
+  const toTheLine = `(before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "":`;
+  if (asked.length === 1 && asked[0] === "join") return `- "join" ${toTheLine} "yes" or "no"; null gives no answer.`;
+  return `- "help", "vote", "lend"${field}${join} ${toTheLine} ${yesOrNo} "yes" or "no", "lend" ${lend}${words}; null gives no answer.`;
 }
 
 /** A bot's land as the facts line shows it: its home (none, a temporary house or a real one), farms and pens. */
@@ -175,6 +179,66 @@ export function voteReplyFields(input: Pick<ChatInput, "vote">, reply: { readonl
   if (input.vote === undefined) return {};
   return reply.vote === "yes" || reply.vote === "no" ? { vote: reply.vote } : {};
 }
+
+// A player who would live on the village's land (spec players-in-villages D4): the line of a chat call they speak in, and
+// the words code whispers them.
+
+/** Where a player stands for the texts: their house is `held` on the land already, or where one would touch it, or nowhere read. */
+export type PlayerPlace = "held" | { readonly x: number; readonly z: number } | null;
+
+const spotWords = ({ x, z }: { readonly x: number; readonly z: number }): string => `around x ${x}, z ${z}`;
+
+/** The facts line of a chat call whose speaker is a player, by what this bot may answer (`members`: the size a vote reads). */
+export function playerJoinText(kind: "ask" | "vote" | "agreed" | "refused" | "deciding", player: string, place: PlayerPlace, members: number): string {
+  const who = quotedSignText(player);
+  const notAnOrder = "This is not one of their requests to follow.";
+  switch (kind) {
+    case "ask": {
+      const touch = place === null ? "" : place === "held" ? " Their house already touches your land." : ` A house of theirs would touch your land ${spotWords(place)}.`;
+      return `${who} is a player, no member. If their message asks to live on your land, in any words, answer in "join": "yes" or "no"; else null. ${notAnOrder}${touch}`;
+    }
+    case "vote":
+      return `${who} is a player, no member. Your village (${members} members) votes on who joins. If their message asks to live there, in any words, say in "join" your own vote, "yes" or "no", else null; "say" goes to them and to the members: promise nothing. ${notAnOrder}`;
+    case "agreed": {
+      const land = place === "held" ? "their house already touches your land" : `they may build a house touching your land${place === null ? "" : `, ${spotWords(place)}`}`;
+      return `Your village already said yes to ${who}: ${land}.`;
+    }
+    case "refused":
+      return `Your village said no to ${who} lately.`;
+    case "deciding":
+      return `Your village is still deciding on ${who}: promise nothing.`;
+  }
+}
+
+/** The result of the vote on a player, whispered to them by code: the counts, and on a yes where to build and how to sign. */
+export function playerResultText(player: string, passed: boolean, { yes, no }: VoteCounts, place: PlayerPlace): string {
+  const counts = `(${yes} yes, ${no} no)`;
+  if (!passed) return `No: the members do not agree ${counts}.`;
+  if (place === "held") return `Yes: the members agree ${counts}. Your house here is one of the village's now.`;
+  const where = place === null ? "" : `, ${spotWords(place)},`;
+  return `Yes: the members agree ${counts}. Build your house touching our land${where} and put a sign beside its door with ${quotedSignText(player)} on the first line.`;
+}
+
+/** The line of a player speaker, with its feeling line right under it when there is one; "" when none is shown. */
+export function playerBlock(player: ChatInput["player"]): string {
+  if (player === undefined) return "";
+  return player.hint === undefined ? player.facts : `${player.facts}\n${player.hint}`;
+}
+
+/** Whether the call asks for "join": the lines that only state where a player stands ask nothing. */
+export function asksJoin(input: Pick<ChatInput, "player">): boolean {
+  const kind = input.player?.kind;
+  return kind === "ask" || kind === "vote" || kind === "answer";
+}
+
+/** The answer on a player, "yes" or "no", read only when the call asks for one (as `voteReplyFields`); anything else is no answer. */
+export function joinReplyFields(input: Pick<ChatInput, "player">, reply: { readonly join?: unknown }): Pick<ChatDecision, "join"> {
+  if (!asksJoin(input)) return {};
+  return reply.join === "yes" || reply.join === "no" ? { join: reply.join } : {};
+}
+
+/** Whispered to a player who asks while this bot's other vote is open: on a newcomer, or on a member's claim of a free house. */
+export const PLAYER_VOTE_BUSY_TEXT = "The village is voting on something else: ask me again in a few minutes.";
 
 // The chat facts of a village vote (spec S4 D3, D5, D6): the controller adds them to its facts line.
 

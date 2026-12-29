@@ -95,6 +95,8 @@ export class VillageBoard {
   /** The wall columns a bot is building on, keyed by dimension and column (`claimColumns`). */
   private readonly claims: WallClaims = new Map();
   private readonly warehouseJobs = new WarehouseJobs((name) => this.membersOf(name));
+  /** The bot that answers each player who asks to live in a village (lower case), and since when (`takePlayerAnswer`). */
+  private readonly playerAnswers = new Map<string, { readonly by: string; readonly at: number }>();
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
   readonly votes: VoteBook;
   /** The care offers of the village: holds on a member's family, and the offers a carer was given lately (`care.ts`). */
@@ -252,6 +254,7 @@ export class VillageBoard {
     this.needs.leave(name);
     this.releaseColumns(name);
     this.endWarehouseJob(name);
+    for (const [player, { by }] of this.playerAnswers) if (same(by, name)) this.playerAnswers.delete(player);
     this.peers.delete(key(name));
     this.lapse();
   }
@@ -267,6 +270,18 @@ export class VillageBoard {
   /** Frees every column `by` holds; the columns of other bots stay held. */
   releaseColumns(by: string): void {
     releaseWallColumns(this.claims, by);
+  }
+
+  /**
+   * Takes `player`'s asking to live in a village for `by`: one bot of the brain answers it. False when another bot took it
+   * within `startMinutes`, so its own answer and words are dropped (players-in-villages D4).
+   */
+  takePlayerAnswer(player: string, by: string): boolean {
+    const now = this.now();
+    const taken = this.playerAnswers.get(key(player));
+    if (taken !== undefined && !same(taken.by, by) && now - taken.at <= this.startMs) return false;
+    this.playerAnswers.set(key(player), { by, at: now });
+    return true;
   }
 
   /** Takes the warehouse job of `by`'s village (`warehouse-jobs.ts`). False while another of it holds it. */

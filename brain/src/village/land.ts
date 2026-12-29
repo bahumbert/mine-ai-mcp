@@ -138,6 +138,16 @@ export function villageLand(areas: readonly ProtectedArea[], self: string, dimen
   return home === undefined ? [] : joinedPlots(plots, home);
 }
 
+/**
+ * Whether a home plot or house box of `owner`, a neighbour's too, is in contact with the village land of the bot's home:
+ * their house already touches it (players-in-villages D1). A row of theirs elsewhere is no house here.
+ */
+export function houseOnLand(areas: readonly ProtectedArea[], owner: string, self: string, home: { readonly dimension: string; readonly door: Position }): boolean {
+  const land = villageLand(areas, self, home.dimension, home.door);
+  return areas.some((area) => area.village === true && sameOwner(area.owner, owner) && (area.plot === undefined || area.plot.kind === "home")
+    && sameDimension(area, home.dimension) && land.some((plot) => meetsPlot(area, plot)));
+}
+
 /** The plots of `plots` joined to `start`, in their order: by a shared land id, or by their sides (`plotsTouch`). */
 export function joinedPlots<Joined extends Plot>(plots: readonly Joined[], start: Plot): Joined[] {
   const joined = new Set<number>([start.regionId]);

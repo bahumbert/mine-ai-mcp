@@ -116,6 +116,20 @@ export interface ChatInput {
    * under the vote line (`acceptHint`), absent when neutral.
    */
   readonly vote?: { readonly id: string; readonly kind: VoteKind; readonly asker: string; readonly candidate: string; readonly size: number; readonly door?: Position; readonly feeling?: string; readonly hint?: string };
+  /** A speaker who is a player and no member (spec 2026-12-29-players-in-villages D4): the line that says where they stand. */
+  readonly player?: PlayerJoinInput;
+}
+
+/**
+ * What a chat call shows of a player speaker: `facts` is its line, `hint` the feeling line under it (`acceptHint`). The
+ * reply may answer in "join" for `ask` (the answer is the word), `vote` (it is this bot's vote) and `answer` (the
+ * player's own, to an invitation: `seenInviteId`); the other kinds only state facts.
+ */
+export interface PlayerJoinInput {
+  readonly kind: "ask" | "vote" | "answer" | "agreed" | "refused" | "deciding";
+  readonly facts: string;
+  readonly hint?: string;
+  readonly seenInviteId?: string;
 }
 
 /** The chat tier's village decision on a line: propose a move beside the other, accept or refuse an open offer, or cancel one; `mover` names who moves. */
@@ -187,6 +201,8 @@ export interface ChatDecision {
   readonly refusedByCode?: { readonly lend?: true; readonly help?: true };
   /** The answer to the speaker's village vote; only read when `ChatInput.vote` shows it. */
   readonly vote?: "yes" | "no";
+  /** The answer on a player speaker living on the land; only read when `ChatInput.player` asks for it. */
+  readonly join?: "yes" | "no";
   /** The line its `lent` was read from was said to another: only a "stop" of it is applied (`countedAnswers`). */
   readonly saidToAnother?: true;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */

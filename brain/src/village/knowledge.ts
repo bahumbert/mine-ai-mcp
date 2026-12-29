@@ -80,14 +80,24 @@ export class VillageKnowledge {
     return this.deps.board.isLocal(name) || this.deps.otherAgents().some((other) => sameOwner(other, name));
   }
 
+  /** Whether the note keeps words of players: not before it is recalled, nor before an older world's members are read. */
+  keepsPlayers(): boolean {
+    return this.view().note.players !== undefined;
+  }
+
+  /** Whether `name` may be a player: not this bot, and no agent now or ever seen (D1). That the game lists them is the caller's to know. */
+  isNoAgent(name: string): boolean {
+    const isName = (other: string) => sameOwner(other, name);
+    return !isName(this.deps.self) && !this.isAgent(name) && !(this.view().note.knownAgents ?? []).some(isName);
+  }
+
   /**
    * Whether a house of `owner` makes a neighbour (D1): a player on positive evidence, never an agent, with no live yes.
    * None while the note keeps no players: an older world's player members are not known yet.
    */
   isNeighbour(owner: string): boolean {
-    const { players, seenPlayers = [], knownAgents = [] } = this.view().note;
-    const isOwner = (name: string) => sameOwner(name, owner);
-    if (players === undefined || isOwner(this.deps.self) || this.isAgent(owner) || knownAgents.some(isOwner) || !seenPlayers.some(isOwner)) return false;
+    const { players, seenPlayers = [] } = this.view().note;
+    if (players === undefined || !this.isNoAgent(owner) || !seenPlayers.some((name) => sameOwner(name, owner))) return false;
     return wordOf(this.liveWords(), owner)?.answer !== "yes";
   }
 

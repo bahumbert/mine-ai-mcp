@@ -6,7 +6,7 @@ import { ADDRESSEE_WORDS } from "./persona.ts";
 import { chestReplyFields } from "./relations/chest-chat-lines.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
 import { placeAt } from "./relations/places.ts";
-import { answerInstructions, helpReplyFields, villageInstructions, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
+import { answerInstructions, asksJoin, helpReplyFields, joinReplyFields, villageInstructions, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -41,6 +41,8 @@ export const chatReplySchema = z.object({
   help: z.unknown().optional(),
   // Only offered when a village vote of the speaker is shown (spec 2026-12-23-collab-s4-votes D3): read by `voteReplyFields`, a malformed one is dropped.
   vote: z.unknown().optional(),
+  // Only offered when a player speaker may be taken in (spec 2026-12-29-players-in-villages D4): read by `joinReplyFields`, a malformed one is dropped.
+  join: z.unknown().optional(),
   // Only offered when relations are on: read by `relationReplyFields` (`parseAsks` / `parseMyRequest`), a malformed one is dropped.
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
@@ -79,47 +81,67 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
-/** What a reply answers, and whether its "lent" was read from a line said to another ({@link countedAnswers}). */
-type Answers = Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote" | "saidToAnother">;
+/** What a reply answers, and whether its "lent" or "join" was read from a line said to another ({@link countedAnswers}). */
+type Answers = Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote" | "join" | "saidToAnother">;
 
-/** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+/** The village, chest, need, vote and join answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
 export function answerFields(input: ChatInput, reply: ChatReply): Answers {
-  const answers = { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
-  return answers.lent !== undefined && saidToAnother(input) ? { ...answers, saidToAnother: true } : answers;
+  const answers = { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply), ...joinReplyFields(input, reply) };
+  return (answers.lent !== undefined || answers.join !== undefined) && saidToAnother(input) ? { ...answers, saidToAnother: true } : answers;
 }
 
 /**
- * The answers of a decision that count, read where they are applied: what a player says to someone else gives no leave, so
- * of its "lent" only a "stop" counts, which only takes back. Until then such a reply is an answer like any other, so it
- * still takes on no order or trade and is not sent back. "lend", "help" and "vote" are the bot's own answers to an ask the
- * code holds with its terms, and the asker's line often names a third one in passing: they count whomever it names.
+ * The answers of a decision that count, read where they are applied: what a player says to someone else gives no leave and
+ * asks nothing of this bot, so its "join" is dropped, and of its "lent" only a "stop" counts, which only takes back. Until
+ * then such a reply is an answer like any other, so it still takes on no order or trade and is not sent back. "lend",
+ * "help" and "vote" are the bot's own answers to an ask the code holds with its terms, and the asker's line often names a
+ * third one in passing: they count whomever it names.
  */
 export function countedAnswers<T extends Answers>(decision: T): T {
-  if (decision.saidToAnother !== true || decision.lent === "stop") return decision;
-  const { lent: _lent, lentCounts: _lentCounts, ...rest } = decision;
+  if (decision.saidToAnother !== true) return decision;
+  const { join: _join, ...kept } = decision;
+  if (kept.lent === "stop") return kept as T;
+  const { lent: _lent, lentCounts: _lentCounts, ...rest } = kept;
   return rest as T;
 }
 
 /**
- * Whether the reply carries a "help", "vote" or "lent" answer: such a line is no order (specs 2026-12-23-collab-s2b-needs
- * D5, -s4-votes D3, -s2a-chests D10), so no order check sends it back or drops it.
+ * The answers of a reply whose line is left alone as not this bot's: a "join" is none of them (players-in-villages D4),
+ * since no word would reach the player, and the line stays free for the bot it is for.
+ */
+export function leftAloneAnswers(input: ChatInput, reply: ChatReply): Answers {
+  const { join: _join, ...answers } = answerFields(input, reply);
+  return answers;
+}
+
+/** The "join" of a reply that counts: one read from a line said to another is none. */
+function countedJoin({ join, saidToAnother: elsewhere }: Answers): ChatDecision["join"] {
+  return elsewhere === true ? undefined : join;
+}
+
+/**
+ * Whether the reply carries a "help", "vote", "lent" or "join" answer: such a line is no order (specs
+ * 2026-12-23-collab-s2b-needs D5, -s4-votes D3, -s2a-chests D10, 2026-12-29-players-in-villages D4), so no order check
+ * sends it back or drops it.
  */
 export function answersNoOrder(input: ChatInput, reply: ChatReply): boolean {
-  const { help, vote, lent } = answerFields(input, reply);
-  return help !== undefined || vote !== undefined || lent !== undefined;
+  const answers = answerFields(input, reply);
+  const { help, vote, lent } = answers;
+  return help !== undefined || vote !== undefined || lent !== undefined || countedJoin(answers) !== undefined;
 }
 
 /** A reply field that answers a question shown in the message. */
-export type AnswerField = "help" | "vote" | "lend" | "lent";
+export type AnswerField = "help" | "vote" | "lend" | "lent" | "join";
 
 /**
- * The answer fields the message asks for: a member's need, a village vote, a chest ask of the speaker's ("lend") or this
- * bot's own to a player ("lent"). The system prompt names them only then. An open grant asks nothing (its "stop" is
- * offered by the user line), and an offer to live together has its own `village` bullet.
+ * The answer fields the message asks for: a member's need, a village vote, a chest ask of the speaker's ("lend"), this
+ * bot's own to a player ("lent"), or a player who may ask to live there ("join"). The system prompt names them only then.
+ * An open grant asks nothing (its "stop" is offered by the user line), and an offer to live together has its own `village`
+ * bullet.
  */
 export function answersAsked(input: ChatInput): AnswerField[] {
   const [lend, lent] = [input.chest?.asked !== undefined, input.chest?.iAsked !== undefined];
-  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : []), ...(lent ? ["lent" as const] : [])];
+  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : []), ...(lent ? ["lent" as const] : []), ...(asksJoin(input) ? ["join" as const] : [])];
 }
 
 /**
@@ -135,8 +157,8 @@ export function replyExample(work: boolean, talkFields: string, asked: readonly 
 
 /**
  * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, or an offer
- * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer does
- * (what may be lent) is decided elsewhere.
+ * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer
+ * does (what may be lent) is decided elsewhere. A "join" is not one: the player's line is for whom it reads as.
  */
 export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
   const { village, lend, lent, help, vote } = answerFields(input, reply);

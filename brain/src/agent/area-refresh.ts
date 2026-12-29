@@ -14,7 +14,13 @@ export class AreaRefresh {
   /** `onChanged` runs when the rows changed: the land survey is dropped through it (see {@link AgentMemory}). */
   constructor(private readonly log: (line: string) => void, private readonly onChanged: () => void) {}
 
-  /** Reads the bot's own rows again and replaces `areas` in place when they differ; the home survey is dropped with them. Never rejects. */
+  /** The rows held are not those the surveys were made from: the home survey is dropped, and the land survey through `onChanged`. */
+  changed(runtime: BotRuntime): void {
+    dropHomeSurvey(runtime);
+    this.onChanged();
+  }
+
+  /** Reads the bot's own rows again and replaces `areas` in place when they differ; the surveys are dropped with them. Never rejects. */
   async refresh(runtime: BotRuntime, areas: ProtectedArea[]): Promise<void> {
     const before = [...areas];
     let rows: readonly ProtectedArea[];
@@ -33,7 +39,6 @@ export class AreaRefresh {
     // began before the write would drop it, so this read is left out and the next decision reads again.
     if (!sameRows(areas, before)) return;
     areas.splice(0, areas.length, ...rows);
-    dropHomeSurvey(runtime);
-    this.onChanged();
+    this.changed(runtime);
   }
 }

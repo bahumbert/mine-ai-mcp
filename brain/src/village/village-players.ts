@@ -64,7 +64,7 @@ export class VillagePlayers {
   }
 
   /**
-   * The words of players a card tells (D2) that still hold, merged with those kept that do; the rows are marked and the
+   * The words of players a card tells (D2), or this bot's own, that still hold, merged with those kept that do; the rows are marked and the
    * members told again only when a word changed. None is taken before the note is recalled and keeps players.
    */
   keepWords(told: readonly PlayerWord[]): void {
@@ -91,11 +91,19 @@ export class VillagePlayers {
     this.owner.tellMembers();
   }
 
-  /** Marks the neighbours' rows of the list held, in place (the runtime answers with the same marks); a new neighbour is journaled. */
+  /**
+   * Marks the neighbours' rows of the list held, in place (the runtime answers with the same marks); a new neighbour is
+   * journaled. A changed mark changes which rows are land, and no later read of the rows would tell: the surveys held are
+   * dropped here.
+   */
   private markRows(): void {
-    const { areas } = this.owner.deps.memory;
+    const { memory, runtime } = this.owner.deps;
+    const { areas } = memory;
     const marked = markNeighbours(areas, (name) => this.owner.knows.isNeighbour(name));
-    if (marked.some((area, index) => area !== areas[index])) areas.splice(0, areas.length, ...marked);
+    if (marked.some((area, index) => area !== areas[index])) {
+      areas.splice(0, areas.length, ...marked);
+      memory.areaRefresh?.changed(runtime);
+    }
     for (const { neighbour, owner } of marked) {
       if (neighbour !== true || this.journaled.has(owner.toLowerCase())) continue;
       this.journaled.add(owner.toLowerCase());

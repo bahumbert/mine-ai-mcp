@@ -25,7 +25,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { chatHolds, checkReplyAgainstFacts, checkTakenOn, remarkSaidAsTalk } from "./chat-reply-checks.ts";
-import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
+import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, leftAloneAnswers, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, conversationGoingOn, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
@@ -160,8 +160,8 @@ export class LlmMind implements Mind {
       // lets answer a greeting.
       if (!open) {
         const toEveryone = to.some((name) => name.toLowerCase() === "everyone");
-        if (answering !== null || !toEveryone) return { ...leftAlone(), ...answerFields(input, reply) };
-        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...answerFields(input, reply) };
+        if (answering !== null || !toEveryone) return { ...leftAlone(), ...leftAloneAnswers(input, reply) };
+        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...leftAloneAnswers(input, reply) };
       }
       // Only checks read from the reply's own fields (spec 2026-10-09-chat-handling, B, ADR-017): a reply that
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
@@ -173,7 +173,7 @@ export class LlmMind implements Mind {
       const speaksToHer = speaksTo(to, input.persona.username);
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = !speaksToHer && answersShownQuestion(input, reply) ? to : listenerHold.check(reply.route, to, speaksToHer); // an answer to a shown question is held as it reads, never sent back for that
-      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...leftAloneAnswers(input, reply) };
       const refusedYes = acceptHold.check(input, reply);
       if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
       countHold.check(input, reply);

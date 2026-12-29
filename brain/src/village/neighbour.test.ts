@@ -9,6 +9,7 @@ import { planTemplate, type Site } from "../building/plan.ts";
 import { templateFor } from "../building/templates.ts";
 import { knownBases } from "../land/plots.ts";
 import { McpBotRuntime, type Position, type ProtectedArea } from "../runtime-client.ts";
+import { releaseAreaStep } from "../skills/protect-area.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { isVillagePlot, landBoxes, villageLand, villageMembers } from "./land.ts";
@@ -124,6 +125,12 @@ test("a farm step beside a neighbour finishes, clear of the neighbour's plot", a
   const farm = runtime.areas.find((area) => area.owner === "self" && area.plot?.kind === "farm");
   assert.ok(farm, "a farm plot is reserved");
   assert.notEqual(plotGap(farm, runtime.areas.find((area) => area.owner === "Tester")!), -1);
+});
+
+test("release_area on a neighbour's house says whose it is, not that it is on the shared land, and keeps it", async () => {
+  const { runtime, context } = besideNeighbour();
+  assert.deepEqual(await releaseAreaStep(context, 102), { status: "failed", detail: `that is a house of "Tester", who is no member of your village: it stays protected` });
+  assert.ok(runtime.areas.some((area) => area.regionId === 102));
 });
 
 for (const [kind, plot, site, as] of [["warehouse", "warehouse", warehouseSite, "warehouse"], ["free house", "home", freeHouseSite, "free"]] as const) {

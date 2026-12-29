@@ -29,12 +29,13 @@ import { VillageGifts } from "./gifts.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
-import { villageMembers, type KinHomes } from "./land.ts";
+import { houseOnLand, villageMembers, type KinHomes } from "./land.ts";
 import { toldChange, toldNeeds, type NeedTold } from "./needs-told.ts";
 import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageNote } from "./memory-note.ts";
 import { MoveTalk } from "./move-talk.ts";
+import { PlayerTalk } from "./player-talk.ts";
 import { VillagePlayers } from "./village-players.ts";
 import type { PendingVillageMove } from "./move.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
@@ -49,7 +50,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "goneForGoodMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome"> & Partial<Pick<AgentMemory, "pendingMove" | "kinHomes" | "building">>;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome"> & Partial<Pick<AgentMemory, "pendingMove" | "kinHomes" | "building" | "areaRefresh">>;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -110,7 +111,8 @@ export class VillageController implements VillagePeer {
   private knownMembers: Set<string> | null = null;
   /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
   private started = false;
-  private readonly players: VillagePlayers;
+  private readonly record: VillagePlayers; // Who is a player, which rows are a neighbour's, and the words said of them.
+  readonly players: PlayerTalk; // What a chat is shown of a player who asks to live there, and what its answer does.
   /** Its side of the needs it posted or took (`errand.ts`). */
   private readonly needs: NeedPart;
   private readonly knows: VillageKnowledge;
@@ -130,9 +132,10 @@ export class VillageController implements VillagePeer {
     deps.memory.pendingMove = () => this.pendingMove();
     deps.memory.kinHomes = () => this.kinHomes();
     this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
-    this.players = new VillagePlayers({ deps, knows: this.knows, note: () => this.state, save: (note) => this.save(note), tellMembers: () => this.tellMembers() });
-    this.rows = new VillageRows(deps, () => this.tellMembers(), (told) => this.players.keepWords(told));
+    this.record = new VillagePlayers({ deps, knows: this.knows, note: () => this.state, save: (note) => this.save(note), tellMembers: () => this.tellMembers() });
+    this.rows = new VillageRows(deps, () => this.tellMembers(), (told) => this.record.keepWords(told));
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
+    this.players = new PlayerTalk({ deps, knows: this.knows, asker: this.asker, record: this.record, online: () => this.online, saw: (snapshot) => this.saw(snapshot) });
     this.claimVotes = new ClaimVoting(deps);
     this.joins = new JoinVotes({
       deps, asker: this.asker, knows: this.knows, note: () => this.state,
@@ -167,7 +170,7 @@ export class VillageController implements VillagePeer {
   /** The note recalled at start (null: none was ever noted), and the "help" and "haul" notes recalled with it. */
   load(note: VillageNote | null, kept?: Pick<Recalled, "help" | "haul">): void {
     this.state = note ?? { pending: null, refusedBy: null };
-    this.players.noteRecalled();
+    this.record.noteRecalled();
     this.needs.notes.load(kept);
   }
 
@@ -258,7 +261,7 @@ export class VillageController implements VillagePeer {
   }
 
   voteOpened(vote: Vote): Promise<void> {
-    return this.asker.ask(vote, this.invites.wordsOf(vote.id) ?? this.claimVotes.wordsOf(vote.id) ?? this.joins.wordsOf(vote));
+    return this.asker.ask(vote, this.players.wordsOf(vote.id) ?? this.invites.wordsOf(vote.id) ?? this.claimVotes.wordsOf(vote.id) ?? this.joins.wordsOf(vote));
   }
 
   voteAnswered(vote: Vote, by: string, yes: boolean): void {
@@ -273,6 +276,7 @@ export class VillageController implements VillagePeer {
   voteClosed(vote: Vote): void {
     if (vote.kind === "invite") this.invites.act(vote);
     else if (vote.kind === "claim") this.claimVotes.act(vote);
+    else if (vote.kind === "ask") this.players.voteClosed(vote);
     else this.joins.act(vote);
   }
 
@@ -323,20 +327,21 @@ export class VillageController implements VillagePeer {
     this.gone.atStatus();
     this.invites.dropUnfriended();
     // Read before the cards' rows are written: an older note's members are those of the rows told before this run.
-    const older = this.players.readOlder();
+    const older = this.record.readOlder();
+    const results = this.players.atStatus();
     const written = this.rows.writeCards(snapshot.dimension, () => ({
       owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null, claimed: this.knows.claimsTold(),
     }));
     // A member whose house is first written on the land is told this card once; the first status only sets the baseline.
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
-    this.players.noteBuilt(members);
+    this.record.noteBuilt(members);
     if (this.knownMembers === null) this.knownMembers = new Set(members);
     for (const member of members) {
       if (this.knownMembers.has(member)) continue;
       this.knownMembers.add(member);
       this.deps.board.tell(this.deps.self, member, this.knows.card());
     }
-    return Promise.all([written, older]).then(() => undefined);
+    return Promise.all([written, older, results]).then(() => undefined);
   }
 
   /**
@@ -380,14 +385,18 @@ export class VillageController implements VillagePeer {
     this.lastPosition = snapshot.position;
     this.lastWorldAge = snapshot.clock?.worldAge;
     this.dimension = snapshot.dimension;
-    this.players.saw(snapshot.players.map((player) => player.username));
+    this.record.saw(snapshot.players.map((player) => player.username));
   }
 
-  /** The players the last status listed who are neither this bot nor a member of its village (a free house's taker, S3 D4). */
+  /**
+   * The players the last status listed who are neither this bot, a member of its village, nor a neighbour whose house
+   * stands beside the land already (a free house's taker, S3 D4).
+   */
   private outsiders(): number {
-    const self = this.deps.self.toLowerCase();
-    const members = new Set(villageMembers(this.deps.memory.areas, this.deps.self).map((member) => member.toLowerCase()));
-    return [...this.online].filter((name) => name !== self && !members.has(name)).length;
+    const { areas, home } = this.deps.memory;
+    const neighbours = areas.filter((area) => area.neighbour === true && home !== null && houseOnLand(areas, area.owner, this.deps.self, home)).map((area) => area.owner);
+    const housed = new Set([this.deps.self, ...villageMembers(areas, this.deps.self), ...neighbours].map((name) => name.toLowerCase()));
+    return [...this.online].filter((name) => !housed.has(name)).length;
   }
 
   private save(note: VillageNote): void {
