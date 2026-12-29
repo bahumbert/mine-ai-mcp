@@ -13,8 +13,9 @@ import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { isVillagePlot, landBoxes, villageLand, villageMembers } from "./land.ts";
 import { markNeighbours } from "./neighbour-mark.ts";
+import type { PlayerWord } from "./player-words.ts";
 import { VillageRows } from "./rows.ts";
-import { homeAt, villager, World, type Villager } from "./village-fixtures.test.ts";
+import { agreed, cardOf, friends, homeAt, villager, World, type Villager } from "./village-fixtures.test.ts";
 import { freeHouseSite, warehouseSite } from "./village-site.ts";
 import { wallLine } from "./wall-line.ts";
 
@@ -271,6 +272,119 @@ test("a world of bots only marks nothing, and its note keeps the agents and an e
   assert.equal(ayla.memory.areas.every((row, index) => row === rows[index]), true, "no row is replaced");
   assert.deepEqual(ayla.note(), { pending: null, refusedBy: null, players: [], knownAgents: ["Bo", "Cy"] });
   assert.equal(ayla.notes.length, 1, "saved once, on the change");
+});
+
+/** A yes to Tester said at the world's wall time, unbuilt unless `built`. */
+const yesTo = (world: World, built?: true): PlayerWord => ({ name: "Tester", answer: "yes", at: new Date(world.wall).toISOString(), ...(built && { built }) });
+
+/** Bo tells Ayla a card with its home east of hers and `players`, when given. */
+function boTells(world: World, players?: readonly PlayerWord[]): void {
+  world.board.tell("Bo", "Ayla", cardOf("Bo", { dimension: DIM, door: EAST, ...(players !== undefined && { players }) }));
+}
+
+/** Ayla with its note recalled, holding Bo's village home: Bo is a member. */
+function aylaWithBo(): { readonly world: World; readonly ayla: Villager } {
+  const { world, ayla } = aylaWorld();
+  ayla.controller.load(null);
+  holdsRow(ayla, plotRow(60, "home", EAST, "Bo", { village: true }));
+  return { world, ayla };
+}
+
+/** The card Ayla told Bo last. */
+const toldBo = (world: World) => world.board.cardOf("Bo", "Ayla");
+
+test("a member's card told again with only words of players is merged at the next status, and writes no row", async () => {
+  const { world, ayla } = aylaWithBo();
+  boTells(world);
+  await status(ayla);
+  const writes = ayla.runtime.submitted.length;
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  assert.deepEqual(ayla.note().players, [yesTo(world)]);
+  assert.equal(ayla.runtime.submitted.length, writes);
+  assert.deepEqual(toldBo(world)?.players, [yesTo(world)], "the members are told the words Ayla now keeps");
+});
+
+test("the members are told again only when the words kept changed", async () => {
+  const { world, ayla } = aylaWithBo();
+  await status(ayla);
+  let tells = 0;
+  const tell = world.board.tell.bind(world.board);
+  world.board.tell = (from, to, card) => { if (from === "Ayla") tells += 1; tell(from, to, card); };
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  assert.equal(tells, 1);
+  await status(ayla);
+  boTells(world, [{ ...yesTo(world), name: "TESTER" }]);
+  await status(ayla);
+  assert.equal(tells, 1, "the same word again, its name in another case");
+});
+
+test("a card of a bot not of the land is not read", async () => {
+  const { world, ayla } = aylaWithBo();
+  world.board.tell("Cy", "Ayla", cardOf("Cy", { dimension: DIM, players: [yesTo(world)] }));
+  await status(ayla);
+  assert.deepEqual(ayla.note().players, []);
+});
+
+test("the card carries the words that still hold, and none when none does", async () => {
+  const { world, ayla } = aylaWorld();
+  const old: PlayerWord = { name: "Nyx", answer: "no", at: new Date(world.wall - 61 * 60_000).toISOString() };
+  ayla.controller.load({ pending: null, refusedBy: null, players: [old] });
+  holdsRow(ayla, plotRow(60, "home", EAST, "Bo", { village: true }));
+  ayla.controller.tellMembers();
+  assert.equal(toldBo(world) !== null && "players" in toldBo(world)!, false);
+  ayla.controller.load({ pending: null, refusedBy: null, players: [old, yesTo(world)] });
+  ayla.controller.tellMembers();
+  assert.deepEqual(toldBo(world)?.players, [yesTo(world)]);
+});
+
+test("a saved yes makes the player a member at the first status after a restart", async () => {
+  const { world, ayla } = aylaWorld();
+  holdsRow(ayla, testerHome());
+  ayla.controller.load({ pending: null, refusedBy: null, players: [yesTo(world)], seenPlayers: ["Tester"] });
+  lists(ayla, "Bo", "Tester");
+  await status(ayla);
+  assert.deepEqual(members(ayla), ["tester"]);
+});
+
+test("a neighbour is journaled once, however many statuses see its row", async () => {
+  const { ayla } = aylaWorld();
+  ayla.controller.load(null);
+  lists(ayla, "Tester");
+  await status(ayla);
+  holdsRow(ayla, testerHome());
+  await status(ayla);
+  await status(ayla);
+  assert.deepEqual(ayla.events.filter((event) => event.event === "neighbour"), [{ kind: "village", event: "neighbour", partner: "tester" }]);
+});
+
+test("a yes whose house stands on the land is built: journaled once, kept for good, and told", async () => {
+  const { world, ayla } = aylaWithBo();
+  await status(ayla);
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  holdsRow(ayla, plotRow(61, "home", WEST, "Tester", { village: true }));
+  await status(ayla);
+  await status(ayla);
+  assert.deepEqual(ayla.events.filter((event) => event.event === "player_built"), [{ kind: "village", event: "player_built", partner: "Tester" }]);
+  assert.deepEqual(ayla.note().players, [yesTo(world, true)]);
+  assert.deepEqual(toldBo(world)?.players, [yesTo(world, true)]);
+});
+
+test("a mover drops its words, and takes none back from a member of the land it leaves", async () => {
+  const { world, ayla, dirk } = friends();
+  ayla.controller.load({ pending: null, refusedBy: null, players: [yesTo(world)] });
+  await agreed(world, ayla, dirk, "me");
+  assert.equal(ayla.note().pending?.role, "mover");
+  assert.deepEqual(ayla.note().players, []);
+  holdsRow(ayla, plotRow(60, "home", FAR, "Bo", { village: true }));
+  boTells(world, [yesTo(world)]);
+  await status(ayla);
+  assert.deepEqual(ayla.note().players, []);
+  world.board.tell("Dirk", "Ayla", cardOf("Dirk", { dimension: DIM, players: [yesTo(world)] }));
+  await status(ayla);
+  assert.deepEqual(ayla.note().players, [yesTo(world)], "its host's words are its new land's");
 });
 
 test("knownBases: a neighbour's house is another player's house, its plot or its box, and keeps no other base out", () => {

@@ -37,6 +37,7 @@ import type { VillageNote } from "./memory-note.ts";
 import { MoveTalk } from "./move-talk.ts";
 import { markNeighbours } from "./neighbour-mark.ts";
 import { withOlderMembers, withSeenNames } from "./player-evidence.ts";
+import { mergeWords, type PlayerWord } from "./player-words.ts";
 import type { PendingVillageMove } from "./move.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { PendingMove } from "./pending-move.ts";
@@ -113,6 +114,8 @@ export class VillageController implements VillagePeer {
   private started = false;
   /** Whether the stored note was recalled: until then no player is recorded, so a note not read is never written over. */
   private recalled = false;
+  /** The neighbours journaled in this run (lower case). */
+  private readonly journaledNeighbours = new Set<string>();
   /** Its side of the needs it posted or took (`errand.ts`). */
   private readonly needs: NeedPart;
   private readonly knows: VillageKnowledge;
@@ -132,7 +135,7 @@ export class VillageController implements VillagePeer {
     deps.memory.pendingMove = () => this.pendingMove();
     deps.memory.kinHomes = () => this.kinHomes();
     this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state, needs: this.toldCaring, claimVotes: this.claimVotes }));
-    this.rows = new VillageRows(deps, () => this.tellMembers());
+    this.rows = new VillageRows(deps, () => this.tellMembers(), (told) => this.keepWords(told));
     this.asker = new VoteAsker({ deps, online: () => this.online, told: (names) => this.told(names) });
     this.claimVotes = new ClaimVoting(deps);
     this.joins = new JoinVotes({
@@ -329,6 +332,7 @@ export class VillageController implements VillagePeer {
     }));
     // A member whose house is first written on the land is told this card once; the first status only sets the baseline.
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
+    this.noteBuilt(members);
     if (this.knownMembers === null) this.knownMembers = new Set(members);
     for (const member of members) {
       if (this.knownMembers.has(member)) continue;
@@ -393,11 +397,42 @@ export class VillageController implements VillagePeer {
     this.markRows();
   }
 
-  /** Marks the neighbours' rows of the list held, in place: the runtime answers with the same marks. */
+  /** Marks the neighbours' rows of the list held, in place (the runtime answers with the same marks); a new neighbour is journaled. */
   private markRows(): void {
     const { areas } = this.deps.memory;
     const marked = markNeighbours(areas, (owner) => this.knows.isNeighbour(owner));
     if (marked.some((area, index) => area !== areas[index])) areas.splice(0, areas.length, ...marked);
+    for (const { neighbour, owner } of marked) {
+      if (neighbour !== true || this.journaledNeighbours.has(owner.toLowerCase())) continue;
+      this.journaledNeighbours.add(owner.toLowerCase());
+      this.journal("neighbour", owner);
+    }
+  }
+
+  /**
+   * The words of players a card tells (spec players-in-villages D2), merged with those kept that still hold; the rows are
+   * marked and the members told again only when a word changed.
+   */
+  private keepWords(told: readonly PlayerWord[]): void {
+    const held = this.knows.liveWords();
+    const words = mergeWords(held, told);
+    if (JSON.stringify(words) !== JSON.stringify(held)) this.keepPlayers(words);
+  }
+
+  /** Keeps a yes as built once its house makes the player a member: it never lapses then. */
+  private noteBuilt(members: readonly string[]): void {
+    const words = this.knows.liveWords();
+    const isNewlyBuilt = (word: PlayerWord) => word.answer === "yes" && word.built !== true && members.some((member) => sameOwner(member, word.name));
+    const built = words.filter(isNewlyBuilt);
+    if (built.length === 0) return;
+    this.keepPlayers(words.map((word) => (built.includes(word) ? { ...word, built: true } : word)));
+    for (const { name } of built) this.journal("player_built", name);
+  }
+
+  private keepPlayers(players: readonly PlayerWord[]): void {
+    this.save({ ...this.state, players });
+    this.markRows();
+    this.tellMembers();
   }
 
   /** The players the last status listed who are neither this bot nor a member of its village (a free house's taker, S3 D4). */

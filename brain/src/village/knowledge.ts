@@ -242,12 +242,13 @@ export class VillageKnowledge {
     const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : null;
     const warehouseEnded = memory.villageWarehouseEnded;
     const { needs } = this.view();
+    const players = this.liveWords();
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
       ...(home?.house.starter === true && { small: true as const }),
       ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(warehouseEnded.length > 0 && { warehouseEnded }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
-      ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }),
+      ...(this.claimed !== undefined && { claimed: this.claimed }), ...(needs.length > 0 && { needs }), ...(players.length > 0 && { players }),
     };
   }
 

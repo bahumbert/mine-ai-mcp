@@ -10,6 +10,7 @@ import { builderWarehouseRows, endsByOthers, isSecondWarehouse, shrinkHomes, wri
 import type { VillageDeps } from "./controller.ts";
 import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
 import { isDoorRow, isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots } from "./land.ts";
+import type { PlayerWord } from "./player-words.ts";
 import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, hasEnded, isEndedPlace, isSameWarehouse, mergeFree, mergeWarehouse, ownStandingWarehouse, ownWordTime, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow, withEnd, withoutEndOf, withoutOutdatedEnds } from "./places-note.ts";
 
 export class VillageRows {
@@ -19,8 +20,8 @@ export class VillageRows {
   private readonly refusals = new Set<string>();
   private applying: Promise<unknown> = Promise.resolve();
 
-  /** `changed`: the warehouse note changed, so the members are told again (they pass it on). */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "otherAgents" | "wallNow" | "journal" | "log">, private readonly changed: () => void = () => {}) {}
+  /** `changed`: the warehouse note changed, so the members are told again (they pass it on). `keepWords`: the words of players a card tells. */
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "otherAgents" | "wallNow" | "journal" | "log">, private readonly changed: () => void = () => {}, private readonly keepWords: (told: readonly PlayerWord[]) => void = () => {}) {}
 
   /** Forgets what was written, so the next cards are applied again (a dropped move changes what a card gives). */
   forget(): void {
@@ -40,7 +41,7 @@ export class VillageRows {
         this.keepFree(endFreeHouse(this.deps.memory.villageFree, end));
         if (sameOwner(end.builder, this.deps.self)) renameClaimedPlaces(this.deps.memory, end);
       }
-      for (const owner of owners) await this.writeCardOf(owner, moveTo !== null && sameOwner(moveTo, owner), dimension);
+      for (const owner of owners) await this.writeCardOf(owner, moveTo, dimension);
       this.noteWarehouseRow(dimension);
     });
     return this.applying.then(() => undefined);
@@ -115,10 +116,14 @@ export class VillageRows {
     return { runtime, areas: memory.areas, self, dimension, log: (line) => this.logRefusal(line), claims: memory.claims, noted: memory.villagePlaces };
   }
 
-  private async writeCardOf(owner: string, mover: boolean, dimension: string): Promise<void> {
+  private async writeCardOf(owner: string, moveTo: string | null, dimension: string): Promise<void> {
     const { board, memory, self } = this.deps;
     const card = board.cardOf(self, owner);
     if (card === null) return;
+    const mover = moveTo !== null && sameOwner(moveTo, owner);
+    // Words of players are no rows: read before both gates below. A mover takes its host's only: the others are its old land's.
+    const takesWords = moveTo === null || mover;
+    if (card.players !== undefined && takesWords) this.keepWords(card.players);
     // Before the gate below: a home read from its sign after the card was taken is still shrunk.
     await shrinkHomes(this.writer(dimension), card);
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
@@ -129,7 +134,7 @@ export class VillageRows {
     // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
     // card still telling an ended warehouse is not applied again.
     const held = card.warehouse !== undefined && isSecondWarehouse(this.writer(dimension), owner, card.warehouse, endsByOthers(card, self));
-    const signature = JSON.stringify([used, mover, villageMembers(memory.areas, self), held]);
+    const signature = JSON.stringify([{ ...used, players: undefined }, mover, villageMembers(memory.areas, self), held]);
     if (this.written.get(owner.toLowerCase()) === signature) return;
     // Forgotten before the writes: one that stops halfway leaves no card taken as done, the earlier one included.
     this.written.delete(owner.toLowerCase());
