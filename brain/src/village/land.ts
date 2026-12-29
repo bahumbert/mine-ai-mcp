@@ -342,21 +342,7 @@ export function isHeldByAnother(areas: readonly ProtectedArea[], door: Position,
   return areas.some((area) => area.village === true && !sameOwner(area.owner, owner) && sameDimension(area, dimension) && isDoorRow(area, door));
 }
 
-/**
- * `areas` with each village row of a neighbour marked and no other (spec players-in-villages D1): a new object only where
- * the mark changes. The land readers above skip a marked row; the row stays, so nothing of it is dug or built over.
- */
-export function markNeighbours(areas: readonly ProtectedArea[], isNeighbour: (owner: string) => boolean): ProtectedArea[] {
-  return areas.map((area) => {
-    const marked = area.village === true && isNeighbour(area.owner);
-    if (marked === (area.neighbour === true)) return area;
-    if (marked) return { ...area, neighbour: true };
-    const { neighbour: _, ...row } = area;
-    return row;
-  });
-}
-
-/** Whether a row is a village row the land counts: not a neighbour's. */
+/** Whether a row is a village row the land counts: not a neighbour's (`neighbour-mark.ts`). */
 function isMemberRow(area: ProtectedArea): boolean {
   return area.village === true && area.neighbour !== true;
 }

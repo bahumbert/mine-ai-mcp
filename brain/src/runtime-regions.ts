@@ -5,12 +5,22 @@ import { z } from "zod";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import type { PlotKind } from "../../src/world/plots.ts";
 import { regionResultSchema } from "./runtime-schemas.ts";
-import type { AreaOutcome, Position, ProtectedArea as StoredArea } from "./runtime-types.ts";
+import type { AreaOutcome, AreaRequest, PlotRequest, Position, ProtectedArea as StoredArea } from "./runtime-types.ts";
 
 /** A box this bot never digs or scaffolds in (ADR-012), as the runtime reports it. */
 export interface ProtectedArea extends StoredArea {
   /** The bot whose data holds it, set only for another bot's area; then `regionId` is -1: a peer's id belongs to another file. */
   readonly holder?: string;
+}
+
+/** What `protect_region` takes for a box. */
+export function protectRegionInput(request: AreaRequest): Record<string, unknown> {
+  return { corner_a: request.min, corner_b: request.max, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }), ...(request.land !== undefined && { land: request.land }), ...(request.village === true && { village: true }) };
+}
+
+/** What `protect_region` takes for a plot. */
+export function protectPlotInput(request: PlotRequest): Record<string, unknown> {
+  return { plot: { kind: request.kind, center: request.centre, ...(request.small === true && { small: true }) }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }), ...(request.village === true && { village: true }) };
 }
 
 /** A region answer as an outcome: `created` and the plot, land and dimension only when the store sent them. */

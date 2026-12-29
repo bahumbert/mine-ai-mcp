@@ -52,7 +52,7 @@ export class VillageRows {
    */
   homePlotReserved(dimension: string, from: Position | null): boolean {
     const { memory: { areas }, self } = this.deps;
-    const rows = areas.filter((area) => area.village === true);
+    const rows = areas.filter((area) => area.village === true && area.neighbour !== true);
     return areas.some((area) => area.plot?.kind === "home" && sameOwner(area.owner, self)
       && (from === null || !sameCentre(area.plot.centre, from))
       && rows.some((row) => sameDimension(area, row.dimension ?? dimension) && meetsPlot(area, row)));
@@ -69,7 +69,8 @@ export class VillageRows {
       const own = memory.areas.flatMap((area) => (sameOwner(area.owner, self) ? plotOf(area) ?? [] : []));
       const kept = memberHouses({ land: own, claims: memory.claims, self, dimension, warehouses: warehousePlots(memory.areas, dimension) });
       // A seen row (a sign's land, not told to the store) is not this bot's to give back: only its owner may open it.
-      for (const row of memory.areas.filter((area) => area.village === true && area.seen !== true)) {
+      // A neighbour's row stays: it keeps a player's house from being dug or built over (players-in-villages D1).
+      for (const row of memory.areas.filter((area) => area.village === true && area.seen !== true && area.neighbour !== true)) {
         if (kept.some((house) => sameOwner(house.owner, row.owner) && isDoorColumnRow(row, house.door))) continue;
         await this.release(row);
       }

@@ -35,6 +35,8 @@ import type { NeedEnd, Need } from "./need.ts";
 import type { HaulNote, HelpNote, NeedJournalEvent } from "./notes.ts";
 import type { VillageNote } from "./memory-note.ts";
 import { MoveTalk } from "./move-talk.ts";
+import { markNeighbours } from "./neighbour-mark.ts";
+import { withOlderMembers, withSeenNames } from "./player-evidence.ts";
 import type { PendingVillageMove } from "./move.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { PendingMove } from "./pending-move.ts";
@@ -109,6 +111,8 @@ export class VillageController implements VillagePeer {
   private knownMembers: Set<string> | null = null;
   /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
   private started = false;
+  /** Whether the stored note was recalled: until then no player is recorded, so a note not read is never written over. */
+  private recalled = false;
   /** Its side of the needs it posted or took (`errand.ts`). */
   private readonly needs: NeedPart;
   private readonly knows: VillageKnowledge;
@@ -153,6 +157,7 @@ export class VillageController implements VillagePeer {
     this.freeHouses = new BuilderFreeHouses(deps, this.rows, () => this.warehouse.isMember(), () => this.outsiders(), (door, builder) => { this.claimVotes.claimed(door); this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) { this.told([builder]); this.gifts.claimed(builder, door); } });
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     this.gone = new GoneForGood({ deps, note: () => this.state, save: (note) => this.save(note), endPending: (why) => this.move.end(why), dropWarehouse: (ended) => this.rows.dropWarehouse(ended) });
+    deps.runtime.setNeighbourRule?.((owner) => this.knows.isNeighbour(owner));
     deps.board.join(deps.self, this);
   }
 
@@ -164,6 +169,7 @@ export class VillageController implements VillagePeer {
   /** The note recalled at start (null: none was ever noted), and the "help" and "haul" notes recalled with it. */
   load(note: VillageNote | null, kept?: Pick<Recalled, "help" | "haul">): void {
     this.state = note ?? { pending: null, refusedBy: null };
+    this.recalled = true;
     this.needs.notes.load(kept);
   }
 
@@ -373,6 +379,25 @@ export class VillageController implements VillagePeer {
     this.lastPosition = snapshot.position;
     this.lastWorldAge = snapshot.clock?.worldAge;
     this.dimension = snapshot.dimension;
+    this.readPlayers(snapshot.players.map((player) => player.username));
+  }
+
+  /** Records who is a player among `listed` (`player-evidence.ts`), then marks the rows held again: a word may lapse too. */
+  private readPlayers(listed: readonly string[]): void {
+    if (!this.recalled) return;
+    const { self, memory } = this.deps;
+    const isAgent = (name: string) => this.knows.isAgent(name);
+    const older = withOlderMembers(this.state, memory.areas, { self, isAgent }, new Date(this.knows.wall()).toISOString());
+    const note = withSeenNames(older, { self, listed, otherAgents: this.deps.otherAgents(), isAgent });
+    if (note !== this.state) this.save(note);
+    this.markRows();
+  }
+
+  /** Marks the neighbours' rows of the list held, in place: the runtime answers with the same marks. */
+  private markRows(): void {
+    const { areas } = this.deps.memory;
+    const marked = markNeighbours(areas, (owner) => this.knows.isNeighbour(owner));
+    if (marked.some((area, index) => area !== areas[index])) areas.splice(0, areas.length, ...marked);
   }
 
   /** The players the last status listed who are neither this bot nor a member of its village (a free house's taker, S3 D4). */

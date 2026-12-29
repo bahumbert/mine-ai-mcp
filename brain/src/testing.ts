@@ -23,6 +23,7 @@ import { parseViewItemFamilyRequest } from "#src/actions/view-item-family/contra
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
 import { MAX_CELLS } from "#src/actions/view-blocks/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
+import { NeighbourMarking } from "./village/neighbour-mark.ts";
 
 export { vanillaItemFamilies, type PlotRefusal, type SeededPlot };
 export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, listenerCounted, testScoring, type ReplyCounts } from "./testing-model.ts";
@@ -85,7 +86,7 @@ export const MEDIEVAL_SMALL_HIGH_ROOF: Template = (() => {
 export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([...TEMPLATES, [MEDIEVAL_SMALL_HIGH_ROOF.id, MEDIEVAL_SMALL_HIGH_ROOF]]);
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
-export class FakeRuntime implements BotRuntime {
+export class FakeRuntime extends NeighbourMarking implements BotRuntime {
   fights: FightRecord[] = [];
   recentFights(): readonly FightRecord[] { return [...this.fights]; }
   async loadFights(_username: string): Promise<void> { this.answer(); }
@@ -725,7 +726,7 @@ export class FakeRuntime implements BotRuntime {
     const { answer, areas } = boxAnswer(this.areas, request, owner, dimension, this.nextRegionId, this.botName);
     this.areas = [...areas];
     if (answer.status === "succeeded" && answer.created !== false) this.nextRegionId += 1;
-    return answer;
+    return this.markedOutcome(Promise.resolve(answer));
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
@@ -741,7 +742,7 @@ export class FakeRuntime implements BotRuntime {
     const { answer, areas } = plotAnswer(this.areas, request, request.owner ?? this.botName, bareDimension(this.snapshot.dimension), this.nextRegionId, this.botName);
     this.areas = [...areas];
     if (answer.status === "succeeded" && answer.created === true) this.nextRegionId += 1;
-    return answer;
+    return this.markedOutcome(Promise.resolve(answer));
   }
 
   async unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }> {
@@ -753,7 +754,7 @@ export class FakeRuntime implements BotRuntime {
     return { status: "succeeded" };
   }
 
-  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return [...this.areas]; }
+  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return this.marked(this.areas); }
 
   /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
   peers: ProtectedArea[] = [];
