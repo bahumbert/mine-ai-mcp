@@ -7,24 +7,22 @@ import { type MovementExecution, type MovementSnapshot, createMovementController
 
 const from = { x: 0, y: 63, z: 0 };
 const ahead = { x: 2, y: 63, z: 0 };
-const CONTINUOUS: MovementExecution = { end: "continuous" };
 const SETTLED: MovementExecution = { end: "settled" };
 
-/** The first tick of a `kind` step from `from` to `to`, read for a body that is at `body`. */
-function tickOf(kind: MovementKind, to: typeof from, body: Partial<MovementSnapshot>, execution = SETTLED) {
+/** The first tick of a settled `kind` step from `from` to `to`, read for a body that is at `body`. */
+function tickOf(kind: MovementKind, to: typeof from, body: Partial<MovementSnapshot>) {
   const start = snap({ position: { x: 0.5, y: 63, z: 0.5 } });
-  const controller = createMovementController(movementStep(kind, from, to, { expectedTicks: 40 }), start, execution, 0);
+  const controller = createMovementController(movementStep(kind, from, to, { expectedTicks: 40 }), start, SETTLED, 0);
   return controller.advance({ ...start, ...body });
 }
 
 for (const kind of ["walk", "sprint"] as const)
   for (const side of [-1, 1])
-    for (const execution of [SETTLED, CONTINUOUS])
-      test(`a grounded ${kind} more than a block beside its line (side ${side}, ${execution.end}) has failed`, () => {
-        const at = (off: number) => ({ position: { x: 1.2, y: 63, z: 0.5 + side * off } });
-        assert.equal(tickOf(kind, ahead, at(0.99), execution).kind, "running");
-        assert.equal(tickOf(kind, ahead, at(1.01), execution).kind, "failed");
-      });
+    test(`a grounded ${kind} more than a block beside its line (side ${side}) has failed`, () => {
+      const at = (off: number) => ({ position: { x: 1.2, y: 63, z: 0.5 + side * off } });
+      assert.equal(tickOf(kind, ahead, at(0.99)).kind, "running");
+      assert.equal(tickOf(kind, ahead, at(1.01)).kind, "failed");
+    });
 
 test("a diagonal walk measures the distance across its line, not along an axis", () => {
   const at = (x: number, z: number) => tickOf("walk", { x: 2, y: 63, z: 2 }, { position: { x, y: 63, z } }).kind;

@@ -66,6 +66,8 @@ const stances: { name: string; at: Offset }[] = [
 
 for (const stance of stances)
   for (const [side, offset] of Object.entries(SIDES)) {
+    // A centred body has no line to leave it by on any side: one side keeps the no-key assert. At the edge, west is air.
+    if (stance.at.x === 0.5 && side !== "west") continue;
     if (stance.at.x < PLATFORM_WEST + 1 && side === "west") continue;
     test(`a table ${side} of the body is dug and the body stays where it stood, ${stance.name}`, async () => {
       await using run = atTableBesideDrop(stance.at, offset);
