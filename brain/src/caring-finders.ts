@@ -335,7 +335,9 @@ function bedMobClause({ item, count, from, hunt }: BedMobSource, carried: number
   if (carried >= count) return `you carry the ${count} ${item}`;
   const status = (from.loaded ?? 0) > 0 ? `${from.loaded} loaded` : from.sightings?.length ? describePlaces(from.mob, from.sightings) : "none loaded";
   const need = carried > 0 ? `${count - carried} more ${item}` : `${count} ${item}`;
-  const recommend = hunt && ((hunt.loaded ?? 0) > 0 || (hunt.sightings?.length ?? 0) > 0) ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
+  // A refused hunt's walk (hunt-walk.ts) goes to no cave place: only a loaded animal or a surface place is worth recommending.
+  const huntable = hunt !== null && ((hunt.loaded ?? 0) > 0 || (hunt.sightings ?? []).some((place) => place.caveDepth === undefined));
+  const recommend = huntable ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
   return `${item} from ${from.mob}: ${status}${recommend}`;
 }
 
