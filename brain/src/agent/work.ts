@@ -134,6 +134,8 @@ export interface Work {
   readonly animalsOffered: Set<string>;
   /** The partner of the pending move this own building objective was picked for, or was running with its partner online when the move was pending: its end comes when that move is made (plan 2026-12-23-collab-s1-move-in Task 9m). */
   move?: string;
+  /** For an own goal: when the facts it was chosen from were read (`monotonicNow`), before its goal call; a move agreed since was not among them. */
+  chosenAt?: number;
   /** An order to go and trade with someone: when its terms were proposed (wall ms), null before. Only a trade made since then ends it. */
   proposedAt: number | null;
 }

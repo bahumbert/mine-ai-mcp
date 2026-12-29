@@ -500,7 +500,7 @@ export class Agent {
     this.journalState(null); answerOrderEnd(this.relations, work, outcome);
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
-      const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
+      const outcomeLine = `${JSON.stringify(objective.text)}: ${ended === "move-agreed" ? "left off" : label} (reason ${reason})`;
       if (objective.needErrand === undefined) this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
       // A trading objective's own failure is not a new need: the ask would never time out. An errand's is the poster's.
       // A mined block had by its drop is no need (`withoutMinedHad`); the others keep the count the work wanted.

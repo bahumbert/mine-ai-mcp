@@ -249,12 +249,12 @@ export function endForMove(village: Pick<VillageController, "pendingMove" | "mov
 }
 
 /**
- * Ends an own goal that began before the mover agreed to move, so that the goal tier chooses again with the move among
+ * Ends an own goal chosen before the mover agreed to move (one whose goal call was then in flight too), so that the goal tier chooses again with the move among
  * its facts; a trading goal keeps its course (live 2026-12-29: a mover went on with its contrary goal for 27 min).
  */
 function endGoalChosenBeforeMove(village: Pick<VillageController, "moveAgreed">, work: Work, finish: MoveFinish): boolean {
   const agreed = village.moveAgreed();
-  if (agreed === null || work.startedAtMonotonic >= agreed.at || !isOwnGoal(work) || work.objective.purpose === "trading") return false;
+  if (agreed === null || (work.chosenAt ?? work.startedAtMonotonic) >= agreed.at || !isOwnGoal(work) || work.objective.purpose === "trading") return false;
   finish("done", `you agreed to move beside ${quoted([agreed.partner])} since this goal was chosen`, "move-agreed");
   return true;
 }

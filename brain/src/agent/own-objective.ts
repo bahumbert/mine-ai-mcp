@@ -67,6 +67,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // Read before the preparation: the normal house offer names no spot under another's claim, and a site a new row
   // covers is not named in this goal prompt (the rows are read again before the hints).
   const claims = await host.memory.refreshClaims(snapshot);
+  const factsReadAt = monotonicNow();
   const { caring, ...prepared } = await prepareGoalInput(source, snapshot, persona, host.options.random ?? Math.random, host.draw(snapshot));
   host.village?.needsChanged(caring, snapshot.inventory);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
@@ -90,6 +91,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   // What the chest offer it was shown said was lacked, so its first work calls can offer the ask (spec D6).
   const offerLacked = prepared.opportunities.find((hint) => hint.lacked !== undefined)?.lacked;
   const work = newWork({ text, requester: null, purpose, ...(offerLacked !== undefined && { offerLacked }) });
+  work.chosenAt = factsReadAt;
   // A building objective picked while its partner is online is for that move: its end comes when the move is made (plan 2026-12-23-collab-s1-move-in Task 9m).
   if (purpose === "building" && moving?.partnerOnline === true) work.move = moving.partner;
   host.stack.push(work);

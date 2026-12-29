@@ -130,10 +130,14 @@ export class PendingMove {
     return made !== null && sameOwner(made.partner, partner) ? made.door : null;
   }
 
-  /** Whom the mover agreed to move beside and when this process noted it; null for the host, with no move, and after a restart. */
+  /**
+   * Whom the mover agreed to move beside and when this process noted it; null for the host, with no move, after a
+   * restart, and while the partner is offline (no goal call is told of the move then, `shown`).
+   */
   agreed(): { readonly partner: string; readonly at: number } | null {
     const pending = this.parts.note().pending;
-    return pending?.role === "mover" && this.notedAt !== null ? { partner: pending.partner, at: this.notedAt } : null;
+    if (pending?.role !== "mover" || this.notedAt === null || !this.parts.online().has(pending.partner.toLowerCase())) return null;
+    return { partner: pending.partner, at: this.notedAt };
   }
 
   /** The mover's pending move, partner online or not; null for the host and with no move. `dimension` is the door's, when known. */

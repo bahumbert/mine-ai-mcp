@@ -668,6 +668,7 @@ for (const row of [
     const [before, after] = endRows(events);
     assert.deepEqual([before?.ended, before?.outcome, before?.detail], ["move-agreed", "done", 'you agreed to move beside "Dirk" since this goal was chosen']);
     assert.match(planner.requests[1]?.[1]?.content ?? "", /move beside "Dirk" as you agreed/u);
+    assert.match(planner.requests[1]?.[1]?.content ?? "", /set up my own base[^\n]*: left off \(reason/u, "the goal tier does not read the dropped goal as done");
     assert.equal(after?.ended, "model", "the goal chosen after the agreement ends on its own");
     assert.equal(action.requests.length, 3, "one work request for the old goal, then a step and a done for the new one");
   });
@@ -688,12 +689,27 @@ test("an order running when the bot agrees to move goes on; the own goal under i
   assert.deepEqual(endRows(events).slice(0, 2).map((event) => [event.requester, event.ended]), [["Steve", "model"], [null, "move-agreed"]]);
 });
 
-test("only the bot's own goal begun before the yes ends on it: an order, a trading goal, an errand, a trade's hand-off, a situation and the move's own work keep their course", () => {
+test("a goal call in flight when the bot agrees to move chose without the move: its goal ends before a work request, and the next is told of the move", async (t) => {
+  const { events, planner, action, village } = moverAgent(t, { pending: false });
+  const release = planner.hold();
+  planner.reply(BASE_GOAL, { objective: "I'll look around the swamp.", for: "exploring" });
+  action.reply({ done: "seen the swamp" });
+  await until(() => planner.requests.length >= 1);
+  village.move.notePending("mover", "Dirk", false);
+  release();
+  await until(() => endRows(events).length >= 1);
+  assert.equal(endRows(events)[0]?.ended, "move-agreed");
+  await until(() => planner.requests.length >= 2);
+  assert.match(planner.requests[1]?.[1]?.content ?? "", /move beside "Dirk" as you agreed/u);
+});
+
+test("an own goal ends on the yes, a talk about the move included; a trading goal, an errand, a trade's hand-off, a situation and the move's own work keep their course", () => {
   const goal = { text: "explore the hills", requester: null, purpose: "exploring" } as const;
   const situation = newWork(goal, null, { id: "s1", info: { kind: "hungry" } } as never);
   const moveWork = Object.assign(newWork(goal), { move: "Dirk" });
   const rows = [
     ["own goal", newWork(goal)],
+    ["the move's own talk", newWork({ text: "heading over to Dirk to share a plot", requester: null, purpose: "socialising" })],
     ["order", newWork({ ...goal, requester: "Steve" })],
     ["trading goal", newWork({ ...goal, purpose: "trading" })],
     ["errand", newWork({ ...goal, needErrand: { needId: "n1", poster: "Dirk" } } as never)],
@@ -703,7 +719,7 @@ test("only the bot's own goal begun before the yes ends on it: an order, a tradi
   ] as const;
   const village = { pendingMove: () => null, moveMade: () => null, moveAgreed: () => ({ partner: "Dirk", at: Number.POSITIVE_INFINITY }) };
   const ended = rows.filter(([, work]) => endForMove(village, work, () => undefined)).map(([name]) => name);
-  assert.deepEqual(ended, ["own goal"]);
+  assert.deepEqual(ended, ["own goal", "the move's own talk"]);
   assert.equal(endForMove({ ...village, moveAgreed: () => ({ partner: "Dirk", at: 0 }) }, newWork(goal), () => undefined), false, "a goal chosen after the yes runs");
 });
 
@@ -712,9 +728,10 @@ for (const row of [
   { name: "the host of a move agreed during its own goal keeps that goal", pending: false, during: (village: VillageHand) => village.move.notePending("host", "Dirk", false) },
   { name: "a move agreed and cancelled before the step's end ends no goal", pending: false, during: (village: VillageHand) => { village.move.notePending("mover", "Dirk", false); village.moveEnded("Dirk"); } },
   { name: "a move noted before a restart ends no goal: the goal was chosen with it", pending: true, during: () => undefined },
+  { name: "a mover whose partner is offline at the step's end keeps its goal: no goal call could be told of the move", pending: false, online: false, during: (village: VillageHand) => village.move.notePending("mover", "Dirk", false) },
 ]) {
   test(row.name, async (t) => {
-    const { events, planner, action, village, runtime } = moverAgent(t, { pending: row.pending });
+    const { events, planner, action, village, runtime } = moverAgent(t, { pending: row.pending, online: row.online ?? true });
     onNavigates(runtime, () => row.during(village));
     planner.reply(BASE_GOAL);
     action.reply(goStep(3), { done: "seen enough" });
