@@ -79,7 +79,8 @@ test("a small home for another is finished by the steps its results name: build,
 });
 
 test("the missing door, sign or both are added at its door, whether the step names the player, no one, the asker or says own", async () => {
-  const cases: readonly { readonly name: string; readonly has: Bag; readonly gets: Bag; readonly step: unknown; readonly requester?: string }[] = [
+  const cases: readonly { readonly name: string; readonly has: Bag; readonly gets: Bag; readonly step: unknown; readonly requester?: string; readonly far?: true }[] = [
+    { name: "far from it, the house not loaded: the bot walks back first", has: [], gets: [DOOR_ITEM, SIGN], step: AT, far: true },
     { name: "door missing, for named", has: [], gets: [DOOR_ITEM], step: { ...AT, for: "newcomer" } },
     { name: "the name in another letter case", has: [], gets: [DOOR_ITEM], step: { ...AT, for: "Newcomer" } },
     { name: "sign missing", has: [DOOR_ITEM], gets: [SIGN], step: AT },
@@ -87,12 +88,17 @@ test("the missing door, sign or both are added at its door, whether the step nam
     { name: "own true: the record wins", has: [], gets: [DOOR_ITEM, SIGN], step: { ...AT, own: true } },
     { name: "another player's order with no for", has: [], gets: [DOOR_ITEM, SIGN], step: AT, requester: "Tom" },
   ];
-  for (const { name, has, gets, step, requester } of cases) {
+  for (const { name, has, gets, step, requester, far } of cases) {
     const { runtime, context, memory } = await builtForNewcomer(...has);
     const held = boxes(runtime);
+    if (far) {
+      unloadedWhenFar(runtime);
+      farAway(runtime);
+    }
     give(runtime, DIRT, ...gets);
     const done = await runStep(stepSchema.parse(step), fresh(context, { ...(requester !== undefined && { requester }) }));
     assert.equal(done.status, "done", `${name}: ${detailOf(done)}`);
+    assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), far === true, `${name}: walked`);
     assert.ok(detailOf(done).startsWith(THEIRS), `${name}: ${detailOf(done)}`);
     assert.equal(theirRecord(memory.places)?.house?.hung, true, name);
     assert.deepEqual(signLines(runtime), [...has, ...gets].includes(SIGN) ? ["newcomer"] : [], name);
@@ -130,44 +136,37 @@ test("after a restart the home for another is still finished, and then said to b
   assertNotTheBots(runtime, later.context);
 });
 
-test("a cell refused while its door is added keeps the house, and the same step finishes it", async () => {
-  const { runtime, context } = await builtForNewcomer();
-  give(runtime, DIRT, DOOR_ITEM, SIGN);
-  const held = boxes(runtime);
-  refusePart(runtime, 1);
-  const refused = failed(await runStep(AT, fresh(context)));
-  assert.ok(refused.endsWith(`; ${AGAIN.replace(`"z":2`, `"z":2,"facing":"north"`)} resumes it`), refused);
-  const done = await runStep(repeatedStep(refused), fresh(context));
-  assert.equal(done.status, "done", detailOf(done));
-  assert.equal(boxes(runtime), held, "no second house");
-});
-
-test("far from the home for another, the bot walks back before it adds the door and the sign", async () => {
-  const { runtime, context } = await builtForNewcomer();
-  unloadedWhenFar(runtime);
-  farAway(runtime);
-  give(runtime, DIRT, DOOR_ITEM, SIGN);
-  const done = await runStep(AT, fresh(context));
-  assert.equal(done.status, "done", detailOf(done));
-  assert.ok(runtime.submitted.some((call) => call.tool === "navigate"), "it walked");
-  assert.deepEqual(signLines(runtime), ["newcomer"]);
-});
-
-test("cancelled while its door is added: stopped, and the record still leads the next step to the house", async () => {
-  const { runtime, context } = await builtForNewcomer();
-  give(runtime, DIRT, DOOR_ITEM, SIGN);
-  const held = boxes(runtime);
-  const controller = new AbortController();
+/** Aborts `controller` at the next call of `tool`; the runtime answers as before. */
+function abortAt(runtime: FakeRuntime, tool: string, controller: AbortController) {
   const submit = runtime.submit.bind(runtime);
-  runtime.submit = (tool, input) => {
-    if (tool === "build_structure") controller.abort();
-    return submit(tool, input);
+  runtime.submit = (name, input) => {
+    if (name === tool) controller.abort();
+    return submit(name, input);
   };
-  assert.equal((await runStep(AT, { ...context, signal: controller.signal })).status, "stopped");
-  runtime.submit = submit;
-  const done = await runStep(AT, fresh(context));
-  assert.equal(done.status, "done", detailOf(done));
-  assert.equal(boxes(runtime), held);
+  return () => { runtime.submit = submit; };
+}
+
+test("a door step cut by a refused cell or a cancel keeps the house, and the next step finishes it", async () => {
+  for (const cut of ["refused", "cancelled"] as const) {
+    const { runtime, context } = await builtForNewcomer();
+    give(runtime, DIRT, DOOR_ITEM, SIGN);
+    const held = boxes(runtime);
+    let next = AT;
+    if (cut === "refused") {
+      refusePart(runtime, 1);
+      const refused = failed(await runStep(AT, fresh(context)));
+      assert.ok(refused.endsWith(`; ${AGAIN.replace(`"z":2`, `"z":2,"facing":"north"`)} resumes it`), refused);
+      next = repeatedStep(refused);
+    } else {
+      const controller = new AbortController();
+      const restore = abortAt(runtime, "build_structure", controller);
+      assert.equal((await runStep(AT, { ...context, signal: controller.signal })).status, "stopped");
+      restore();
+    }
+    const done = await runStep(next, fresh(context));
+    assert.equal(done.status, "done", `${cut}: ${detailOf(done)}`);
+    assert.equal(boxes(runtime), held, `${cut}: no second house`);
+  }
 });
 
 // Two homes 6 blocks apart, as the game's refusal placed them: the half-built one must not take the other's door.
@@ -257,31 +256,33 @@ test("a staged house with no claim sign yet is not called finished: the step it 
   }
 });
 
-test("cancelled on the walk to see a far staged house: stopped, nothing built", async () => {
-  const { runtime, context } = await builtStaged("steve", SIGN);
-  unloadedWhenFar(runtime);
-  farAway(runtime);
-  const controller = new AbortController();
-  const submit = runtime.submit.bind(runtime);
-  runtime.submit = (tool, input) => {
-    if (tool === "navigate") controller.abort();
-    return submit(tool, input);
-  };
-  const sent = builds(runtime).length;
-  assert.equal((await runStep(STAGED_AT, { ...context, signal: controller.signal })).status, "stopped");
-  assert.equal(builds(runtime).length, sent);
-});
-
-test("a far staged house that cannot be walked to, or whose blocks cannot be read, names the step that tries again, never another site", async () => {
+test("a far staged house seen no further (cancel, no way, no read, a cell gone): nothing built, and no other site unless it does not stand", async () => {
   const step = `{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"for":"steve"}`;
-  const far = await builtStaged("steve", SIGN);
-  unloadedWhenFar(far.runtime);
-  farAway(far.runtime);
-  far.runtime.failNext.navigate = { error: "[NO_PATH] no way there" };
-  const walk = failed(await runStep(STAGED_AT, fresh(far.context)));
-  assert.match(walk, /^could not reach the site of a small medieval house at x=0 y=64 z=2: /u);
-  assert.ok(walk.endsWith(`; ${step} tries again`), walk);
-  const unread = await builtStaged("steve", SIGN);
-  unread.runtime.blocksIn = async () => { throw new Error("[SIM] read failed"); };
-  assert.equal(failed(await runStep(STAGED_AT, fresh(unread.context))), `the blocks of the site of a small medieval house at x=0 y=64 z=2 could not all be read: ${step} tries again`);
+  for (const cut of ["cancelled", "no way", "no read", "a cell gone"] as const) {
+    const { runtime, context } = await builtStaged("steve", SIGN);
+    unloadedWhenFar(runtime);
+    farAway(runtime);
+    const controller = new AbortController();
+    const read = runtime.blocksIn.bind(runtime);
+    let restore = () => { runtime.blocksIn = read; };
+    if (cut === "cancelled") restore = abortAt(runtime, "navigate", controller);
+    if (cut === "no way") runtime.failNext.navigate = { error: "[NO_PATH] no way there" };
+    if (cut === "no read") runtime.blocksIn = async () => { throw new Error("[SIM] read failed"); };
+    if (cut === "a cell gone") runtime.world.set(wallCell(), "air");
+    const sent = builds(runtime).length;
+    const result = await runStep(STAGED_AT, { ...context, signal: controller.signal });
+    assert.equal(builds(runtime).length, sent, cut);
+    if (cut === "cancelled") assert.equal(result.status, "stopped", cut);
+    if (cut === "no way") {
+      assert.match(failed(result), /^could not reach the site of a small medieval house at x=0 y=64 z=2: /u, cut);
+      assert.ok(failed(result).endsWith(`; ${step} tries again`), failed(result));
+    }
+    if (cut === "no read") assert.equal(failed(result), `the blocks of the site of a small medieval house at x=0 y=64 z=2 could not all be read: ${step} tries again`, cut);
+    if (cut === "a cell gone") {
+      assert.match(failed(result), /overlaps /u, cut);
+      continue;
+    }
+    restore();
+    assert.equal(detailOf(await runStep(STAGED_AT, fresh(context))), "the small medieval house for steve at x=0 y=64 z=2 is already finished: nothing was built", `${cut}: the step again`);
+  }
 });
