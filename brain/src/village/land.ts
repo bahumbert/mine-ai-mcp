@@ -172,7 +172,7 @@ export function landBoxes(areas: readonly ProtectedArea[], self: string, dimensi
   const land = villageLand(areas, self, dimension, door);
   const boxes: LandBox[] = land.map((plot) => ({ ...contactBox(plot), house: false }));
   for (const area of areas) {
-    if (area.village !== true || area.plot !== undefined || !sameDimension(area, dimension)) continue;
+    if (!isMemberRow(area) || area.plot !== undefined || !sameDimension(area, dimension)) continue;
     if (boxes.some((box) => sameCentre(box.min, area.min) && sameCentre(box.max, area.max))) continue;
     const box: PlotBox = { min: area.min, max: area.max };
     if (land.some((plot) => meetsPlot(box, plot))) boxes.push({ min: area.min, max: area.max, house: true });
@@ -203,9 +203,10 @@ export function onVillageLand(areas: readonly ProtectedArea[], self: string, dim
   return villageLand(areas, self, dimension, door).some((plot) => isVillagePlot(areas, plot)) || landBoxes(areas, self, dimension, door).some((box) => box.house);
 }
 
-/** Whether a plot is a village row (its stored row carries the village flag). */
+/** Whether a plot is a village row (its stored row carries the village flag, and it is no neighbour's). */
 export function isVillagePlot(areas: readonly ProtectedArea[], plot: Plot): boolean {
-  return rowOf(areas, plot.regionId)?.village === true;
+  const row = rowOf(areas, plot.regionId);
+  return row !== undefined && isMemberRow(row);
 }
 
 /** The stored row of a region id, or undefined when none has it. */
@@ -220,7 +221,7 @@ function rowOf(areas: readonly ProtectedArea[], regionId: number): ProtectedArea
 export function villageMembers(areas: readonly ProtectedArea[], self: string): string[] {
   const members: string[] = [];
   for (const area of areas) {
-    if (area.village !== true || sameOwner(area.owner, self) || (area.plot !== undefined && area.plot.kind !== "home")) continue;
+    if (!isMemberRow(area) || sameOwner(area.owner, self) || (area.plot !== undefined && area.plot.kind !== "home")) continue;
     if (!members.some((member) => sameOwner(member, area.owner))) members.push(area.owner);
   }
   return members;
@@ -231,7 +232,7 @@ export function landRows(areas: readonly ProtectedArea[], self: string, dimensio
   const plots: Plot[] = [];
   for (const area of areas) {
     const plot = plotOf(area);
-    if (plot !== undefined && sameDimension(area, dimension) && (sameOwner(area.owner, self) || area.village === true)) plots.push(plot);
+    if (plot !== undefined && sameDimension(area, dimension) && (sameOwner(area.owner, self) || isMemberRow(area))) plots.push(plot);
   }
   return plots.sort(byRegionId);
 }
@@ -339,6 +340,25 @@ export function isDoorRow(area: ProtectedArea, door: Position): boolean {
  */
 export function isHeldByAnother(areas: readonly ProtectedArea[], door: Position, owner: string, dimension: string): boolean {
   return areas.some((area) => area.village === true && !sameOwner(area.owner, owner) && sameDimension(area, dimension) && isDoorRow(area, door));
+}
+
+/**
+ * `areas` with each village row of a neighbour marked and no other (spec players-in-villages D1): a new object only where
+ * the mark changes. The land readers above skip a marked row; the row stays, so nothing of it is dug or built over.
+ */
+export function markNeighbours(areas: readonly ProtectedArea[], isNeighbour: (owner: string) => boolean): ProtectedArea[] {
+  return areas.map((area) => {
+    const marked = area.village === true && isNeighbour(area.owner);
+    if (marked === (area.neighbour === true)) return area;
+    if (marked) return { ...area, neighbour: true };
+    const { neighbour: _, ...row } = area;
+    return row;
+  });
+}
+
+/** Whether a row is a village row the land counts: not a neighbour's. */
+function isMemberRow(area: ProtectedArea): boolean {
+  return area.village === true && area.neighbour !== true;
 }
 
 /** Whether a row's box holds a point (the door), in all three axes. */

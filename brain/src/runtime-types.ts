@@ -25,6 +25,8 @@ export interface ProtectedArea {
   readonly village?: boolean;
   /** A seen row (collaboration S1c): the zone pass saw this plot or box, it is not the bot's own claim; absent on an ordinary row. */
   readonly seen?: true;
+  /** A village row of a neighbour, a player no member said yes to (spec players-in-villages D1). The brain's mark: never stored, never sent. */
+  readonly neighbour?: true;
 }
 
 export interface AreaRequest {

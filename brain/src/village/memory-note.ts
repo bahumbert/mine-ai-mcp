@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import type { Position } from "../runtime-client.ts";
+import type { PlayerWord } from "./player-words.ts";
 
 /** A village move the bot agreed to: the partner, its role, the door of the home (null until known), wall time (ISO). */
 export interface VillageMove {
@@ -32,11 +33,17 @@ export interface VillageNote {
   readonly away?: Readonly<Record<string, string>>;
   /** The partners this bot stopped waiting for, gone for good: one added back reads it and drops its side of the move. */
   readonly gaveUp?: readonly string[];
+  /** The words said of players (spec players-in-villages D2); absent: none was ever kept, so an older world's members are read first. */
+  readonly players?: readonly PlayerWord[];
+  /** The names seen in the game while they were no agent: what makes one a player (D1). */
+  readonly seenPlayers?: readonly string[];
+  /** The names that were agents: never players, also after they leave the roster. */
+  readonly knownAgents?: readonly string[];
 }
 
 /** A stored note as the state recall gives back: without the memory's kind, an absent field left out. */
-export function villageNoteOf({ pending, refusedBy, away, gaveUp }: VillageNote): VillageNote {
-  return { pending, refusedBy, ...(away !== undefined && { away }), ...(gaveUp !== undefined && { gaveUp }) };
+export function villageNoteOf({ pending, refusedBy, away, gaveUp, players, seenPlayers, knownAgents }: VillageNote): VillageNote {
+  return { pending, refusedBy, ...(away !== undefined && { away }), ...(gaveUp !== undefined && { gaveUp }), ...(players !== undefined && { players }), ...(seenPlayers !== undefined && { seenPlayers }), ...(knownAgents !== undefined && { knownAgents }) };
 }
 
 /** The note as a memory of kind "village" (the latest note wins). */
@@ -54,6 +61,9 @@ export const villageMemorySchema = z.object({
   refusedBy: z.object({ partner: z.string().min(1), at: z.string().min(1), yes: z.number().int().min(0).optional(), no: z.number().int().min(0).optional() }).nullable(),
   away: z.record(z.string(), z.string().min(1)).optional(),
   gaveUp: z.array(z.string().min(1)).optional(),
+  players: z.array(z.object({ name: z.string().min(1), answer: z.enum(["yes", "no", "declined", "unanswered"]), at: z.string().min(1), built: z.literal(true).optional() })).optional(),
+  seenPlayers: z.array(z.string().min(1)).optional(),
+  knownAgents: z.array(z.string().min(1)).optional(),
 });
 
 /** The village note as the sentences the model reads (spec D4): the move agreed, and the last refusal. */
