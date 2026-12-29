@@ -117,7 +117,7 @@ export class AgentMemory {
   /** The last claim read failed: the next failure is not logged again until a read works. */
   private claimsReadFailing = false;
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
-  private lastPosition: FarmReading | null = null; private readonly areaRefresh: AreaRefresh;
+  private lastPosition: FarmReading | null = null; readonly areaRefresh: AreaRefresh; // the village part tells it of rows marked in place
 
   // The body is given the standing wall: a build of this bot keeps it, so its routes never dig it (plan 2026-12-23-collab-s5-walls Task 24).
   constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body, onAreasChanged: () => void = () => undefined) { this.areaRefresh = new AreaRefresh(options.log, onAreasChanged); body.wallCells = () => this.wallStandingCells(); }

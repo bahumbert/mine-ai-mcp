@@ -135,7 +135,9 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
     if (sameOwner(area.owner, context.requester ?? "")) return await releaseArea(context, regionId);
     return { status: "failed", detail: `that is ${JSON.stringify(area.owner)}'s land, seen from a sign: only ${JSON.stringify(area.owner)} may open it` };
   }
-  // A village row is another member's house or farm on the shared land: it stays protected whoever asks.
+  // A village row is another member's house or farm on the shared land: it stays protected whoever asks. A neighbour's
+  // (players-in-villages D1) is a player's house beside the land, who is no member.
+  if (area?.neighbour === true) return { status: "failed", detail: `that is a house of ${JSON.stringify(area.owner)}, who is no member of your village: it stays protected` };
   if (area?.village === true && !sameOwner(area.owner, context.self ?? "")) {
     const what = area.plot?.kind === "warehouse" ? "a warehouse" : "a house or farm";
     return { status: "failed", detail: `that is ${what} of ${JSON.stringify(area.owner)} on your shared land: it stays protected` };

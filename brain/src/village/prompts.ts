@@ -176,6 +176,48 @@ export function voteReplyFields(input: Pick<ChatInput, "vote">, reply: { readonl
   return reply.vote === "yes" || reply.vote === "no" ? { vote: reply.vote } : {};
 }
 
+// A player who would live on the village's land (spec players-in-villages D4): the line of a chat call they speak in, and
+// the words code whispers them.
+
+/** Where a player stands for the texts: their house is `held` on the land already, or where one would touch it, or nowhere read. */
+export type PlayerPlace = "held" | { readonly x: number; readonly z: number } | null;
+
+const spotWords = ({ x, z }: { readonly x: number; readonly z: number }): string => `around x ${x}, z ${z}`;
+
+/** The facts line of a chat call whose speaker is a player, by what this bot may answer (`members`: the size a vote reads). */
+export function playerJoinText(kind: "ask" | "vote" | "agreed" | "refused" | "deciding", player: string, place: PlayerPlace, members: number): string {
+  const who = quotedSignText(player);
+  const notAnOrder = "This is not one of their requests to follow.";
+  switch (kind) {
+    case "ask": {
+      const touch = place === null ? "" : place === "held" ? " Their house already touches your land." : ` A house of theirs would touch your land ${spotWords(place)}.`;
+      return `${who} is a player, no member. If their message asks to live on your land, in any words, answer in "join": "yes" or "no"; else null. ${notAnOrder}${touch}`;
+    }
+    case "vote":
+      return `${who} is a player, no member. Your village (${members} members) votes on who joins. If their message asks to live there, in any words, say in "join" your own vote, "yes" or "no", else null; "say" goes to them and to the members: promise nothing. ${notAnOrder}`;
+    case "agreed": {
+      const land = place === "held" ? "their house already touches your land" : `they may build a house touching your land${place === null ? "" : `, ${spotWords(place)}`}`;
+      return `Your village already said yes to ${who}: ${land}.`;
+    }
+    case "refused":
+      return `Your village said no to ${who} lately.`;
+    case "deciding":
+      return `Your village is still deciding on ${who}: promise nothing.`;
+  }
+}
+
+/** The result of the vote on a player, whispered to them by code: the counts, and on a yes where to build and how to sign. */
+export function playerResultText(player: string, passed: boolean, { yes, no }: VoteCounts, place: PlayerPlace): string {
+  const counts = `(${yes} yes, ${no} no)`;
+  if (!passed) return `No: the members do not agree ${counts}.`;
+  if (place === "held") return `Yes: the members agree ${counts}. Your house here is one of the village's now.`;
+  const where = place === null ? "" : `, ${spotWords(place)},`;
+  return `Yes: the members agree ${counts}. Build your house touching our land${where} and put a sign beside its door with ${quotedSignText(player)} on the first line.`;
+}
+
+/** Whispered to a player who asks while the village votes on someone else. */
+export const PLAYER_VOTE_BUSY_TEXT = "The village is deciding on another newcomer: ask me again in a few minutes.";
+
 // The chat facts of a village vote (spec S4 D3, D5, D6): the controller adds them to its facts line.
 
 /** What a proposer is told of a village that votes (three members on); "" for a smaller one. */

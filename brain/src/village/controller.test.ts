@@ -407,6 +407,19 @@ test("a member is offered no free house to build while only members are in game"
   assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, undefined, "no player who is no member could take a house");
 });
 
+test("a neighbour whose house stands beside the land is no outsider a free house is built for", async () => {
+  const world = new World(["Ayla", "Theo"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Theo: 90 }, tastes: BUILDER });
+  holdsVillageHome(ayla, 50, "Theo", THEO_DOOR);
+  villager(world, "Theo", { door: THEO_DOOR, rates: { Ayla: 90 } });
+  ayla.controller.load(null);
+  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, players: [...ayla.runtime.snapshot.players, { username: "Tester", position: { x: 3, y: 64, z: 3 } }] };
+  await ayla.controller.atStatus(ayla.snapshot());
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, { standing: 0 }, "a player with no house could take one");
+  holdsVillageHome(ayla, 60, "Tester", { x: -21, y: 64, z: 0 });
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot())?.buildFree, undefined);
+});
+
 test("the free house offer ends, and the invitation stays, at the next status once a second player who is no member leaves the game", () => {
   const { ayla } = inviting({ strangers: ["Nia"] });
   ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);

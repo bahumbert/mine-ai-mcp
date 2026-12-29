@@ -9,6 +9,7 @@ import { offersOf, RoomSurvey } from "../land/room-survey.ts";
 import { LandSurvey } from "../land/survey.ts";
 import type { GoalInput } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { surveyFor } from "../building/site-survey.ts";
 import { searchShelter } from "../shelter/dig-in.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { markNeighbours } from "../village/neighbour-mark.ts";
@@ -91,6 +92,16 @@ test("rows the bot holds with a neighbour's mark read the same from the runtime:
 function memoryOver(runtime: FakeRuntime, onAreasChanged: () => void = () => undefined): AgentMemory {
   return new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING), onAreasChanged);
 }
+
+test("rows marked in place drop the home survey and the land survey, as a changed read does", () => {
+  const runtime = new FakeRuntime();
+  let changes = 0;
+  const memory = memoryOver(runtime, () => { changes += 1; });
+  const held = surveyFor(runtime, () => undefined);
+  memory.areaRefresh.changed(runtime);
+  assert.notEqual(surveyFor(runtime, () => undefined), held);
+  assert.equal(changes, 1);
+});
 
 test("a row the runtime writes is in the next prompt and in the shelter search; a row it drops is in neither, and the next shelter spot is outside the row", async () => {
   const runtime = new FakeRuntime();
