@@ -11,7 +11,7 @@ const DONE = { done: "that is all" };
 const CARRIED_BED = [{ name: "white_bed", count: 1, families: ["bed"] }];
 const BEDTIME = { inventory: CARRIED_BED, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1, sleeping: false } } satisfies Partial<BotSnapshot>;
 const notOffered = (reason: string) => ` Your last answer {"skill":"dig_shelter"} was not offered: dig an emergency shelter here: ${reason}. Choose one of the options listed above.`;
-const NOT_OFFERED_FOR_THE_BED = notOffered("sleep digs its own shelter for your carried bed where one is needed");
+const NOT_OFFERED_FOR_THE_BED = notOffered("sleep digs its own shelter for your carried bed where one is needed and the ground allows");
 
 const prompt = (h: ReturnType<typeof setup>, call: number): string => h.action.requests[call]?.at(-1)?.content ?? "";
 const records = (h: ReturnType<typeof setup>, event: string) => h.situations().filter((entry) => entry.event === event);
@@ -31,7 +31,7 @@ test("a hidden dig at bedtime is asked again with its reason, and the sleep then
     const [refused, ...others] = records(h, "refused");
     assert.deepEqual(others, []);
     assert.equal(refused!.choiceForm, '{"skill":"dig_shelter"}');
-    assert.equal(refused!.reason, "dig an emergency shelter here: sleep digs its own shelter for your carried bed where one is needed");
+    assert.equal(refused!.reason, "dig an emergency shelter here: sleep digs its own shelter for your carried bed where one is needed and the ground allows");
     assert.equal(refused!.eventId, records(h, "raised")[0]!.eventId);
     assert.equal(records(h, "decided")[0]!.choiceForm, '{"skill":"sleep"}');
     assert.equal(prompt(h, 0).includes("was not offered"), false, "the first request is as before");

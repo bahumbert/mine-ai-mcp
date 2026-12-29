@@ -17,6 +17,6 @@ export class UnconfirmedDigs {
   stop(changes: number): string | null {
     if (this.#row < UNCONFIRMED_DIG_LIMIT || changes !== this.#changes) return null;
     return `${DIG_NOT_CONFIRMED} ${this.#row} digs in a row were not confirmed by the server, so no more are tried: ` +
-      `the blocks are still there. Work somewhere else.`;
+      `the blocks are still there. Work somewhere else`;
   }
 }

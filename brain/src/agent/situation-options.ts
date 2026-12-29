@@ -174,7 +174,7 @@ const NO_TRIP_OUTCOMES = { trips: 0, died: 0 };
  * Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. The model reads it on the options
  * line too: with the dig only absent there, a bot with a bed asked for one first (cj1d minute 27.2, 2026-12-29).
  */
-const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed";
+const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed and the ground allows";
 export const BED_DIG_WITHHELD = `${SHELTER_OPTION_LABEL}: ${BED_DIG_REASON}`;
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";

@@ -160,7 +160,7 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
       continue;
     }
     // A whole pass that moved nothing for want of confirmations is no leveling.
-    if (unconfirmed.total > 0 && moves <= left) return groundRefused(unconfirmedStop(levelRun, unconfirmed.reason()));
+    if (unconfirmed.total > 0 && moves <= left) return groundRefused({ status: "failed", detail: `leveling ${named} moved nothing: ${unconfirmed.nothingMoved(leftInAll)}${remadeClause(remadeNotes)}` });
     options.report?.({ moved: go.plan.dug - left + go.plan.filled, left: leftInAll, ...(go.part !== undefined && { rest: go.part.rest, part: go.part.zone }) });
     return { status: "done", detail: `${leveledDetail(named, go.plan, left, leftInAll, unconfirmed)}${pitNote}${remadeClause(remadeNotes)}` };
   }

@@ -405,11 +405,13 @@ test("leveling goes on around a cell it may not dig, and says so", async () => {
   assert.equal(builds(runtime).length, 2, "the batch after the refused one still ran");
 });
 
-/** A layer's answer when the server confirmed none of its `count` digs, after `dug` blocks it did confirm. */
-function unconfirmedBuild(count: number, dug = 0) {
-  const detail = "dirt there could not be cleared: [DIG_NOT_CONFIRMED] The server did not confirm removal after the dig. Inspect the target before retrying.";
-  const refused = refusedBuild(Array.from({ length: count }, (_, x) => ({ x, y: 65, z: 0, detail, cause: "placement" })));
-  return { ...refused, result: { ...refused.result, structure: { ...(refused.result.structure as object), dug } } };
+/** A layer's answer: `count` cells refused, `unconfirmed` of them digs the server did not confirm, after `dug` it did. */
+function unconfirmedBuild(count: number, dug = 0, unconfirmed = count) {
+  // The runtime names four cells of a group, whatever refused the others.
+  const named = Array.from({ length: Math.min(count, 4) }, (_, x) => ({ x, y: 65, z: 0, detail: "movement policy prohibits breaking this block" }));
+  const refused = refusedBuild(named);
+  const structure = refused.result.structure as { readonly left: readonly object[] };
+  return { ...refused, result: { ...refused.result, structure: { ...structure, dug, left: [{ ...structure.left[0], count }], ...(unconfirmed > 0 && { unconfirmed }) } } };
 }
 
 /** A column of dirt `height` layers high over each of `columns` cells, with a shovel: each layer is one build. */
@@ -432,13 +434,27 @@ function answerBuilds(runtime: FakeRuntime, answer: (nth: number) => ReturnType<
 
 const flatTall = (runtime: FakeRuntime) => runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 }), contextFor(runtime));
 
-test("layers whose digs the server never confirms end the leveling after eight cells, saying so (cj1c 2026-12-29)", async () => {
-  const runtime = tallDirt(4, 6);
-  answerBuilds(runtime, () => unconfirmedBuild(4));
+/** Each leveling whose unconfirmed digs fail it: the zone, what a layer answers, the builds sent, the failure. */
+const UNCONFIRMED_FAILURES = [
+  { title: "layers whose digs the server never confirms end the leveling after eight cells, saying so (cj1c 2026-12-29)", columns: 4, height: 6, layer: () => unconfirmedBuild(4), sent: 2, detail: /^leveling stopped at 2\/6: \[DIG_NOT_CONFIRMED\] the server confirmed none of the last 8 digs/u },
+  { title: "a leveling that moved nothing because no dig was confirmed is failed, not done", columns: 2, height: 2, layer: () => unconfirmedBuild(2), sent: 2, detail: /^leveling .+ moved nothing: \[DIG_NOT_CONFIRMED\] 4 of the 4 cells left are digs the server did not confirm/u },
+  { title: "a leveling that moved nothing says how many of the cells left were unconfirmed digs", columns: 4, height: 2, layer: () => unconfirmedBuild(4, 0, 1), sent: 2, detail: /moved nothing: \[DIG_NOT_CONFIRMED\] 2 of the 8 cells left are digs/u },
+];
+for (const { title, columns, height, layer, sent, detail } of UNCONFIRMED_FAILURES) test(title, async () => {
+  const runtime = tallDirt(columns, height);
+  answerBuilds(runtime, layer);
   const result = await flatTall(runtime);
-  assert.equal(builds(runtime).length, 2);
+  assert.equal(builds(runtime).length, sent);
   assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /^leveling stopped at 2\/6: \[DIG_NOT_CONFIRMED\] the server confirmed none of the last 8 digs/u);
+  assert.match(result.status === "failed" ? result.detail : "", detail);
+});
+
+test("cells refused for another reason do not end the leveling, however many", async () => {
+  const runtime = tallDirt(4, 6);
+  answerBuilds(runtime, (nth) => (nth < 5 ? unconfirmedBuild(4, 0, 0) : undefined));
+  const result = await flatTall(runtime);
+  assert.equal(builds(runtime).length, 6);
+  assert.equal(result.status, "done");
 });
 
 test("a layer that digs something starts the unconfirmed count again, and the rest is leveled", async () => {
@@ -448,14 +464,6 @@ test("a layer that digs something starts the unconfirmed count again, and the re
   assert.equal(builds(runtime).length, 6);
   assert.equal(result.status, "done");
   assert.match(result.status === "done" ? result.detail : "", /dug 9, filled 0 \(left 15 cells it may not dig, leveled around; 15 of them the server did not confirm: \[DIG_NOT_CONFIRMED\]\)$/u);
-});
-
-test("a leveling that moved nothing because no dig was confirmed is failed, not done", async () => {
-  const runtime = tallDirt(2, 2);
-  answerBuilds(runtime, () => unconfirmedBuild(2));
-  const result = await flatTall(runtime);
-  assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /^leveling stopped at 2\/2: \[DIG_NOT_CONFIRMED\] the server confirmed none of the last 4 digs/u);
 });
 
 /** A square of `side` columns from 0,0 at y 64 under the block budget with no `part`, as a house or farm site is leveled. */

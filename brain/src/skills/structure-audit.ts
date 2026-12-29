@@ -1,5 +1,6 @@
 // What a `build_structure` audit says: the cells it refused and why cells were left.
 import { z } from "zod";
+import { DIG_NOT_CONFIRMED } from "#src/world/unconfirmed-digs.ts";
 import { errorCode } from "../runtime-client.ts";
 
 export type Cell = { readonly x: number; readonly y: number; readonly z: number };
@@ -61,6 +62,8 @@ const leftGroupsSchema = z.object({ structure: z.object({ left: z.array(z.object
  */
 export function endedForWantOfRoute(error: string | null | undefined, result: Readonly<Record<string, unknown>> | undefined): boolean {
   if (error === undefined || error === null || !(error.startsWith("[BUILD_STOPPED]") || error.startsWith("[BUILD_INCOMPLETE]"))) return false;
+  // Cells not tried after unconfirmed digs read `not_reached`: asked again, the server leaves the same digs unanswered.
+  if (error.includes(DIG_NOT_CONFIRMED)) return false;
   const parsed = leftGroupsSchema.safeParse(result);
   if (!parsed.success) return false;
   return parsed.data.structure.left.some((group) => group.reason === "not_reached" || group.named.some((cell) => cell.cause === "route"));
@@ -120,16 +123,14 @@ export function leftReasons(result: Readonly<Record<string, unknown>> | undefine
   return parsed.success ? parsed.data.structure.left.map(({ count, reason }) => `${count} ${reason.replaceAll("_", " ")}`) : [];
 }
 
-/**
- * What a build that left cells refused says of one refusal: the cells of the `refused` groups a named detail of which
- * holds `code`, and whether the build changed any block.
- */
-export function refusedWith(result: Readonly<Record<string, unknown>> | undefined, code: string): { readonly count: number; readonly changed: boolean } {
-  const cells = refusedAuditSchema.safeParse(result);
-  const audit = structureAuditSchema.safeParse(result);
-  if (!cells.success || !audit.success) return { count: 0, changed: false };
-  const held = cells.data.structure.left.filter((group) => group.reason === "refused" && group.named.some((cell) => cell.detail?.includes(code)));
-  return { count: held.reduce((sum, group) => sum + group.count, 0), changed: audit.data.structure.dug + audit.data.structure.placed > 0 };
+const unconfirmedAuditSchema = z.object({ structure: z.object({ placed: z.number(), dug: z.number(), unconfirmed: z.number().default(0) }) });
+
+/** What a build's audit says of its digs: the cells whose dig the server did not confirm, and whether it changed any block. */
+export function unconfirmedDigsOf(result: Readonly<Record<string, unknown>> | undefined): { readonly count: number; readonly changed: boolean } {
+  const parsed = unconfirmedAuditSchema.safeParse(result);
+  if (!parsed.success) return { count: 0, changed: false };
+  const { placed, dug, unconfirmed } = parsed.data.structure;
+  return { count: unconfirmed, changed: dug + placed > 0 };
 }
 
 /**

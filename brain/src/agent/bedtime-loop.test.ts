@@ -239,7 +239,7 @@ for (const kind of ["respawn"] as const) for (const change of ["fresh", "bed", "
       assert.equal(decided.choiceForm, '{"done":"carry on"}');
       assert.ok(decided.offeredForms?.includes('{"skill":"sleep"}'));
       assert.equal(inputs[1]!.snapshot.clock?.timeOfDay, 13_000);
-      assert.equal(decided.running, null); assert.deepEqual(decided.hidden, ["dig an emergency shelter here: sleep digs its own shelter for your carried bed where one is needed"]);
+      assert.equal(decided.running, null); assert.deepEqual(decided.hidden, ["dig an emergency shelter here: sleep digs its own shelter for your carried bed where one is needed and the ground allows"]);
       assert.ok(decided.options?.includes('carry on with "fresh work" (Alice hears what you decide)'));
       assert.equal(decided.weigh?.[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
       assert.equal(decided.weigh?.[4], "order from Alice");

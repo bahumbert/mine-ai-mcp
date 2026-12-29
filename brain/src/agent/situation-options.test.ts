@@ -82,7 +82,7 @@ function view(input: Input = {}) {
   });
 }
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
-const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed";
+const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed and the ground allows";
 const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
