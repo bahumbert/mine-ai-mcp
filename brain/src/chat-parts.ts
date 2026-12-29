@@ -9,7 +9,7 @@ import type { PromptPart } from "./prompt-budget.ts";
 import { historyPart, situationParts } from "./prompt-parts.ts";
 import { chestLines } from "./relations/chest-chat-lines.ts";
 import { requestsBlock } from "./relations/prompts.ts";
-import { needLine, villageFactsLine, villageOfferBlock, voteBlock } from "./village/prompts.ts";
+import { needLine, playerBlock, villageFactsLine, villageOfferBlock, voteBlock } from "./village/prompts.ts";
 
 /**
  * How far a heard line came from, when the server said so; past the talk range it says so too (owner 2026-10-18:
@@ -55,6 +55,8 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("village-offer", villageOfferBlock(input.village, input.vote)),
     // The speaker's village vote, where the open offer it replaces would be (spec 2026-12-23-collab-s4-votes D3).
     fixed("vote", voteBlock(input.vote)),
+    // A player speaker who is no member: what they may ask here, or where they stand (spec 2026-12-29-players-in-villages D4).
+    fixed("player-join", playerBlock(input.player)),
     // A member's need, by the message as the open offer is (spec 2026-12-23-collab-s2b-needs D5).
     fixed("need", needLine(input.need, input.relations?.refuses === true)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live

@@ -9,7 +9,7 @@ import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace, PlayerJoinInput } from "../mind.ts";
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
@@ -32,6 +32,7 @@ import { answerOnly } from "../village/answer-line.ts";
 import type { VillageController } from "../village/controller.ts";
 import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
 import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
+import { joinOnly } from "../village/player-talk.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
 
@@ -180,6 +181,8 @@ export interface HeardDecision {
   readonly need?: ShownNeed;
   /** The id of the village vote the call was shown, which alone a vote yes or no may answer. */
   readonly seenVoteId?: string;
+  /** What the call was shown of a player speaker, by whose kind a "join" yes or no is applied. */
+  readonly player?: PlayerJoinInput;
   /** The open trade with a bot speaker as it was before the model call; absent for a player and with no open trade. */
   readonly handMark?: HandMark;
 }
@@ -371,13 +374,13 @@ type CheckedReply = Pick<HeardDecision, "decision" | "checked">;
 
 /**
  * The chat tier's first answer as it goes on: its trades checked, then its order weighed. An answer to a chest ask, need,
- * vote or move takes on no order or trade of its own, a reply to a chest ask it may not lend for takes on no order, and a
- * second answer (a refused trade's line, a weighed order) is held to the same.
+ * vote, move or player's asking takes on no order or trade of its own, a reply to a chest ask it may not lend for takes on
+ * no order, and a second answer (a refused trade's line, a weighed order) is held to the same.
  */
 async function checkedReply(host: ChatRoutingHost, first: ChatDecision, input: ChatInput, village: ChatInput["village"], heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
   const { log } = host.options;
   const speaker = input.message.username;
-  const answersOnly = (reply: ChatDecision): ChatDecision => barredOnly(voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log), input.chest?.barred !== undefined, speaker, log);
+  const answersOnly = (reply: ChatDecision): ChatDecision => joinOnly(barredOnly(voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log), input.chest?.barred !== undefined, speaker, log), speaker, log);
   const traded = await withTradesChecked(host, answersOnly(first), input, heardAt);
   const weighed = await withOrderWeighed(host, { ...traded, decision: answersOnly(traded.decision) }, input, heard, heardAt);
   return { ...weighed, decision: answersOnly(weighed.decision) };
@@ -458,6 +461,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const chest = await host.relations?.chests?.shown(message.username, snapshot);
       const need = shownNeed(host.help, message.username, persona.preferences);
       const vote = shownVote(host.help, host.relations, message.username);
+      const player = host.village?.players.chatInput(message.username, snapshot);
       // The place a bot told in its line, for a request of it that the model writes from where it is not seen (task 8a2).
       const heardPlace = wordsCarryToBot(host, message.username) ? host.tradePlaces?.places.of(message.username) ?? null : null;
       const ownStock = await host.relations?.ownStock(snapshot);
@@ -465,7 +469,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       // Task 3b: a bot recorded as a member of her village (the share rule of order-consent `isMemberBot`, read from her own areas as the guard reads them) is named in the trust line.
       const otherAgents = host.options.otherAgents.names();
       const villagers = otherAgents.filter((name) => isMemberBot(name, { persona, otherAgents, areas: host.ownAreas() })).sort();
-      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), persona, message: heardMessage, ...(heardPlace !== null && { heardPlace }), ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...host.relations?.chatFields(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined), ...(village !== undefined && { village }) };
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), ...(player !== undefined && { player }), persona, message: heardMessage, ...(heardPlace !== null && { heardPlace }), ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...host.relations?.chatFields(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined || player?.kind === "answer"), ...(village !== undefined && { village }) };
       const handMark = isOtherAgent(host, message.username) ? host.relations?.handMark(message.username) ?? null : null;
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       const first = await mind.chat(input, host.runSignal());
@@ -473,7 +477,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       if (call.made) host.relations?.chests?.heard(chest?.ask);
       const { decision, checked } = await checkedReply(host, first, input, village, heard, heardAt);
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }), ...(player !== undefined && { player }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {

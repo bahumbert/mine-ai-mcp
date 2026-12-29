@@ -130,11 +130,12 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 }
 
 /**
- * Counts what the line says of my requests, and its answer to an offer, chest ask, need or vote. Returns the decision as it
- * goes on from here: an accept the village code does not agree is said as nothing.
+ * Counts what the line says of my requests, and its answer to an offer, chest ask, need, vote or player's asking. Returns
+ * the decision as it goes on from here: an accept the village code does not agree is said as nothing, and a player's line
+ * another bot took is answered with nothing.
  */
 async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnType<typeof decideHeard>>>, speaker: string): Promise<ChatDecision> {
-  const { decision, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId } = chat;
+  const { decision, snapshot, villageSeenOfferId, chestAsk, need, seenVoteId, player } = chat;
   const { log } = host.options;
   const read = countedAnswers(decision);
   await host.relations?.answered(read, speaker);
@@ -161,7 +162,9 @@ async function countAnswers(host: HandleHost, chat: NonNullable<Awaited<ReturnTy
   if (barred?.lend === "no" && barred.why !== undefined) journalNoAsk(host, speaker, "lend", barred.why, "code");
   // A player's words on my own ask, or on what they lent me (spec 2026-12-23-collab-s2a-chests D10): no roll applies to them.
   if (answered.lent !== undefined) host.relations?.chests?.playerAnswered(speaker, answered.lent, chestAsk, answered.lentCounts);
-  return answered;
+  // A player who asks to live there (spec 2026-12-29-players-in-villages D4): the word or the vote, and what is left to say.
+  if (answered.join === undefined || player === undefined || host.village === undefined || host.village === null) return answered;
+  return { ...answered, say: (await host.village.players.apply(speaker, answered.join, answered.say, player)).say };
 }
 
 /**
@@ -371,7 +374,9 @@ function lineToSay(host: HandleHost, message: PlayerMessage, reply: { readonly d
   const { decision, unsaid } = reply;
   const village = host.village?.talk.speaking(unsaid, message.username, reply.villageSeenOfferId, snapshot) ?? { say: unsaid.say, whisper: false };
   const going = village.say === unsaid.say ? decision : heldBack(host, decision, message.username, reply.seenOfferId);
-  return { going, spoken: { ...going, say: village.say }, whisperTo: message.channel === "whisper" || village.whisper ? message.username : null };
+  // What answers a player's asking to live there is between the two: it is whispered, however they asked.
+  const whisper = message.channel === "whisper" || village.whisper || decision.join !== undefined;
+  return { going, spoken: { ...going, say: village.say }, whisperTo: whisper ? message.username : null };
 }
 
 /**

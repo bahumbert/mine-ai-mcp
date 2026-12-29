@@ -2,9 +2,10 @@
 // them, what its answer keeps or puts to the vote, and the result whispered to them. The model reads the line and says
 // yes or no; code keeps the word and tells it.
 import { sameOwner } from "../../../src/world/plots.ts";
+import { withoutOrder } from "../answer-reply.ts";
 import { sameDimension } from "../land/plots.ts";
 import { plotPlaces } from "../land/places.ts";
-import type { PlayerJoinInput } from "../mind.ts";
+import type { ChatDecision, PlayerJoinInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { VillageDeps } from "./controller.ts";
@@ -32,6 +33,20 @@ interface Untold {
   readonly player: string;
   readonly answer: "yes" | "no";
   readonly counts: ReturnType<typeof countAnswers>;
+}
+
+/**
+ * A reply that answers a player's asking is that answer and its words: it takes on no order, stop, trade, errand or
+ * village move (D4). Any other reply is returned as it is.
+ */
+export function joinOnly(decision: ChatDecision, speaker: string, log: (line: string) => void): ChatDecision {
+  if (decision.join === undefined) return decision;
+  const { village, ...rest } = decision;
+  const order = decision.route === "act" || decision.route === "later" || decision.route === "stop";
+  const answer = withoutOrder(rest, order);
+  if (answer === null && village === undefined) return decision;
+  log(`the line answers ${speaker}'s asking to live here (${decision.join}): no order, trade or move is taken from it${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
+  return answer ?? rest;
 }
 
 export class PlayerTalk {

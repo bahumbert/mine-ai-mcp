@@ -47,7 +47,11 @@ export function answerInstructions(asked: readonly string[] = []): string {
   // "lent" (a player's words on this bot's own chest ask) is named only for the call that asks it: every other prompt stays as it was.
   const [field, words] = asked.includes("lent") ? [`, "lent"`, `, "lent" what their message says to yours: "yes", "no", "stop" or numbers`] : ["", ""];
   const lend = asked.includes("lend") ? `"yes", "no", "stop" or numbers` : `"yes", "no" or "stop"`;
-  return `- "help", "vote", "lend"${field} (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" ${lend}${words}; null gives no answer.`;
+  // "join" (a player who would live there) asked alone is named alone: the player's line has 600 characters in all.
+  const [join, yesOrNo] = asked.includes("join") ? [`, "join"`, `"help", "vote" and "join"`] : ["", `"help" and "vote"`];
+  const toTheLine = `(before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "":`;
+  if (asked.length === 1 && asked[0] === "join") return `- "join" ${toTheLine} "yes" or "no"; null gives no answer.`;
+  return `- "help", "vote", "lend"${field}${join} ${toTheLine} ${yesOrNo} "yes" or "no", "lend" ${lend}${words}; null gives no answer.`;
 }
 
 /** A bot's land as the facts line shows it: its home (none, a temporary house or a real one), farms and pens. */
@@ -213,6 +217,24 @@ export function playerResultText(player: string, passed: boolean, { yes, no }: V
   if (place === "held") return `Yes: the members agree ${counts}. Your house here is one of the village's now.`;
   const where = place === null ? "" : `, ${spotWords(place)},`;
   return `Yes: the members agree ${counts}. Build your house touching our land${where} and put a sign beside its door with ${quotedSignText(player)} on the first line.`;
+}
+
+/** The line of a player speaker, with its feeling line right under it when there is one; "" when none is shown. */
+export function playerBlock(player: ChatInput["player"]): string {
+  if (player === undefined) return "";
+  return player.hint === undefined ? player.facts : `${player.facts}\n${player.hint}`;
+}
+
+/** Whether the call asks for "join": the lines that only state where a player stands ask nothing. */
+export function asksJoin(input: Pick<ChatInput, "player">): boolean {
+  const kind = input.player?.kind;
+  return kind === "ask" || kind === "vote" || kind === "answer";
+}
+
+/** The answer on a player, "yes" or "no", read only when the call asks for one (as `voteReplyFields`); anything else is no answer. */
+export function joinReplyFields(input: Pick<ChatInput, "player">, reply: { readonly join?: unknown }): Pick<ChatDecision, "join"> {
+  if (!asksJoin(input)) return {};
+  return reply.join === "yes" || reply.join === "no" ? { join: reply.join } : {};
 }
 
 /** Whispered to a player who asks while the village votes on someone else. */
