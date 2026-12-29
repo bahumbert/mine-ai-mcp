@@ -136,7 +136,7 @@ test("5 asked, \"just two\": the grant is 2, get_items takes 2 and not 5, a thir
   const h = asker();
   h.answer(bread(2));
   assert.deepEqual(await settled(h), [bread(2)]);
-  assert.deepEqual((await h.chests.lines(undefined)).states, ['"Theo" lends you 2 bread from their chests: get_items looks for the chests of their claim']);
+  assert.deepEqual((await h.chests.lines(undefined)).states, ['"Theo" lends you 2 bread from their chests, not taken yet: get_items looks for the chests of their claim']);
   await get(h.world, h.board, 5);
   assert.deepEqual(withdrawn(h.world), [2]);
   const submits = h.world.runtime.submitted.length;

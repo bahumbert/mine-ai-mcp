@@ -211,16 +211,17 @@ async function lentLine(deps: ChestLinesDeps, loan: ChestLoan, unread: WeakSet<C
 
 /**
  * What `left` of an open loan says can be done. A player's yes names no chest: the step looks for them in their claim
- * (`gathering/claim-chests.ts`). A bot's yes that named none says so, since nothing can be taken or put.
+ * (`gathering/claim-chests.ts`). A bot's yes that named none says so, since nothing can be taken or put. It says that nothing
+ * is moved yet: the order check read "lends you 8 slime_ball" as had, and closed the order (live 2026-12-29).
  */
 function openLine(name: string, { ask }: ChestLoan, left: readonly ItemCount[]): string {
   const none = ask.answer?.lend === "yes" && ask.answer.places.length === 0;
-  const looks = (step: string): string => `: ${step} looks for the chests of their claim`;
+  const looks = (step: string): string => `${step} looks for the chests of their claim`;
   if (opOf(ask) === "put") {
-    const how = ask.player === true ? looks("store_items") : none ? ", but you know no chest of theirs with room" : ": store_items puts them there";
+    const how = none && ask.player !== true ? ", but you know no chest of theirs with room" : `, not put there yet: ${ask.player === true ? looks("store_items") : "store_items puts them there"}`;
     return `${name} lets you put ${itemsText(left)} in their chests${how}`;
   }
-  const how = ask.player === true ? looks("get_items") : none ? ", but you know no chest of theirs that holds it" : ": get_items takes them";
+  const how = none && ask.player !== true ? ", but you know no chest of theirs that holds it" : `, not taken yet: ${ask.player === true ? looks("get_items") : "get_items takes them"}`;
   return `${name} ${ask.back === true ? "gives you back" : "lends you"} ${itemsText(left)} from their chests${how}`;
 }
 

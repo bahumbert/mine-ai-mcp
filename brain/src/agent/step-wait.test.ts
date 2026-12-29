@@ -67,8 +67,8 @@ test("after an ask, one wait for the owner lasts until the yes, the order goes o
   runtime.chestGrantRows = [["slime_ball", 32, "2999-01-01T00:00:00.000Z"]];
   await clock.advance(3_000);
   assert.equal(waits().length, 1);
-  assert.match(waits()[0] ?? "", /^done: waited \d s: "Bo" lends you 32 slime_ball from their chests: get_items takes them$/u);
+  assert.match(waits()[0] ?? "", /^done: waited \d s: "Bo" lends you 32 slime_ball from their chests, not taken yet: get_items takes them$/u);
   assert.equal(action.requests.length, 3, "the order goes on past the wait");
   const next = (action.requests[2] ?? []).map((turn) => turn.content).join("\n");
-  assert.match(next, /^- "Bo" lends you 32 slime_ball from their chests: get_items takes them\.$/mu);
+  assert.match(next, /^- "Bo" lends you 32 slime_ball from their chests, not taken yet: get_items takes them\.$/mu);
 }));

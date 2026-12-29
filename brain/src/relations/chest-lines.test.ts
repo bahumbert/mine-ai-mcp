@@ -125,9 +125,9 @@ test("an open loan says what the grant rows still allow: each item left, without
   h.ask("Ayla", BREAD_AND_APPLE);
   h.board.answer("Ayla", "Theo", YES, h.time.at);
   h.rows([["bread", 3], ["apple", 2]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread and 2 apple from their chests: get_items takes them`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread and 2 apple from their chests, not taken yet: get_items takes them`]);
   h.rows([["bread", 1], ["apple", 0]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 1 bread from their chests: get_items takes them`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 1 bread from their chests, not taken yet: get_items takes them`]);
   h.rows([["bread", 0], ["apple", 0]]);
   assert.deepEqual(await h.states(), []);
 });
@@ -135,8 +135,8 @@ test("an open loan says what the grant rows still allow: each item left, without
 test("a player's yes, which names no chest, says which step looks for the chests of their claim", async () => {
   // Per op: the lent row, then the line read.
   for (const [op, line] of [
-    ["take", `"Dana" lends you 3 bread from their chests: get_items looks for the chests of their claim`],
-    ["put", `"Dana" lets you put 3 bread in their chests: store_items looks for the chests of their claim`],
+    ["take", `"Dana" lends you 3 bread from their chests, not taken yet: get_items looks for the chests of their claim`],
+    ["put", `"Dana" lets you put 3 bread in their chests, not put there yet: store_items looks for the chests of their claim`],
   ] as const) {
     const h = setup();
     h.board.post({ owner: "Dana", asker: "Theo", ...(op === "put" && { op }), player: true, items: THREE_BREAD, say: "Please?", postedAt: h.time.at, dimension: "overworld" });
@@ -186,7 +186,7 @@ test("a second ask refused beside an open loan gives both lines: what is lent, a
   h.ask("Ayla", [{ item: "apple", count: 2 }]);
   h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at);
   h.rows([["bread", 3]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread from their chests: get_items takes them`, `"Ayla" refused to lend you 2 apple`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread from their chests, not taken yet: get_items takes them`, `"Ayla" refused to lend you 2 apple`]);
 });
 
 const THREE_COBBLE = [{ item: "cobblestone", count: 3 }];
@@ -229,7 +229,7 @@ test("a yes to put writes a put grant and says what store_items may put; a stop 
   assert.deepEqual(h.runtime.chestAccesses, [{ operation: "grant", kind: "put", owner: "Ayla", items: THREE_COBBLE, minutes: 10 }]);
   assert.deepEqual(await h.states(), [`"Ayla" said yes to keeping 3 cobblestone: not recorded yet, you cannot put it there`]);
   h.rows([["cobblestone", 3]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lets you put 3 cobblestone in their chests: store_items puts them there`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lets you put 3 cobblestone in their chests, not put there yet: store_items puts them there`]);
   assert.ok(h.runtime.queries.every((sql) => !sql.includes("FROM chest_grants") || sql.includes("operation = 'put'")), "the put rows are read, never the take rows");
   h.board.stop("Ayla", "Theo");
   await h.chests.settle();

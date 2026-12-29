@@ -157,7 +157,7 @@ test("three waits in which the player never moved end the order by the loop rule
 // A wait for an owner this bot asked for items (plan 2026-12-29-ask-on-order Task 2).
 
 const SLIME = [{ item: "slime_ball", count: 32 }];
-const LENDS = `"Bo" lends you 32 slime_ball from their chests: get_items takes them`;
+const LENDS = `"Bo" lends you 32 slime_ball from their chests, not taken yet: get_items takes them`;
 
 /** Ayla's side of a chest board with Bo and Cy, on the clock installed; `ask` posts her ask of an owner, read by it. */
 function asking(runtime: FakeRuntime) {

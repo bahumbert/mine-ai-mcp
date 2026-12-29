@@ -99,7 +99,7 @@ test("a friend outside the village is lent its share of what the chests hold: th
   await asker.settle();
   assert.deepEqual(theo.chestAccesses, [{ operation: "grant", owner: "Ayla", items: [bread(25)], minutes: 10 }]);
   theo.chestGrantRows = [["bread", 25, new Date(GRANT_MS).toISOString()]];
-  assert.deepEqual((await asker.lines(undefined)).states, ['"Ayla" lends you 25 bread from their chests: get_items takes them']);
+  assert.deepEqual((await asker.lines(undefined)).states, ['"Ayla" lends you 25 bread from their chests, not taken yet: get_items takes them']);
 });
 
 test("a loan the asker's cut use lowered to nothing gives its share back: nothing was taken", async () => {

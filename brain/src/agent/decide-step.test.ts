@@ -220,7 +220,7 @@ test("an order running get_items: after a yes the next work call says what is le
   h.runtime.chestGrantRows = [["bread", 3, new Date(WALL + 10 * MINUTE_MS).toISOString()]];
   h.reply();
   await h.decide();
-  assert.ok(h.sent(0).includes(`\n- "Bo" lends you 3 bread from their chests: get_items takes them.`), "lent");
+  assert.ok(h.sent(0).includes(`\n- "Bo" lends you 3 bread from their chests, not taken yet: get_items takes them.`), "lent");
 
   h.time.at += 11 * MINUTE_MS; // the loan is over
   h.ask();
