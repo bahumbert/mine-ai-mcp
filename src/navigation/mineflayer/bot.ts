@@ -61,6 +61,7 @@ import { activateEffect } from "./activate-effect.js";
 import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
+import { holdDigStance } from "./dig-stance.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
 import type { MineflayerBotSurface } from "./bot-surface.js";
 export type { MineflayerBotSurface } from "./bot-surface.js";
@@ -612,20 +613,14 @@ export class MineflayerBot implements NavigationBot {
     const yaw = this.bot.entity.yaw;
     const digStartedAt = monotonicNow();
     const inWater = this.bot.entity.isInWater;
-    const releaseStance = this.bot.holdWaterStance(
-      signal,
-      (control, active) => this.#control(control, active),
-      operation.stance,
-    );
+    const held = holdDigStance(this.bot, operation.stance, (control, active) => this.#control(control, active), signal);
     const serverWatch = this.bot.watchServerChange?.(operation.position);
     let airborne = !this.bot.entity.onGround;
     let digEntered = false; // a dig that never started (no face in view, an abort before the swing) is not reported
     const aim = { feet, belowFeet: directlyBelowFeet, aboveHead: directlyAboveHead, yaw };
     const swingIssued = () => { digEntered = true; markIssued(); };
     try {
-      // The planner priced a dig from a stance over a solid floor as standing (`digContextAt`), and Minecraft digs
-      // x5 slower off the ground: the hold lets the body sink onto that floor, and the swing waits for it, bounded.
-      if (operation.stance) await this.bot.landOnStanceFloor?.(operation.stance, signal);
+      await held.settle();
       airborne = !this.bot.entity.onGround;
       const swing = (target: unknown) => this.#swingBreak(operation, target, aim, signal, swingIssued);
       if (!serverWatch) return await swing(block);
@@ -635,7 +630,7 @@ export class MineflayerBot implements NavigationBot {
       }, operation, signal);
     } finally {
       serverWatch?.dispose();
-      releaseStance();
+      held.release();
       if (digEntered) this.bot.reportDig?.({ block: blockName(block) ?? "unknown", toolType: operation.toolType, ms: elapsedSince(digStartedAt) });
       traceDig({
         position: operation.position,
