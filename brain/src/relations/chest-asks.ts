@@ -11,7 +11,7 @@ import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import { AskEnds } from "./ask-ends.ts";
 import { allowedOf, isPlayerOwner, leftToTake, lessThanAsked, opOf, saysNone, type ChestAnswer, type ChestAsk, type ChestBoard, type ChestLoan, type ChestOp, type ChestPlace, type LendNo } from "./chest-board.ts";
-import { chestWorkLines, itemsText, neverRead, whyRefused, type ChestWorkLines } from "./chest-lines.ts";
+import { askableText, askNews, chestWorkLines, closedOffer, itemsText, neverRead, whyRefused, type AskNews, type ChestWorkLines } from "./chest-lines.ts";
 import { ChestReports } from "./chest-reports.ts";
 import { leftLine } from "./left-line.ts";
 import { LoanGrants } from "./loan-grants.ts";
@@ -20,6 +20,9 @@ import { freeToLend, lendable, namableFor, outOnLoan, rowsOf, type Lendable, typ
 import type { OwnedBox } from "#src/world/chest-owner.js";
 
 const MINUTE_MS = 60_000;
+
+/** The owners the line of whom can be asked names at most. */
+const ASKABLE_SHOWN = 3;
 
 /** A `knownContainers` reach that takes every chest known in a dimension (the world border is 30 000 000 blocks out). */
 const EVERY_CHEST = 30_000_000;
@@ -180,6 +183,13 @@ export class ChestAsks {
     return leftLine(this.deps, claims, dimension);
   }
 
+  /** As asker: the reader of my ask to `owner` that waits now ({@link askNews}), for a wait for them; none with no ask waiting. */
+  awaited(owner: string): (() => Promise<AskNews>) | undefined {
+    const { board, self, now } = this.deps;
+    const ask = board.pending(owner, self, now());
+    return ask === undefined ? undefined : () => askNews(this.deps, ask, this.unread);
+  }
+
   /** Whether `speaker` has an ask this bot can still answer. */
   awaits(speaker: string): boolean {
     return this.deps.board.pending(this.deps.self, speaker, this.deps.now()) !== undefined;
@@ -257,15 +267,29 @@ export class ChestAsks {
     const grantMs = grantMinutes * MINUTE_MS;
     if (board.asksBy(self).some((ask) => board.pending(ask.owner, self, now) !== undefined)) return undefined;
     if (board.loansTo(self).some((loan) => board.loan(loan.ask.owner, self, now, grantMs, opOf(loan.ask)) !== undefined)) return undefined;
-    let nearest: { readonly owner: string; readonly distance: number } | undefined;
-    for (const box of claims) {
-      if (box.own || !this.deps.isOnline(box.owner) || !(board.isLocal(box.owner) || isPlayerOwner(board, this.deps.isAgent, box.owner))) continue;
-      const distance = boxDistance(box, snapshot.position);
-      if (nearest === undefined || distance < nearest.distance) nearest = { owner: box.owner, distance };
-    }
-    if (nearest === undefined) return undefined;
-    const ended = this.endedAsk(nearest.owner, now, grantMs, op);
-    return { owner: nearest.owner, ...(op === "put" && { op }), lacked: [...lacked], ...(ended === undefined ? {} : { ended }) };
+    const [owner] = this.ownersNear(claims, snapshot.position);
+    if (owner === undefined) return undefined;
+    const ended = this.endedAsk(owner, now, grantMs, op);
+    return { owner, ...(op === "put" && { op }), lacked: [...lacked], ...(ended === undefined ? {} : { ended }) };
+  }
+
+  /**
+   * As asker: the work line of whom I can ask for goods now ({@link askableText}), the nearest first: no owner with an ask of
+   * mine still waiting, nor one that lends me nothing ({@link closedOffer}); none with nobody left.
+   */
+  askableLine(claims: readonly OwnedBox[], snapshot: BotSnapshot): string | undefined {
+    const { board, self, grantMinutes } = this.deps;
+    const now = this.deps.now();
+    const owners = this.ownersNear(claims, snapshot.position).filter((owner) => board.pending(owner, self, now) === undefined
+      && closedOffer({ owner, lacked: [], ended: this.endedAsk(owner, now, grantMinutes * MINUTE_MS, "take") }) === undefined);
+    return owners.length === 0 ? undefined : askableText(owners.slice(0, ASKABLE_SHOWN));
+  }
+
+  /** The owners of `claims` that `ask_chest` takes: not this bot, in the game, a bot of the board or a player. Each once, the nearest claim first. */
+  private ownersNear(claims: readonly OwnedBox[], at: Position): readonly string[] {
+    const { board, isOnline, isAgent } = this.deps;
+    const askable = claims.filter((box) => !box.own && isOnline(box.owner) && (board.isLocal(box.owner) || isPlayerOwner(board, isAgent, box.owner)));
+    return [...new Set(askable.toSorted((a, b) => boxDistance(a, at) - boxDistance(b, at)).map((box) => box.owner))];
   }
 
   /** My last ask of `owner` for `op`, when it was refused or went unanswered within the grant's minutes: its state and its age in minutes. */

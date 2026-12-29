@@ -7,6 +7,7 @@ import { carried, type Stacks } from "./gathering/stacks.ts";
 import { sameOwner } from "../../src/world/plots.ts";
 import { areaWords } from "../../src/world/protected-regions.ts";
 import type { Objective } from "./mind.ts";
+import { namesWords } from "./names-words.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { isFriend, orderShare } from "./relations/score.ts";
@@ -318,9 +319,4 @@ function shareWords(share: number): string {
   if (share === 0.25) return "a quarter";
   if (share === 0.5) return "half";
   return `${Number((share * 100).toFixed(1))} %`;
-}
-
-/** "Server", "Server and Tom", "Server, Tom and Mia" (or "or"). */
-function namesWords(names: readonly string[], joiner: "and" | "or"): string {
-  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} ${joiner} ${names.at(-1)}`;
 }

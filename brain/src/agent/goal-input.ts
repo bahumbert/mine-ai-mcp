@@ -70,6 +70,16 @@ export async function chestLeftFor(source: ChestSource, snapshot: BotSnapshot, r
 }
 
 /**
+ * The work line of whom can be asked for goods, of the owners of the claims this bot knows, read as {@link chestOfferFor}
+ * reads them; none with the chest relation off or when the claims cannot be read.
+ */
+export async function chestAskableFor(source: ChestSource, snapshot: BotSnapshot, read = chestFactsFor(source, snapshot)): Promise<string | undefined> {
+  if (!source.chests) return undefined;
+  const facts = await read();
+  return facts === null ? undefined : source.chests.askableLine(houseClaims(facts.boxes, source.memory.areas, snapshot.dimension), snapshot);
+}
+
+/**
  * The item names the goal call lacks: the trade needs list's and what its standing house lacks (`houseMaterials`: the
  * door or sign of its small home, else what its temporary house's swap takes; with no home standing: none), each once.
  */

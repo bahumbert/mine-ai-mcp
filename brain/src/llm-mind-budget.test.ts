@@ -34,7 +34,7 @@ import { testPersona } from "./testing-model.ts";
 import { FakeRuntime, ScriptedModel } from "./testing.ts";
 import { ChestAsks } from "./relations/chest-asks.ts";
 import { ChestBoard } from "./relations/chest-board.ts";
-import type { ChestWorkLines } from "./relations/chest-lines.ts";
+import { askableText, type ChestWorkLines } from "./relations/chest-lines.ts";
 
 const signal = new AbortController().signal;
 const done = { done: "ok" };
@@ -1273,6 +1273,19 @@ test("the longest chest lines of 4 other bots keep the work prompt within its ro
   assert.ok(fitted.text.includes(`- ${chestLines.states[0]}.`), "the first chest line is kept");
   const longest = Math.max(...chestLines.states.map((line) => line.length));
   console.log(`work worst with the chest lines of 4 bots: ${fitted.estimated}/${room("work")}; the longest line ${longest} characters`);
+});
+
+// Plan 2026-12-29-ask-on-order Task 1: with loans open there is no offer of goods, so an order's call adds who can be asked.
+test("an order's worst work call with the lines of 4 other bots and the line of who can be asked keeps within its room, that line and ask_chest kept", async () => {
+  const askable = askableText(["W".repeat(16), "X".repeat(16), "Y".repeat(16)]);
+  const input = { ...workWorst(), situation: undefined, chestLines: { ...await workChestLinesWorst(), askable } };
+  assert.notEqual(input.objective.requester, null, "an order");
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(fitted.text.includes(`- ${askable}.`), "the line of who can be asked is kept");
+  assert.ok(system.includes('"skill":"ask_chest"'), "the step it names is offered");
+  console.log(`work worst with the line of who can be asked: ${fitted.estimated}/${room("work")}`);
 });
 
 /** The longest line of goods to ask back: three chests named, each with two long kinds, and more counted. */

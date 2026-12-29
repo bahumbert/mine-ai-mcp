@@ -20,7 +20,7 @@ import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import { keptBehind } from "../skills/unfinished-note.ts";
-import { canUseChestOffer, canUsePutOffer, chestFactsFor, chestLeftFor, chestOfferFor } from "./goal-input.ts";
+import { canUseChestOffer, canUsePutOffer, chestAskableFor, chestFactsFor, chestLeftFor, chestOfferFor } from "./goal-input.ts";
 import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { askOrderCheck, orderCheckDue, partLeft } from "./order-end.ts";
@@ -116,18 +116,25 @@ function offerLacks(work: Work, running: readonly string[], inventory: BotSnapsh
   return withoutMinedHad(new Set([...running, ...kept]), work.mined, inventory);
 }
 
-/** The work input's chest lines: the offer for what the work lacks, that of room after a store that found none, what is lent, how the asks stand and what can be asked back. */
+/**
+ * The work input's chest lines: the offer for what the work lacks, that of room after a store that found none, what is lent,
+ * how the asks stand and what can be asked back. An order with no offer of goods says whom it can ask.
+ */
 async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<Pick<WorkInput, "chestLines">> {
   const { chests } = host;
   if (!chests) return {};
   const { persona, runtime } = host.options;
   const source = { chests, runtime, self: persona.username, memory: host.memory };
-  const lacked = canUseChestOffer(persona) ? offerLacks(work, chests.lacked(snapshot.inventory), snapshot.inventory) : [];
+  const borrows = canUseChestOffer(persona);
+  const lacked = borrows ? offerLacks(work, chests.lacked(snapshot.inventory), snapshot.inventory) : [];
   const facts = chestFactsFor(source, snapshot);
   const offer = await chestOfferFor(source, snapshot, lacked, "take", facts);
   const putOffer = work.noRoom === true && canUsePutOffer(persona) ? await chestOfferFor(source, snapshot, [], "put", facts) : undefined;
-  const left = canUseChestOffer(persona) ? await chestLeftFor(source, snapshot, facts) : undefined;
-  return { chestLines: { ...(await chests.lines(offer, putOffer)), ...(left !== undefined && { left }) } };
+  const left = borrows ? await chestLeftFor(source, snapshot, facts) : undefined;
+  const lines = await chests.lines(offer, putOffer);
+  // "ask Ayla for it" lacks nothing a fetch failed on: the step is in reach from an order's first call (live 2026-12-28).
+  const askable = borrows && lines.offer === undefined && work.objective.requester !== null ? await chestAskableFor(source, snapshot, facts) : undefined;
+  return { chestLines: { ...lines, ...(askable !== undefined && { askable }), ...(left !== undefined && { left }) } };
 }
 
 /**

@@ -6,7 +6,7 @@ import { BodyStopped } from "../runtime-stopped.ts";
 import { FakeRuntime } from "../testing.ts";
 import { ChestAsks } from "./chest-asks.ts";
 import { ChestBoard, type ChestAnswer, type ChestPlace } from "./chest-board.ts";
-import { chestOfferText, offersAskChest } from "./chest-lines.ts";
+import { chestOfferText, chestPart, offersAskChest } from "./chest-lines.ts";
 
 const NOW = 1_000_000;
 const WALL = Date.parse("2026-12-24T10:00:00.000Z");
@@ -125,9 +125,9 @@ test("an open loan says what the grant rows still allow: each item left, without
   h.ask("Ayla", BREAD_AND_APPLE);
   h.board.answer("Ayla", "Theo", YES, h.time.at);
   h.rows([["bread", 3], ["apple", 2]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread and 2 apple from their chests`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread and 2 apple from their chests: get_items takes them`]);
   h.rows([["bread", 1], ["apple", 0]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 1 bread from their chests`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 1 bread from their chests: get_items takes them`]);
   h.rows([["bread", 0], ["apple", 0]]);
   assert.deepEqual(await h.states(), []);
 });
@@ -186,7 +186,7 @@ test("a second ask refused beside an open loan gives both lines: what is lent, a
   h.ask("Ayla", [{ item: "apple", count: 2 }]);
   h.board.answer("Ayla", "Theo", { lend: "no" }, h.time.at);
   h.rows([["bread", 3]]);
-  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread from their chests`, `"Ayla" refused to lend you 2 apple`]);
+  assert.deepEqual(await h.states(), [`"Ayla" lends you 3 bread from their chests: get_items takes them`, `"Ayla" refused to lend you 2 apple`]);
 });
 
 const THREE_COBBLE = [{ item: "cobblestone", count: 3 }];
@@ -340,4 +340,9 @@ test("what the running work lacks is read from the lacks it was given, none with
   assert.deepEqual(new ChestAsks(deps).lacked(runtime.snapshot.inventory), []);
   const chests = new ChestAsks({ ...deps, lacks: (inventory) => (inventory.length === 0 ? ["bread"] : []) });
   assert.deepEqual(chests.lacked([]), ["bread"]);
+});
+
+test("the line of who can be asked stands where the offer does: a tight budget sheds it last", () => {
+  const chestLines = { askable: `you can ask "Ayla" for items`, states: ["a", "b", "c"] };
+  assert.equal(chestPart({ chestLines, situation: undefined }).render(2), `- you can ask "Ayla" for items.\n- a.\n- and 2 more about chests.`);
 });

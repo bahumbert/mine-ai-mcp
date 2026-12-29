@@ -7,6 +7,7 @@ import { personaSkills, type Persona } from "../persona.ts";
 import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { Objective } from "../mind.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import type { HaulNote } from "../village/notes.ts";
 import { SKILL_NAMES } from "../actions.ts";
@@ -38,7 +39,7 @@ function runtimeWithBosHouse(): FakeRuntime {
  * A work host of one objective on a chest board where Bo is a local bot: `h.lacked` is what the running work lacks, `h.time`
  * the board's clock. `h.sent(i)` is the i-th work call (system and user), `h.ask()` asks Bo for 3 bread, read by Bo.
  */
-function chestHost(o: { readonly persona?: Persona; readonly relation?: boolean; readonly offerLacked?: readonly string[] } = {}) {
+function chestHost(o: { readonly persona?: Persona; readonly relation?: boolean; readonly offerLacked?: readonly string[]; readonly objective?: Objective } = {}) {
   const runtime = runtimeWithBosHouse();
   const { mind, action } = scriptedMind();
   const persona = o.persona ?? testPersona();
@@ -52,7 +53,7 @@ function chestHost(o: { readonly persona?: Persona; readonly relation?: boolean;
     self: persona.username, board, runtime, grantMinutes: 10, now: () => time.at, wallNow: () => WALL + (time.at - NOW),
     isOnline: () => true, score: async () => {}, log: () => {}, lacks: () => lacked,
   });
-  const work = newWork(o.offerLacked === undefined ? { text: "get me 3 bread", requester: "Steve", purpose: null } : { text: "ask Bo for bread", requester: null, purpose: "caring", offerLacked: o.offerLacked });
+  const work = newWork(o.objective ?? (o.offerLacked === undefined ? { text: "get me 3 bread", requester: "Steve", purpose: null } : { text: "ask Bo for bread", requester: null, purpose: "caring", offerLacked: o.offerLacked }));
   const signal = new AbortController().signal;
   const host: DecideStepHost = {
     options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), relations: null, failedSteps: new FailedSteps(),
@@ -69,14 +70,85 @@ function chestHost(o: { readonly persona?: Persona; readonly relation?: boolean;
   return { runtime, action, board, time, lacked, work, chests, host, decide, sent, ask, reply };
 }
 
-test("a house known and nothing lacked: no offer, no ask_chest line, and the prompt is byte-equal to one without the chest relation", async () => {
-  const known = chestHost();
-  const without = chestHost({ relation: false });
+test("an own goal, a house known and nothing lacked: no offer, no ask_chest line, and the prompt is byte-equal to one without the chest relation", async () => {
+  const objective = { text: "gather wood", requester: null, purpose: null };
+  const known = chestHost({ objective });
+  const without = chestHost({ objective, relation: false });
   for (const h of [known, without]) {
     h.reply();
     await h.decide();
   }
   assert.equal(known.sent(0), without.sent(0));
+});
+
+/** How the line of who can be asked starts, Bo alone (plan 2026-12-29-ask-on-order Task 1); its full words are `chest-offer.test.ts`'s. */
+const ASKING = `\n- you can ask "Bo" for items from their chest `;
+
+test("an order's work call with nothing lacked says who can be asked and has the ask_chest line, on one read of the claims", async () => {
+  const h = chestHost();
+  const read: string[] = [];
+  const query = h.runtime.queryBotData.bind(h.runtime);
+  h.runtime.queryBotData = async (sql) => {
+    read.push(sql);
+    return query(sql);
+  };
+  h.reply();
+  await h.decide();
+  assert.ok(h.sent(0).includes(ASKING), h.sent(0));
+  assert.ok(h.sent(0).includes(`${USAGE},"owner":"<username>","op":"take",`), h.sent(0));
+  assert.equal(read.filter((sql) => sql.includes("placed_containers")).length, 1);
+});
+
+test("no line of who can be asked outside an order, nor for a warehouse's sign: an own goal, a need's errand, a situation event, a persona that cannot take from a chest", async () => {
+  const without = (skill: string) => testPersona({ skills: personaSkills(testPersona()).filter((entry) => entry !== skill) });
+  const cases: Record<string, Parameters<typeof chestHost>[0]> = {
+    "own goal": { objective: { text: "gather wood", requester: null, purpose: null } },
+    "a need's errand": { objective: { text: "get 3 bread for Cy", requester: null, purpose: "caring", needErrand: { needId: "n1", poster: "Cy", items: [{ item: "bread", count: 3 }] } } },
+    "no ask_chest": { persona: without("ask_chest") },
+    "no get_items": { persona: without("get_items") },
+    "a situation event": {},
+    "the only house is a warehouse's sign": {},
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    const h = chestHost(options);
+    if (name === "the only house is a warehouse's sign") {
+      h.runtime.areas = [plotRow(60, "warehouse", { x: 2, y: 64, z: 0 }, "Bo", { village: true })];
+      h.host.memory.areas.push(...h.runtime.areas);
+    }
+    if (name === "a situation event") {
+      const info = { kind: "bedtime", cause: "night has come", raisedAt: 0 } as const;
+      const view = situationView({ info, snapshot: await h.runtime.status(), places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+      h.host.laterInput = async () => ({ info, view, objective: null, running: null, deciding: true });
+    }
+    h.reply();
+    await h.decide();
+    assert.doesNotMatch(h.sent(0), /you can ask "|"skill":"ask_chest"/u, `${name}: ${h.sent(0)}`);
+  }
+});
+
+test("with an offer of goods shown the order's call adds no line of who can be asked", async () => {
+  const h = chestHost();
+  h.lacked.push("bread");
+  h.reply();
+  await h.decide();
+  assert.ok(h.sent(0).includes(`\n- you lack bread: ${OFFER}`), h.sent(0));
+  assert.doesNotMatch(h.sent(0), /you can ask "/u);
+});
+
+test("the nearest owner lends me nothing: its offer is no ask, and the order's call names the other owner", async () => {
+  const h = chestHost();
+  const query = h.runtime.queryBotData.bind(h.runtime);
+  h.runtime.queryBotData = async (sql) => (sql.includes("FROM observed_claims")
+    ? [["Bo", "structure", 1, 63, -1, 3, 66, 1, 2, 64, 0, "2026-12-23T10:00:00.000Z"], ["Cy", "structure", 8, 63, -1, 10, 66, 1, 9, 64, 0, "2026-12-23T10:00:00.000Z"]] : query(sql));
+  h.board.join("Cy");
+  h.lacked.push("bread");
+  h.ask();
+  h.board.answer("Bo", h.host.options.persona.username, { lend: "no", why: "stranger" }, h.time.at);
+  h.reply();
+  await h.decide();
+  assert.match(h.sent(0), /\n- "Bo" lends only to their village and friends/u);
+  assert.ok(h.sent(0).includes(`\n- you can ask "Cy" for items from their chest `), h.sent(0));
+  assert.ok(h.sent(0).includes(USAGE));
 });
 
 test("an objective that keeps what its goal offer named gets the offer and the ask_chest line in its first work call, with no step; not once it is carried (plan Task 12c)", async () => {
@@ -101,7 +173,8 @@ test("a mined block is had once a drop of it is carried; a block that drops itse
     { block: "gravel", drops: ["gravel", "flint"], carried: "flint", kept: undefined, offered: true },
   ];
   for (const { block, drops, carried, kept, offered } of cases) {
-    const h = chestHost(kept === undefined ? {} : { offerLacked: kept });
+    // An own goal: an order's call would have the ask_chest line from who can be asked.
+    const h = chestHost(kept === undefined ? { objective: { text: "gather wood", requester: null, purpose: null } } : { offerLacked: kept });
     h.work.mined.set(block, drops);
     h.lacked.push(block);
     h.runtime.snapshot = { ...h.runtime.snapshot, inventory: carried === undefined ? [] : [{ name: carried, count: 3 }] };
@@ -147,7 +220,7 @@ test("an order running get_items: after a yes the next work call says what is le
   h.runtime.chestGrantRows = [["bread", 3, new Date(WALL + 10 * MINUTE_MS).toISOString()]];
   h.reply();
   await h.decide();
-  assert.ok(h.sent(0).includes(`\n- "Bo" lends you 3 bread from their chests.`), "lent");
+  assert.ok(h.sent(0).includes(`\n- "Bo" lends you 3 bread from their chests: get_items takes them.`), "lent");
 
   h.time.at += 11 * MINUTE_MS; // the loan is over
   h.ask();
