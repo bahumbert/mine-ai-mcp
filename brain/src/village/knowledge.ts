@@ -167,6 +167,11 @@ export class VillageKnowledge {
     return "partner" in found ? found.partner : null;
   }
 
+  /** Whether this bot agreed to move to another's land. */
+  movingAway(): boolean {
+    return this.view().note.pending?.role === "mover";
+  }
+
   /** Whether this bot has an invitation of a player out, or its village is voting on one. */
   private invitingAPlayer(): boolean {
     const { board, self } = this.deps;

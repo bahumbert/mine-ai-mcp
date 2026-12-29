@@ -93,7 +93,7 @@ export class PlayerTalk {
    */
   async apply(speaker: string, join: "yes" | "no", say: string, shown: PlayerJoinInput, replied: Promise<void> = Promise.resolve()): Promise<{ readonly say: string }> {
     const { log } = this.owner.deps;
-    if (shown.kind === "answer") return this.answered(speaker, join, say, shown.seenInviteId);
+    if (shown.kind === "answer") return this.answered(speaker, join, say, shown.seenInviteId, replied);
     if (shown.kind !== "ask" && shown.kind !== "vote") return { say };
     if (shown.kind === "vote" && say.trim() === "") {
       log(`village: no vote opens on ${speaker}: the reply has no words for the members`);
@@ -141,14 +141,6 @@ export class PlayerTalk {
     return null;
   }
 
-  /** Takes back this bot's open invitation of `player`; nothing is kept of it. */
-  cancelInvitation(player: string): void {
-    const invite = this.invitationOf(player);
-    if (invite === undefined) return;
-    this.owner.deps.board.playerInvites.close(invite.id);
-    this.owner.deps.journal({ kind: "village", event: "player_lapsed", partner: player, detail: "cancelled by me" });
-  }
-
   /** A vote this bot asked was cancelled: its words are dropped. */
   voteCancelled(voteId: string): void {
     this.words.delete(voteId);
@@ -191,15 +183,20 @@ export class PlayerTalk {
     return invite;
   }
 
+  /** Whether an invitation of `player` cannot stand whatever its time: their word is known, or this bot moves off the land it offered. */
+  private withdrawn(player: string): boolean {
+    return wordOf(this.owner.knows.liveWords(), player) !== undefined || this.owner.knows.movingAway();
+  }
+
   /**
-   * Ends this bot's invitation once it can no longer wait (D3): a word of the player is known, they are a friend no more,
-   * or its time is over, when a player still in the game is kept as not answering.
+   * Ends this bot's invitation once it can no longer wait (D3): it is {@link withdrawn}, they are a friend no more, or
+   * its time is over, when a player still in the game is kept as not answering.
    */
   private endInvitation(): void {
     const { knows, deps: { board, self } } = this.owner;
     const invite = board.playerInvites.by(self);
     if (invite === undefined) return;
-    const dropped = wordOf(knows.liveWords(), invite.player) !== undefined || knows.bandOf(invite.player) !== "friend";
+    const dropped = this.withdrawn(invite.player) || knows.bandOf(invite.player) !== "friend";
     if (!dropped && !board.playerInvites.over(invite)) return;
     board.playerInvites.close(invite.id);
     if (!dropped && this.owner.online().has(invite.player.toLowerCase())) this.keep(invite.player, "unanswered");
@@ -209,14 +206,17 @@ export class PlayerTalk {
    * Their answer to this bot's invitation: a yes is the village's word, or its vote when the village has come to vote
    * since; a no is kept as declined. A word known of them meanwhile stands, and nothing of the answer is kept.
    */
-  private async answered(speaker: string, join: "yes" | "no", say: string, seenInviteId: string | undefined): Promise<{ readonly say: string }> {
+  private async answered(speaker: string, join: "yes" | "no", say: string, seenInviteId: string | undefined, replied: Promise<void>): Promise<{ readonly say: string }> {
     const { knows, deps: { board, log } } = this.owner;
     const invite = this.invitationOf(speaker);
     if (invite === undefined || invite.id !== seenInviteId) {
+      // Its time ran out while the model read the line: a yes is still taken, as one to their asking.
+      const late = invite === undefined && join === "yes" && wordOf(knows.liveWords(), speaker)?.answer === "unanswered" ? this.kindFor(speaker) : undefined;
+      if (late === "ask" || late === "vote") return this.apply(speaker, join, say, { kind: late, facts: "" }, replied);
       log(`village: the invitation of ${speaker} is over: their ${join} is not read`);
       return { say };
     }
-    if (wordOf(knows.liveWords(), speaker) !== undefined) {
+    if (this.withdrawn(speaker)) {
       board.playerInvites.close(invite.id);
       return { say };
     }
@@ -240,20 +240,29 @@ export class PlayerTalk {
     return false;
   }
 
-  /** Whispers the line that invited them, once the members passed it, then the place; a player who cannot be told has no invitation. */
+  /** Whispers the line that invited them, once the members passed it, then the place. */
   private async whisperInvitation(invite: PlayerInvite, words: string): Promise<void> {
-    const { asker, deps: { board, memory, journal } } = this.owner;
-    if (await asker.whisper(words, invite.player)) return this.tellPlace(invite.player, true);
+    if (await this.owner.asker.whisper(words, invite.player)) return this.tellPlace(invite.player, true);
+    this.dropUntold(invite);
+  }
+
+  /** A player who cannot be whispered has no invitation. */
+  private dropUntold(invite: PlayerInvite): void {
+    const { board, memory, journal } = this.owner.deps;
     board.playerInvites.close(invite.id);
     memory.rememberOwnOutcome(inviteUntoldText(invite.player));
     journal({ kind: "village", event: "player_lapsed", partner: invite.player, detail: "the invitation could not be whispered" });
   }
 
-  /** Whispers where to build and how to sign; the time to answer an invitation counts from here. */
+  /**
+   * Whispers where to build and how to sign; the time to answer an open invitation counts from here. A server that
+   * refuses the whisper refused the line before it too: the send of a chat line does not say so.
+   */
   private async tellPlace(player: string, invited: boolean): Promise<void> {
     const invite = this.invitationOf(player);
     if (invite !== undefined) this.owner.deps.board.playerInvites.restart(invite.id);
-    await this.owner.asker.whisper(playerPlaceText(player, this.placeFor(player), invited), player);
+    const told = await this.owner.asker.whisper(playerPlaceText(player, this.placeFor(player), invited), player);
+    if (!told && invite !== undefined) this.dropUntold(invite);
   }
 
   private unsent(why: string): VillageLine {

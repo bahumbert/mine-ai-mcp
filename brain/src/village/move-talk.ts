@@ -39,7 +39,7 @@ export interface MoveTalkHost {
   readonly joins: JoinVotes;
   readonly invites: InviteVotes;
   /** The talk with a player: inviting one is a move proposed (players-in-villages D3). */
-  readonly players: Pick<PlayerTalk, "placeFor" | "invite" | "cancelInvitation">;
+  readonly players: Pick<PlayerTalk, "placeFor" | "invite">;
   readonly note: () => VillageNote;
   readonly save: (note: VillageNote) => void;
   /** Where the bot stood at its last status; null before the first. */
@@ -229,7 +229,7 @@ export class MoveTalk {
    */
   silentByVote(partner: string): string | null {
     const { board, self } = this.host.deps;
-    if (this.host.invites.openOn(partner) !== undefined) return invitationPutText(partner);
+    if (this.host.knows.isBot(partner) && this.host.invites.openOn(partner) !== undefined) return invitationPutText(partner);
     if (this.host.joins.openOn(self, partner) !== undefined) return proposalPutText(partner);
     const theirs = board.votes.openVoteOf(partner);
     return theirs?.kind === "invite" && sameOwner(theirs.candidate, self) ? noAnswerYetText(partner) : null;
@@ -261,20 +261,13 @@ export class MoveTalk {
   }
 
   /**
-   * A line to a player (players-in-villages D3): a proposal invites them, who is the one to move, and a cancel takes it
-   * back. They post no offer, so an accept or a refuse reads nothing.
+   * A line to a player (players-in-villages D3): a proposal invites them, who is the one to move. They post no offer, so
+   * an accept or a refuse reads nothing, and an invitation of theirs is not taken back: it ends on its own.
    */
   private speakingToPlayer(decision: ChatDecision, speaker: string, snapshot: BotSnapshot): VillageLine {
-    const action = decision.village?.action;
-    const plain: VillageLine = { say: decision.say, whisper: false };
-    if ((action !== "propose" && action !== "cancel") || !this.host.knows.isNoAgent(speaker)) return plain;
+    if (decision.village?.action !== "propose" || !this.host.knows.isNoAgent(speaker)) return { say: decision.say, whisper: false };
     this.host.saw(snapshot);
-    if (action === "cancel") {
-      if (this.host.invites.cancel(speaker)) return { say: "", whisper: false };
-      this.host.players.cancelInvitation(speaker);
-      return plain;
-    }
-    if (decision.village?.mover === "me") return this.unsent(playerStaysText(speaker));
+    if (decision.village.mover === "me") return this.unsent(playerStaysText(speaker));
     return this.host.players.invite(speaker, decision.say);
   }
 

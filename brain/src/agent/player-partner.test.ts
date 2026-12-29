@@ -124,6 +124,16 @@ test("an opening that proposes to the player friend is whispered, and the place 
   assert.match(bot.chat.requests[0]?.[1]?.content ?? "", /"Steve" is a player and your best friend/u);
 }));
 
+test("while their invitation waits, the player's order is taken as any order", onClock(async (clock) => {
+  const bot = await inviter(clock);
+  bot.chat.reply(reply({ say: INVITE, village: { action: "propose" } }), reply({ say: "On my way!", route: "act", type: "request", request: "come to Steve", starts_now: true, join: null }));
+  await bot.handle(steveSays("Ayla, lovely day."));
+  await clockUntil(clock, () => said(bot.runtime).length === 2);
+  await bot.handle(steveSays("Ayla, come here."));
+  assert.match(bot.prompt(1), /You invited "Steve"/u);
+  assert.deepEqual(bot.stack.map((work) => work.objective.text), ["come to Steve"]);
+}));
+
 test("while the members vote on inviting them, the player's greeting and order are answered as any line", onClock(async (clock) => {
   const bot = await inviter(clock, ["Bo", "Cy"]);
   bot.chat.reply(reply({ say: INVITE, village: { action: "propose" } }), reply({ say: "Morning, Steve!" }), reply({ say: "On my way!", route: "act", type: "request", request: "come to Steve", starts_now: true }));

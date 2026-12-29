@@ -54,6 +54,13 @@ const playerShown = (bot: Villager) => bot.controller.players.chatInput(TESTER, 
 const propose = (bot: Villager, mover?: "me" | "them", say = WORDS) =>
   bot.controller.talk.speaking(talk({ action: "propose", ...(mover !== undefined && { mover }) }, say), TESTER, undefined, bot.snapshot());
 
+/** The server refuses each whisper of `bot`'s to Tester: the send settles, as failed. */
+function mutes(bot: Villager): void {
+  const say = bot.runtime.say.bind(bot.runtime);
+  bot.runtime.say = async (message, to, shout) =>
+    to === TESTER ? { status: "failed", error: "message refused" } as unknown as Awaited<ReturnType<typeof say>> : say(message, to, shout);
+}
+
 /** The bot proposes and its line goes out. */
 async function invites(bot: Villager): Promise<void> {
   const line = propose(bot);
@@ -203,10 +210,62 @@ test("past an unanswered invitation the bot is free: it is offered its bot frien
 test("a band fallen under friend drops the invitation and keeps no word", async () => {
   const { ayla, rates } = await village(["Ayla", "Bo"]);
   await invites(ayla);
+  const call = playerShown(ayla)!;
   rates["Ayla"]!["Tester"] = 0;
   await status(ayla);
   assert.equal(playerShown(ayla)?.kind, "ask");
+  assert.deepEqual(await ayla.controller.players.apply(TESTER, "yes", "Good.", call), { say: "Good." });
   assert.equal(word(ayla), undefined);
+});
+
+test("a yes read from a call made in time is taken though the time ran out while the model thought", async () => {
+  const { world, ayla } = await village(["Ayla", "Bo"]);
+  await invites(ayla);
+  const call = playerShown(ayla)!;
+  world.time += 3 * MINUTE + 1;
+  await status(ayla);
+  await ayla.controller.players.apply(TESTER, "yes", "Welcome!", call);
+  await flush();
+  assert.equal(word(ayla), "yes");
+  assert.equal(toTester(ayla).at(-1), PLACE_LINE);
+});
+
+for (const next of ["its next status", "their answer"] as const) {
+  test(`a bot that agrees to move away drops its invitation at ${next}, and keeps no yes of theirs`, async () => {
+    const world = new World(["Ayla", "Bo"]);
+    const ayla = villager(world, "Ayla", { door: DOORS[0]!, rates: { Tester: 80, Bo: 70 } });
+    const bo = villager(world, "Bo", { door: { x: 100, y: 64, z: 0 }, rates: { Ayla: 70 } });
+    for (const bot of [ayla, bo]) {
+      bot.controller.load(null);
+      lists(world, bot, TESTER);
+      await status(bot);
+    }
+    ayla.controller.told(["Bo"]);
+    bo.controller.told(["Ayla"]);
+    await invites(ayla);
+    const call = playerShown(ayla)!;
+    bo.controller.talk.speaking(talk({ action: "propose", mover: "them" }, "Move beside me!"), "Ayla", undefined, bo.snapshot());
+    const offer = ayla.controller.talk.chatInput("Bo", ayla.snapshot());
+    await ayla.controller.talk.answer(talk({ action: "accept" }), "Bo", offer?.seenOfferId, ayla.snapshot());
+    assert.equal(ayla.controller.note().pending?.role, "mover");
+    if (next === "its next status") {
+      await status(ayla);
+      assert.equal(world.board.playerInvites.of(TESTER), undefined);
+    }
+    await ayla.controller.players.apply(TESTER, "yes", "Great!", call);
+    await flush();
+    assert.equal(world.board.playerInvites.of(TESTER), undefined);
+    assert.equal(word(ayla), undefined);
+  });
+}
+
+test("an invitation the server refuses to whisper is dropped, and the bot is told", async () => {
+  const { ayla } = await village(["Ayla", "Bo"]);
+  mutes(ayla);
+  await invites(ayla);
+  assert.equal(playerShown(ayla)?.kind, "ask");
+  assert.deepEqual(journaled(ayla), ["player_invited", "player_lapsed"]);
+  assert.match(ayla.told.at(-1)!, /could not be told of the invitation/u);
 });
 
 test("one open invitation per player: a second bot's line is a plain one and it cannot invite, until the first leaves", async () => {
@@ -220,7 +279,7 @@ test("one open invitation per player: a second bot's line is a plain one and it 
   assert.equal(moveShown(bo)?.proposable, true);
 });
 
-test("a proposal that would move the bot is not sent, an accept or a refuse reads nothing, and a cancel closes its own", async () => {
+test("a proposal that would move the bot is not sent, and an accept or a refuse reads nothing", async () => {
   const { ayla } = await village(["Ayla", "Bo"]);
   assert.deepEqual(propose(ayla, "me"), { say: "", whisper: false });
   assert.match(ayla.told.at(-1)!, /"Tester" is a player/u);
@@ -228,10 +287,6 @@ test("a proposal that would move the bot is not sent, an accept or a refuse read
   for (const action of ["accept", "refuse"] as const) {
     assert.deepEqual(ayla.controller.talk.speaking(talk({ action }, "Fine."), TESTER, undefined, ayla.snapshot()), { say: "Fine.", whisper: false });
   }
-  await invites(ayla);
-  assert.deepEqual(ayla.controller.talk.speaking(talk({ action: "cancel" }, "Never mind."), TESTER, undefined, ayla.snapshot()), { say: "Never mind.", whisper: false });
-  assert.equal(playerShown(ayla)?.kind, "ask");
-  assert.equal(word(ayla), undefined);
 });
 
 test("a yes said elsewhere closes the invitation and is not overwritten by a later no to it", async () => {
@@ -267,6 +322,7 @@ test("three members: nothing reaches the player before the vote passes, then the
   assert.equal(moveShown(ayla), undefined, "under vote");
   assert.equal(playerShown(ayla)?.kind, "deciding");
   assert.equal(ayla.controller.talk.underVote([TESTER]), undefined, "a player is told other lines meanwhile");
+  assert.equal(ayla.controller.talk.silentByVote(TESTER), null, "their silence is their own");
   assert.deepEqual(ayla.controller.talk.speaking(talk(undefined, "Lovely day."), TESTER, undefined, ayla.snapshot()), { say: "Lovely day.", whisper: false });
   answers(world, openVoteOf(world, "Ayla").id, { Bo: true });
   await flush();
@@ -323,9 +379,7 @@ test("three members: a passed invitation lapses when the player left or said the
   assert.deepEqual(journaled(known.ayla), ["lapsed"]);
 
   const mute = await village(["Ayla", "Bo", "Cy"]);
-  const say = mute.ayla.runtime.say.bind(mute.ayla.runtime);
-  mute.ayla.runtime.say = async (message, to, shout) =>
-    to === TESTER ? { status: "failed", error: "message refused" } as unknown as Awaited<ReturnType<typeof say>> : say(message, to, shout);
+  mutes(mute.ayla);
   await invites(mute.ayla);
   answers(mute.world, openVoteOf(mute.world, "Ayla").id, { Bo: true });
   await flush();
