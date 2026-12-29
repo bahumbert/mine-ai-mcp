@@ -283,6 +283,8 @@ export type SkillResult =
   /** `usedOwn`: for a fetch, "used 3 oak_planks of what you carried" when its crafts took carried items and none was near to replace them. */
   | {
     readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
+    /** `noFreeCell` (as on `failed`): a `store_items` whose chest found no free cell at the home, done by its bed. */
+    readonly noFreeCell?: true;
     readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;

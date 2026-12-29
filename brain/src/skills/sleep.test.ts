@@ -7,6 +7,7 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { dayPhase } from "../../../src/world/daylight.ts";
 import { plotBox } from "../../../src/world/plots.ts";
 import { SERVER_CLOCK_STOPPED_MS } from "../../../src/world/world-age.ts";
+import { BodyDown } from "../body-down.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
 import type { Step } from "../actions.ts";
 import { BED_CELL, cellKey, cut, DOOR, homeRig, INNER, intercept, RECORD, ROOM, type RigOptions } from "../shelter/home-shelter-fixtures.test.ts";
@@ -14,6 +15,7 @@ import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { homePlot, shelterRuntime } from "./dig-shelter-fixture.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { standBedAtHome } from "./sleep.ts";
 
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */
 const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground.";
@@ -597,4 +599,140 @@ test("after a done sleep home by day, a plain sleep at night sends one sleep and
   const before = r.runtime.submitted.length;
   assert.deepEqual(await runSleep(r.runtime, { body: r.context.body, home: () => RECORD }), { status: "done", detail: sleepOutcomes.sleptMorning });
   assert.deepEqual(r.runtime.submitted.slice(before).map((call) => call.tool), ["sleep"]);
+});
+
+// Plan 2026-12-28-fix-missing-words Task 2 (spec design 1): `standBedAtHome` stands the only bed carried at home by one
+// `sleep`, as `store_items` calls it for a bed it keeps. Each test names the mutant it stops.
+const NIGHT_CLOCK = { phase: "night", minutesUntilChange: 5, timeOfDay: 13_000 } as const;
+const NIGHT_STAYS = 'your bed stays in your bag: at night {"skill":"sleep","home":true} stands it at home and sleeps';
+const STILL_IN_BAG = "your bed is still in your bag";
+const OUT_AT_HOME = "your bed is out of your bag, at your home";
+const WALKED_IN = "reached x=0 y=64 z=1";
+const NO_PAIR_IN_ROOM = 'my room has no two free cells side by side for a bed: {"skill":"sleep"} uses a bed where you are';
+
+/** A small home by day with the only bed carried; a `sleep` that succeeds stands the bed in the room and takes it from the bag. */
+function standRig(options: RigOptions = {}): Rig {
+  const r = homeSleepRig(options, false);
+  r.runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(DAY_SET, false) }, effect: () => { r.runtime.world.set(cellKey(BED_CELL), "white_bed"); r.runtime.addItem("white_bed", -1); } };
+  return r;
+}
+
+/** Runs `standBedAtHome` on the mocked clock, as the store step calls it; no timer is left behind. */
+async function standHome(r: Rig, extra: Partial<SkillContext> = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const result = await clock.settle(standBedAtHome(contextFor(r.runtime, { body: r.context.body, home: () => RECORD, ...extra }), "store the bed"), 120_000);
+  assert.equal(clock.pendingGlobalTimers(), 0, "no timer left behind");
+  return result;
+}
+
+test("standing the only bed at home by day: walk, one sleep, done with the bed out of the bag", async () => {
+  const r = standRig();
+  assert.deepEqual(await standHome(r), { status: "done", detail: `${WALKED_IN}; ${DAY_SET}; ${OUT_AT_HOME}` });
+  assert.deepEqual(tools(r.runtime), ["navigate", "sleep"]);
+});
+
+test("a sleep that leaves the bed in the bag is failed with the bag's words, and no dig (mutant: answerOf instead of stepOf)", async () => {
+  const r = standRig();
+  delete r.runtime.succeedNext.sleep;
+  r.runtime.failNext.sleep = { error: NO_SAFE_ZONE };
+  assert.deepEqual(await standHome(r), { status: "failed", detail: `${WALKED_IN}; ${NO_SAFE_ZONE}; ${STILL_IN_BAG}` });
+  assert.deepEqual(raw(r.runtime, "dig"), []);
+  assert.deepEqual(tools(r.runtime), ["navigate", "sleep"]);
+});
+
+/** A night that falls while the bot walks: the clock is day when the walk starts and night where it ends (mutant: read the clock before the walk). */
+function nightOnTheWayRig(): Rig {
+  const r = standRig();
+  r.runtime.succeedNext.navigate = { result: { status: "succeeded" }, effect: () => { r.moveTo(INNER); r.runtime.snapshot = { ...r.runtime.snapshot, clock: NIGHT_CLOCK }; } };
+  return r;
+}
+
+/** Each refusal after the walk: no `sleep` is sent, and the words say why the bed stays in the bag (mutant: sleep anyway). */
+const NO_SLEEP: readonly { readonly name: string; readonly rig: () => Rig; readonly walked?: string; readonly sent?: readonly string[]; readonly detail: string }[] = [
+  { name: "a walk that ends at the door, not inside the room", rig: () => { const r = standRig(); r.runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] inner" }; return r; }, walked: "reached x=0 y=64 z=0", sent: ["navigate", "navigate"], detail: 'the walk to the cell inside failed first, this result is the walk to the door; I did not get inside my home: {"skill":"sleep","home":true} tries again' },
+  { name: "night on arrival", rig: () => standRig({ clock: NIGHT_CLOCK }), detail: NIGHT_STAYS },
+  { name: "dusk on arrival", rig: () => standRig({ clock: { phase: dayPhase(12_100), timeOfDay: 12_100, minutesUntilChange: 1 } }), detail: NIGHT_STAYS },
+  { name: "night falling during the walk", rig: nightOnTheWayRig, detail: NIGHT_STAYS },
+  { name: "a bed already standing in the room", rig: () => { const r = standRig(); r.runtime.world.set(cellKey(BED_CELL), "white_bed"); return r; }, detail: "your home already has a bed; the one you carry stays in your bag" },
+  { name: "a room with no two free cells for the bed", rig: () => { const r = standRig(); fillRoom(r); return r; }, detail: NO_PAIR_IN_ROOM },
+];
+for (const c of NO_SLEEP) test(`${c.name}: no sleep, the bed stays in the bag`, async () => {
+  const r = c.rig();
+  assert.deepEqual(await standHome(r), { status: "failed", detail: `${c.walked ?? WALKED_IN}; ${c.detail}` });
+  assert.deepEqual(tools(r.runtime), c.sent ?? WALKED_ONLY);
+});
+
+/** A reflex that takes the walk or the sleep: the step fails with the cut, and nothing is sent after it. */
+const CUT_BY_REFLEX: readonly { readonly name: string; readonly on: string; readonly record?: typeof RECORD; readonly sent: readonly string[]; readonly detail: RegExp }[] = [
+  { name: "walk into a room", on: "navigate", sent: WALKED_ONLY, detail: /a reflex took the body/u },
+  // With no room to check after it, only the walk's own answer keeps the `sleep` from being sent where the walk was cut.
+  { name: "walk to a home with no room", on: "navigate", record: { ...RECORD, house: { ...RECORD.house, starter: false } }, sent: WALKED_ONLY, detail: /a reflex took the body/u },
+  { name: "sleep", on: "sleep", sent: SLEPT, detail: new RegExp(`^${WALKED_IN}; .*a reflex took the body.*; ${STILL_IN_BAG}$`, "u") },
+];
+for (const c of CUT_BY_REFLEX) test(`a reflex that takes the ${c.name}: failed with the cut, nothing more sent`, async () => {
+  const r = standRig();
+  const sent: string[] = [];
+  intercept(r, (tool) => { sent.push(tool); return tool === c.on ? cut() : null; });
+  const result = await standHome(r, { home: () => c.record ?? RECORD });
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), c.detail);
+  assert.deepEqual(sent, c.sent);
+});
+
+/** Runs `then` once a call of `tool` is answered. */
+function afterCall(r: Rig, tool: string, then: () => void): void {
+  const submit = r.runtime.submit.bind(r.runtime);
+  r.runtime.submit = async (name, input) => { const state = await submit(name, input); if (name === tool) then(); return state; };
+}
+
+/** From the answered `tool` call on, the status read number `nth` runs `failure`, which throws. */
+function failStatusRead(r: Rig, tool: string, nth: number, failure: () => never): void {
+  afterCall(r, tool, () => {
+    const read = r.runtime.status.bind(r.runtime);
+    let reads = 0;
+    r.runtime.status = async () => (++reads === nth ? failure() : read());
+  });
+}
+
+/** Each read `standBedAtHome` makes after the walk: how to make it fail, the calls sent by then, and the true answer. */
+const BED_READS: readonly { readonly name: string; readonly fail: (r: Rig, failure: () => never) => void; readonly sent: readonly string[]; readonly detail: string }[] = [
+  { name: "the room check's status", fail: (r, failure) => failStatusRead(r, "navigate", 1, failure), sent: WALKED_ONLY, detail: `${WALKED_IN}; could not read your room: send it again; ${STILL_IN_BAG}` },
+  { name: "the room's cells", fail: (r, failure) => afterCall(r, "navigate", () => { r.runtime.cellsAt = async () => failure(); }), sent: WALKED_ONLY, detail: `${WALKED_IN}; could not read your room: send it again; ${STILL_IN_BAG}` },
+  { name: "the clock", fail: (r, failure) => failStatusRead(r, "navigate", 2, failure), sent: WALKED_ONLY, detail: `${WALKED_IN}; could not read the time of day: send it again; ${STILL_IN_BAG}` },
+  { name: "the bag after the sleep", fail: (r, failure) => failStatusRead(r, "sleep", 1, failure), sent: SLEPT, detail: `${WALKED_IN}; ${DAY_SET}; could not read your bag: send it again` },
+];
+for (const c of BED_READS) {
+  test(`a failed read of ${c.name} fails the step with what could not be read, and sends nothing more`, async () => {
+    const r = standRig();
+    c.fail(r, () => { throw new Error("transport closed"); });
+    assert.deepEqual(await standHome(r), { status: "failed", detail: c.detail });
+    assert.deepEqual(tools(r.runtime), c.sent);
+  });
+
+  test(`a body kept down at the read of ${c.name} is passed on, not answered`, async () => {
+    const r = standRig();
+    const down = new BodyDown(null, new Error("the runtime is stopped"));
+    c.fail(r, () => { throw down; });
+    await assert.rejects(standHome(r), (error) => error === down);
+    assert.deepEqual(tools(r.runtime), c.sent);
+  });
+}
+
+for (const c of BED_READS.filter((read) => read.sent === WALKED_ONLY)) test(`a stop during a failed read of ${c.name} is stopped, and no sleep is sent`, async () => {
+  const r = standRig();
+  const controller = new AbortController();
+  c.fail(r, () => { controller.abort(); throw new Error("transport closed"); });
+  assert.deepEqual(await standHome(r, { signal: controller.signal }), { status: "stopped" });
+  assert.deepEqual(tools(r.runtime), c.sent);
+});
+
+test("next action: after the bed stands at home, a night sleep at home with no bed carried uses the room's bed", async () => {
+  const r = standRig();
+  assert.equal((await standHome(r)).status, "done");
+  r.runtime.snapshot = { ...r.runtime.snapshot, clock: NIGHT_CLOCK, inventory: [] };
+  r.runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(sleepOutcomes.sleptMorning, true) } };
+  const before = r.runtime.submitted.length;
+  assert.match(detailOf(await sleepHome(r)), new RegExp(sleepOutcomes.sleptMorning.replace(/[()]/gu, "\\$&"), "u"));
+  assert.deepEqual(r.runtime.submitted.slice(before).map((call) => call.tool), SLEPT);
 });

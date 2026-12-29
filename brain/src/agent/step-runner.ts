@@ -511,7 +511,7 @@ export class StepRunner {
     const hint = this.tradeHintWords.get(result);
     if (hint !== undefined) record = { ...record, hint };
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
-    if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
+    if ((result.status === "done" || result.status === "failed") && result.noFreeCell === true) memory.keepNoFreeCell();
     // A step that only told (`told`: a place, or items already carried) is an answer: it is no step done, no step tried at this stay, no search and no miss.
     const told = record.outcome === "done" && result.status === "done" && result.told === true;
     if (told) record = { ...record, told: true };

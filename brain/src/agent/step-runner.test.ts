@@ -123,6 +123,22 @@ test("a step's record keeps what its result says of the job and the site, and a 
   assert.deepEqual(await kept({ result: { status: "stopped" } }), neither);
 });
 
+// Plan 2026-12-28-fix-missing-words Task 2: a done `store_items` with `noFreeCell` (the bed stood after a chest with no free cell) keeps the mark like a failed one.
+test("a done store_items with noFreeCell keeps the no-free-cell mark; a plain done store keeps nothing", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, memory } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  const decision = { kind: "step" as const, thought: "", step: { skill: "store_items" as const, items: [{ item: "cobblestone" }] } };
+  let kept = 0;
+  memory.keepNoFreeCell = () => { kept += 1; };
+  const record = (result: Parameters<StepRunner["recordStep"]>[2]["result"]) => runner.recordStep(newWork({ text: "store the cobblestone", requester: null, purpose: "storing" }), decision,
+    { label: "store items", result, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null }, snapshot);
+  await record({ status: "done", detail: "stored 3 cobblestone; your bed is still in your bag", partly: true, noFreeCell: true });
+  assert.equal(kept, 1, "a done store with no free cell keeps the mark");
+  await record({ status: "done", detail: "stored 3 cobblestone" });
+  assert.equal(kept, 1, "a plain done store keeps nothing");
+});
+
 test("the step journal keeps the goesOn and whole of a done result; a death or a failure after a stall journals no goesOn, and a done result without them journals neither key", async () => {
   const entries: BrainEvent[] = [];
   const runtime = new FakeRuntime();

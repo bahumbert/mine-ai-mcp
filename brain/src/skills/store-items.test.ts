@@ -1,6 +1,7 @@
 // Tests of store_items: the walk home, the deposits into the home's chests, and the container it places when none has room (plan 2026-12-11-l6-storage-stock Task 2).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sleepOutcomes } from "#src/actions/sleep/contract.js";
 import { stepSchema } from "../actions.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
@@ -10,6 +11,7 @@ import type { BotSnapshot as Snapshot, CarriedStack, ForegroundState, Foreground
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
+import { sleepEvidence } from "../shelter/bed-shelter-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
@@ -415,13 +417,15 @@ function abortAt(runtime: FakeRuntime, tool: ForegroundTool, how: "success" | "f
 test("an abort during the walk, during the placing, after the placing and during the deposit each stop the step with nothing more sent", async () => {
   const cases: { name: string; tool: ForegroundTool; how: "success" | "failure"; carried: CarriedStack[]; chests: KnownContainer[]; sent: ForegroundTool[] }[] = [
     { name: "walk", tool: "navigate", how: "success", carried: [COBBLE(64)], chests: [chestAt(-1, -1)], sent: ["navigate"] },
+    // A bed asked too: nothing went in, so the bed is not stood either.
+    { name: "walk before the bed", tool: "navigate", how: "success", carried: [BED, COBBLE(64)], chests: [chestAt(-1, -1)], sent: ["navigate"] },
     { name: "place_block", tool: "place_block", how: "failure", carried: [COBBLE(64), CHEST_STACK], chests: [], sent: ["navigate", "place_block"] },
     { name: "after the placing", tool: "place_block", how: "success", carried: [COBBLE(64), CHEST_STACK], chests: [], sent: ["navigate", "place_block"] },
     { name: "deposit", tool: "use_container", how: "success", carried: [COBBLE(64)], chests: [chestAt(-1, -1)], sent: ["navigate", "use_container"] },
   ];
   for (const { name, tool, how, carried, chests, sent } of cases) {
     const runtime = homeRuntime(carried, chests);
-    const result = await store(runtime, [{ item: "cobblestone" }], { signal: abortAt(runtime, tool, how) });
+    const result = await store(runtime, carried.map(({ name: item }) => ({ item })).filter(({ item }) => item !== "chest"), { signal: abortAt(runtime, tool, how) });
     assert.deepEqual(result, { status: "stopped" }, name);
     assert.deepEqual(tools(runtime), sent, name);
   }
@@ -519,4 +523,229 @@ test("T1 the room a store leaves counts carried slots only: 33 carried rows (one
   const result = await store(runtime, [{ item: "cobblestone", count: 1 }]);
   assert.equal(result.status, "done");
   assert.match(detailOf(result), /the inventory has room again: 3 of 36 slots free/u);
+});
+
+// Plan 2026-12-28-fix-missing-words Task 2 (spec design 1): the only bed asked and kept is stood at home by `standBedAtHome`
+// after the chests part. The bed's walk and sleep are the fake's: a `sleep` that succeeds takes the bed out of the bag.
+const BED: CarriedStack = { name: "white_bed", count: 1, families: vanillaItemFamilies("white_bed") };
+const BED_OUT = "your bed is out of your bag, at your home";
+const BED_STILL = "your bed is still in your bag";
+const KEPT_BED = "kept 1 white_bed: your only bed";
+const BED_NO_SAFE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone.";
+
+const BED_DAY_SET = sleepOutcomes.daytimeRespawnSet(1_000);
+
+/** A `sleep` at the home by day: it answers as the runtime does and takes the bed out of the bag, or it fails with `error`. */
+function sleepStandsBed(runtime: FakeRuntime, error?: string): void {
+  if (error !== undefined) runtime.failNext.sleep = { error };
+  else runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence({ morning: false, timeOfDay: 1_000, observation: BED_DAY_SET }) }, effect: () => runtime.addItem("white_bed", -1) };
+}
+
+test("the only bed asked is stood at home after a walk and one sleep: done with the bed out of the bag (mutant: no sleep for a bed)", async () => {
+  const runtime = homeRuntime([BED]);
+  sleepStandsBed(runtime);
+  assert.deepEqual(await store(runtime, [{ item: "white_bed" }]), { status: "done", detail: `reached x=0 y=64 z=0; ${BED_DAY_SET}; ${BED_OUT}` });
+  assert.deepEqual(tools(runtime), ["navigate", "sleep"]);
+});
+
+test("a bed with cobblestone and a chest with room: both parts done, the bed's note left out", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)]);
+  sleepStandsBed(runtime);
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]);
+  assert.equal(result.status, "done");
+  assert.match(detailOf(result), /^stored 3 cobblestone in your home chest at x=-1 y=64 z=-1; the inventory has room again: .*; reached x=0 y=64 z=0; .*; your bed is out of your bag, at your home$/u);
+  assert.ok(detailOf(result).includes(`; ${BED_DAY_SET}; `), "the sleep's own words");
+  assert.doesNotMatch(detailOf(result), /your only bed/u, "the kept note leaves the detail when the bed is tried");
+  assert.deepEqual(tools(runtime), ["navigate", "use_container", "navigate", "sleep"]);
+});
+
+test("a bed with cobblestone and no chest: the chest part fails, the bed is still stood, done partly with both texts", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)], [], null);
+  sleepStandsBed(runtime);
+  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]), { status: "done", partly: true, detail: `no chest in your home has room and you carry none; reached x=0 y=64 z=0; ${BED_DAY_SET}; ${BED_OUT}` });
+  assert.deepEqual(tools(runtime), ["navigate", "sleep"]);
+});
+
+/** Two beds in the bag: what is asked, and the one bed that goes into the chest; the kept one is not the only bed. */
+const TWO_BEDS: readonly { readonly name: string; readonly second: CarriedStack; readonly asked: readonly string[]; readonly stored: string }[] = [
+  { name: "of one colour", second: BED, asked: ["white_bed"], stored: "white_bed" },
+  { name: "of two colours", second: { name: "red_bed", count: 1, families: vanillaItemFamilies("red_bed") }, asked: ["white_bed", "red_bed"], stored: "red_bed" },
+];
+for (const c of TWO_BEDS) test(`two beds ${c.name}: one is kept, the other goes into the chest, and no bed is stood at home`, async () => {
+  const runtime = homeRuntime([BED, { ...c.second }]);
+  sleepStandsBed(runtime);
+  assert.equal((await store(runtime, c.asked.map((item) => ({ item })))).status, "done");
+  assert.deepEqual(tools(runtime), ["navigate", "use_container"]);
+  assert.deepEqual(calls(runtime, "use_container")[0]?.items, [{ item_name: c.stored, count: 1 }]);
+});
+
+/** What the bag shows when the bed's `sleep` is stopped with no answer, and whether the words may then say the bed is carried. */
+const STOPPED_SLEEP: readonly { readonly name: string; readonly meanwhile: (runtime: FakeRuntime) => void; readonly carried: boolean }[] = [
+  { name: "the bed still carried: says so", meanwhile: () => undefined, carried: true },
+  // The runtime's `sleep` puts the bed down before it waits for the server's answer, so a stop there leaves it standing.
+  { name: "the bed already out of the bag: says nothing of it", meanwhile: (runtime) => runtime.addItem("white_bed", -1), carried: false },
+  { name: "a bag that cannot be read: says nothing of the bed", meanwhile: (runtime) => { runtime.status = async () => { throw new Error("transport closed"); }; }, carried: false },
+];
+for (const c of STOPPED_SLEEP) test(`a stop in the bed's sleep after the chest part stored the cobblestone, done partly, with ${c.name}`, async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)]);
+  const controller = new AbortController();
+  runtime.failNext.sleep = { error: "cancelled", status: "cancelled", effect: () => { c.meanwhile(runtime); controller.abort(); } };
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }], { signal: controller.signal });
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.match(detailOf(result), /^stored 3 cobblestone in your home chest /u);
+  assert.equal(detailOf(result).endsWith(`; ${BED_STILL}`), c.carried, detailOf(result));
+});
+
+test("a stop on the bed walk after the chest was put down keeps the put-down: done partly", async () => {
+  const runtime = homeRuntime([CHEST_STACK, BED], []);
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => { const state = await submit(tool, input); if (tool === "navigate" && ++walks === 2) controller.abort(); return state; };
+  const result = await store(runtime, [{ item: "chest" }, { item: "white_bed" }], { signal: controller.signal });
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.match(detailOf(result), /^put your chest down at your home .*; your bed is still in your bag$/u);
+});
+
+test("a stop on the bed walk after a free-cell refusal with something stored keeps the field of the no-free-cell mark", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3), CHEST_STACK]);
+  for (let x = -1; x <= 1; x += 1) for (let z = -3; z <= -1; z += 1) runtime.world.set(`${x},64,${z}`, "white_bed");
+  // The one chest takes one cobblestone only, so the rest wants the carried chest, which finds no free cell.
+  runtime.succeedEffects.use_container = () => runtime.addItem("cobblestone", -1);
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => { const state = await submit(tool, input); if (tool === "navigate" && ++walks === 2) controller.abort(); return state; };
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }], { signal: controller.signal });
+  assert.equal(result.status, "done");
+  assert.equal((result as { noFreeCell?: true }).noFreeCell, true);
+  assert.match(detailOf(result), /^no free cell in your home to put the chest on: /u);
+});
+
+test("a stop on the bed walk after a chest part that did nothing is stopped", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)], [], null);
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => { const state = await submit(tool, input); if (tool === "navigate") controller.abort(); return state; };
+  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }], { signal: controller.signal }), { status: "stopped" });
+  assert.deepEqual(tools(runtime), ["navigate"]);
+});
+
+test("no chest and a bed the sleep leaves in the bag: both parts failed, with both texts", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)], [], null);
+  sleepStandsBed(runtime, BED_NO_SAFE);
+  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]), { status: "failed", detail: `no chest in your home has room and you carry none; reached x=0 y=64 z=0; ${BED_NO_SAFE}; ${BED_STILL}` });
+});
+
+test("a sleep that answered before the stop is the step's answer: done with the bed out of the bag", async () => {
+  const runtime = homeRuntime([BED]);
+  const controller = new AbortController();
+  runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence({ morning: false, timeOfDay: 1_000, observation: BED_DAY_SET }) }, effect: () => { runtime.addItem("white_bed", -1); controller.abort(); } };
+  assert.deepEqual(await store(runtime, [{ item: "white_bed" }], { signal: controller.signal }), { status: "done", detail: `reached x=0 y=64 z=0; ${BED_DAY_SET}; ${BED_OUT}` });
+});
+
+test("an abort during the bed's sleep is stopped, not failed: nothing more sent", async () => {
+  const runtime = homeRuntime([BED]);
+  sleepStandsBed(runtime);
+  const signal = abortAt(runtime, "sleep", "failure");
+  assert.deepEqual(await store(runtime, [{ item: "white_bed" }], { signal }), { status: "stopped" });
+  assert.deepEqual(tools(runtime), ["navigate", "sleep"]);
+});
+
+test("an abort on the walk to the bed, after the chest part stored the cobblestone: done partly, the bed still in the bag", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)]);
+  sleepStandsBed(runtime);
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "navigate" && ++walks === 2) controller.abort();
+    return state;
+  };
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }], { signal: controller.signal });
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.match(detailOf(result), /^stored 3 cobblestone in your home chest at x=-1 y=64 z=-1; .*; your bed is still in your bag$/u);
+  assert.deepEqual(tools(runtime), ["navigate", "use_container", "navigate"], "no sleep after the stop");
+});
+
+test("an abort during the second chest's deposit, after the first chest took some: done partly with what went in, the bed still in the bag", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)], [chestAt(-1, -1), chestAt(1, -1)]);
+  sleepStandsBed(runtime);
+  // The first deposit takes one cobblestone only, so the second chest has the rest to take.
+  let deposits = 0;
+  runtime.succeedEffects.use_container = (input) => {
+    deposits += 1;
+    for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, deposits === 1 ? -1 : -count);
+  };
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "use_container" && deposits === 2) controller.abort();
+    return state;
+  };
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }], { signal: controller.signal });
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.match(detailOf(result), /^stored 1 cobblestone in your home chest at x=-?\d+ y=64 z=-1; your bed is still in your bag$/u);
+  assert.deepEqual(tools(runtime), ["navigate", "use_container", "use_container"], "no sleep after the stop");
+});
+
+test("an owed bed stays in the bag: no walk, no sleep, its note and what is owed say so", async () => {
+  const runtime = homeRuntime([BED]);
+  sleepStandsBed(runtime);
+  const owed = [{ item: "white_bed", count: 1, partner: "Bo", tradeId: "trade-1" }];
+  const result = await runStep(stepSchema.parse({ skill: "store_items", items: [{ item: "white_bed" }] }), contextFor(runtime, { self: "Ayla", home: () => HOME, owed: () => owed }));
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), new RegExp(`^nothing stored; ${KEPT_BED}; .+`, "u"));
+  assert.deepEqual(tools(runtime), []);
+});
+
+/** A chest part cut short with no abort of ours: the bed is not tried, and its note says it stays. */
+const CHEST_PART_CUT: readonly { readonly name: string; readonly arrange: (runtime: FakeRuntime) => void; readonly cause: string; readonly sent: readonly ForegroundTool[] }[] = [
+  { name: "a deposit a reflex cancels", arrange: (runtime) => { runtime.failNext.use_container = { error: "a reflex took the body", status: "cancelled" }; }, cause: "a reflex took the body", sent: ["navigate", "use_container"] },
+  { name: "a walk to the home that fails", arrange: (runtime) => { runtime.failures.navigate = "[NAVIGATION_FAILED] no path"; }, cause: "\\[NAVIGATION_FAILED\\] no path", sent: ["navigate"] },
+];
+for (const c of CHEST_PART_CUT) test(`${c.name}: the bed is not tried, its note says it stays`, async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)]);
+  sleepStandsBed(runtime);
+  c.arrange(runtime);
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]);
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), new RegExp(`${c.cause}.*; ${KEPT_BED}$`, "u"));
+  assert.deepEqual(tools(runtime), c.sent, "no second walk and no sleep");
+});
+
+test("a free-cell refusal with the bed stood: done partly, and the field that keeps the no-free-cell mark stays", async () => {
+  const runtime = homeRuntime([BED, COBBLE(64), CHEST_STACK], []);
+  for (let x = -1; x <= 1; x += 1) for (let z = -3; z <= -1; z += 1) runtime.world.set(`${x},64,${z}`, "white_bed");
+  sleepStandsBed(runtime);
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]);
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.equal((result as { noFreeCell?: true }).noFreeCell, true);
+  assert.match(detailOf(result), /^no free cell in your home to put the chest on: .*; reached x=0 y=64 z=0; .*; your bed is out of your bag, at your home$/u);
+});
+
+test("a clock read that fails after the chest part stored the cobblestone: done partly, what was stored and why the bed stays", async () => {
+  const runtime = homeRuntime([BED, COBBLE(3)]);
+  sleepStandsBed(runtime);
+  const submit = runtime.submit.bind(runtime);
+  const read = runtime.status.bind(runtime);
+  let walks = 0;
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    // The first status read after the walk to the bed is the clock's: this home has no room to check.
+    if (tool === "navigate" && ++walks === 2) runtime.status = async () => { runtime.status = read; throw new Error("transport closed"); };
+    return state;
+  };
+  const result = await store(runtime, [{ item: "cobblestone" }, { item: "white_bed" }]);
+  assert.equal(result.status, "done");
+  assert.equal((result as { partly?: true }).partly, true);
+  assert.match(detailOf(result), /^stored 3 cobblestone in your home chest at x=-1 y=64 z=-1; .*; reached x=0 y=64 z=0; could not read the time of day: send it again; your bed is still in your bag$/u);
+  assert.deepEqual(tools(runtime), ["navigate", "use_container", "navigate"]);
 });
