@@ -158,6 +158,8 @@ function voteLine(vote: NonNullable<ChatInput["vote"]>): string {
       const house = vote.door === undefined ? "the free house" : `the free house at ${doorWords(vote.door)}`;
       return `Vote: ${asker} asks to take ${house} as theirs (${vote.size} members). ${answer}`;
     }
+    case "ask":
+      return `Vote: ${quotedSignText(vote.candidate)}, a player, asks to live on your village's land (${vote.size} members, you are one). The most yes wins, a tie refuses. ${answer}`;
   }
 }
 

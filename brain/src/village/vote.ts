@@ -6,7 +6,8 @@ import type { Position } from "../runtime-client.ts";
 /** Three or more members (the candidate never counted): a vote decides, not the host alone (spec D1). */
 const VOTE_FROM_SIZE = 3;
 
-export type VoteKind = "join" | "invite" | "claim";
+/** `ask`: a player asks to live there (players-in-villages D4); its asker and host are the bot asked. */
+export type VoteKind = "join" | "invite" | "claim" | "ask";
 export type VoteResult = "passed" | "refused" | "silent" | "cancelled";
 
 /** One open or closed vote. `answers` holds only what the voters said; a voter that did not answer has no entry. */
