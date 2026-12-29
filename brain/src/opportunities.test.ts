@@ -144,10 +144,10 @@ test("a village offer is a pressing socialising hint with the best friend's name
   }]);
 });
 
-test("a player a bot could invite is a pressing socialising hint that names them its best friend", () => {
+test("a player a bot could invite is a pressing socialising hint that names them its good friend", () => {
   assert.deepEqual(findOpportunities({ ...settled(), village: { invitePlayer: { partner: "Tester" } } }), [{
     activities: ["socialising"],
-    text: `"Tester", your best friend, could live beside you: talk to them about building a house touching your land`,
+    text: `"Tester", your good friend, could live beside you: talk to them about building a house touching your land`,
     pressing: true,
   }]);
 });

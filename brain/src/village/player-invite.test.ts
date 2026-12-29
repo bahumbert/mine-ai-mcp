@@ -12,8 +12,8 @@ const SOUTH: Position = { x: 0, y: 64, z: 21 };
 const SPOT = "around x 0, z -21";
 const WORDS = "Tester, come and live beside us!";
 
-const INVITE_FACTS = `"Tester" is a player and your best friend: they would build a house touching your land, ${SPOT}. No invitation is open: your line can invite them, with "village" "propose".`;
-const HELD_FACTS = `"Tester" is a player and your best friend: their house already touches your land. No invitation is open: your line can invite them, with "village" "propose".`;
+const INVITE_FACTS = `"Tester" is a player and your good friend: they would build a house touching your land, ${SPOT}. No invitation is open: your line can invite them, with "village" "propose".`;
+const HELD_FACTS = `"Tester" is a player and your good friend: their house already touches your land. No invitation is open: your line can invite them, with "village" "propose".`;
 const ANSWER_FACTS = `You invited "Tester" to live on your village's land, ${SPOT}. If their message accepts or declines that, say in "join": "yes" or "no"; else null.`;
 const SIGN = `put a sign beside your door with "Tester" on the first line.`;
 const PLACE_LINE = `Our land is at x 0, z -21: build touching it, and ${SIGN}`;

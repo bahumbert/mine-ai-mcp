@@ -121,7 +121,7 @@ test("an opening that proposes to the player friend is whispered, and the place 
   bot.chat.reply({ open: true, to: ["Steve"], topic: "living together", length: "short", say: INVITE, village: { action: "propose" } });
   await clockUntil(clock, () => said(runtime).length === 2);
   assert.deepEqual(said(runtime), [["Steve", INVITE], ["Steve", PLACE_LINE]]);
-  assert.match(bot.chat.requests[0]?.[1]?.content ?? "", /"Steve" is a player and your best friend/u);
+  assert.match(bot.chat.requests[0]?.[1]?.content ?? "", /"Steve" is a player and your good friend/u);
 }));
 
 test("while their invitation waits, the player's order is taken as any order", onClock(async (clock) => {

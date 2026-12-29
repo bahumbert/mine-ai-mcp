@@ -23,8 +23,6 @@ import { needsVote } from "./vote.ts";
 
 const MINUTE_MS = 60_000;
 
-const same = (found: string | null, name: string): boolean => found !== null && sameOwner(found, name);
-
 const here = (place: { readonly dimension?: string }, dimension: string): boolean =>
   place.dimension === undefined || sameDimensionName(place.dimension, dimension);
 
@@ -149,16 +147,15 @@ export class VillageKnowledge {
 
   /**
    * The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"; a member's is an invitation,
-   * S3 D5). A player is invited only as the best friend of all, and nothing is offered while one's invitation is open
-   * (players-in-villages D3).
+   * S3 D5: the best of those it could invite, so a housemate liked more stops none). Nothing is offered while its
+   * invitation of a player is open (players-in-villages D3).
    */
   offerPartner(): string | null {
     if (this.invitingAPlayer()) return null;
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
     const member = members.length > 0;
     const freeHouse = member && this.mayInvite();
-    const best = this.bestFriend();
-    const all = this.candidates().filter(({ name }) => this.isBot(name) || same(best, name));
+    const all = this.candidates();
     // An invitation goes to a bot with no village of its own, and a member never moves; a player needs no free house.
     const candidates = !member ? all : all.filter(({ name }) => !members.some((other) => sameOwner(other, name)) &&
       this.deps.board.membersOf(name).length <= 1 && (freeHouse || !this.isBot(name)));

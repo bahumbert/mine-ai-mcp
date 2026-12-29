@@ -221,7 +221,7 @@ export function playerJoinText(kind: "ask" | "vote" | "answer" | "agreed" | "ref
 
 /** The facts line of a move for a player this bot could invite: its line can do it (D3). */
 export function playerInviteFactsText(player: string, place: PlayerPlace): string {
-  return `${quotedSignText(player)} is a player and your best friend: ${theirHouseWords("would", place)}. No invitation is open: your line can invite them, with "village" "propose".`;
+  return `${quotedSignText(player)} is a player and your good friend: ${theirHouseWords("would", place)}. No invitation is open: your line can invite them, with "village" "propose".`;
 }
 
 /**

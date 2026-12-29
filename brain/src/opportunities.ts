@@ -98,7 +98,7 @@ export interface OpportunityFacts {
     readonly warehouse?: true;
     readonly buildFree?: { readonly standing: number };
     readonly invite?: { readonly partner: string };
-    /** The player she may invite to build beside her: her best friend (players-in-villages D3). */
+    /** The player she may invite to build beside her: the friend she likes most of those she could invite (players-in-villages D3). */
     readonly invitePlayer?: { readonly partner: string };
     readonly claim?: Position;
   };
@@ -125,7 +125,7 @@ export function villageOfferHint(partner: string): string {
 
 /** The pressing hint of a player she may invite (players-in-villages D3): she talks to them about building beside her. */
 export function playerInviteHint(partner: string): string {
-  return `"${partner}", your best friend, could live beside you: talk to them about building a house touching your land`;
+  return `"${partner}", your good friend, could live beside you: talk to them about building a house touching your land`;
 }
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */

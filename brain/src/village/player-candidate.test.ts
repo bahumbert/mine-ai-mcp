@@ -138,19 +138,16 @@ test("a player not in the game, a removed bot and a bot of another brain are no 
   assert.equal(moving.ayla.controller.bestFriend(), null);
 });
 
-test("a member that knows no free house invites a player friend, and only as its best friend; it offers no bot", async () => {
+test("a member that knows no free house invites a player friend, whoever else it likes more: a housemate, or a bot no house is free for", async () => {
   const world = new World(["Ayla", "Bo", "Cy"]);
-  const rates = { Bo: 60, Cy: 70, Tester: 80 };
   villager(world, "Bo", { door: BO_DOOR });
   villager(world, "Cy", { door: { x: -21, y: 64, z: 0 } });
-  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates });
-  ayla.memory.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
-  ayla.runtime.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
-  await ready(world, ayla);
-  assert.deepEqual(offered(ayla), INVITE);
-  const liking = villager(world, "Ayla", { door: AYLA_DOOR, rates: { ...rates, Cy: 90 } });
-  liking.memory.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
-  liking.runtime.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
-  await ready(world, liking);
-  assert.equal(offered(liking), undefined, "a bot is liked more: the player is not its best friend, and no house is free for the bot");
+  const liking = [{ Bo: 60, Cy: 70, Tester: 80 }, { Bo: 90, Cy: 70, Tester: 80 }, { Bo: 60, Cy: 90, Tester: 80 }];
+  for (const rates of liking) {
+    const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates });
+    ayla.memory.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
+    ayla.runtime.areas.push(plotRow(50, "home", BO_DOOR, "Bo", { village: true }));
+    await ready(world, ayla);
+    assert.deepEqual(offered(ayla), INVITE, JSON.stringify(rates));
+  }
 });
