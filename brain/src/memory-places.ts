@@ -52,15 +52,18 @@ export function noteSelects<Kind extends string>(username: string, prefix: strin
 /**
  * The places kept, oldest first: at most `limit`, the oldest dropped first, but never a house of its own, the warehouse
  * it built nor the newest place (with more houses than the limit, the list is longer). A house's older note gives way to
- * its newer one.
+ * its newer one, a kept house's only to a kept note of it.
  */
 export function keptPlaces(places: readonly KnownPlace[], limit: number): KnownPlace[] {
   const newer = new Set<string>();
+  const newerKept = new Set<string>();
   const kept = places.toReversed().filter((place) => {
-    const key = keptDoorKey(place);
-    if (key === null) return true;
-    if (newer.has(key)) return false;
-    newer.add(key);
+    if (place.house === undefined) return true;
+    const door = doorKey(place.house);
+    const keeps = keptDoorKey(place) !== null;
+    if ((keeps ? newerKept : newer).has(door)) return false;
+    newer.add(door);
+    if (keeps) newerKept.add(door);
     return true;
   }).reverse();
   for (let index = 0; kept.length > limit && index < kept.length - 1;) {

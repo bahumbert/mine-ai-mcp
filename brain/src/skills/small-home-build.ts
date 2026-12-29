@@ -9,7 +9,6 @@ import { builderStand, chooseSite, planTemplate, siteAt, styleOrDefault, type Ho
 import { countStarter, fillStarter, groundUnder, holeGroundCells, type StarterFill, unusedItems } from "../building/small-home.ts";
 import { buildAgain } from "../building/stage-progress.ts";
 import { starterFor, templateOfHouse, type FirstStepChoices, type Template } from "../building/templates.ts";
-import type { KnownPlace } from "../mind.ts";
 import { heldCounts, spareCounter, type OwedItem } from "../relations/items.ts";
 import { areaKey, BodyDown, type BlockArea, type BlockKind, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -23,6 +22,7 @@ import type { DoorChoice } from "./house-materials.ts";
 import { buildParts, DOORS_TAG } from "./house-parts.ts";
 import { claimClause, claimWritten, houseDetail } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
+import { houseRecordAt, type HousePlace } from "./recorded-house.ts";
 import { isHomeHouse } from "./set-home.ts";
 
 /** A small home as this call builds it: its plan (the door and sign stay as chosen here), what it lacks, and the blocks still to place. */
@@ -84,7 +84,7 @@ function siteWhere(template: Template, site: Site, { unnamed }: FirstStepChoices
  * Walks the bot to the builder's stand at `site`, the blocks of `home` carried for the walk: null once there, a failed
  * result when the walk fails (the step to repeat named), stopped when cancelled.
  */
-async function walkToSite(context: SkillContext, template: Template, site: Site, home: Pick<SmallHomePlan, "bill" | "plan">, again: FirstStepChoices): Promise<SkillResult | null> {
+export async function walkToSite(context: SkillContext, template: Template, site: Site, home: Pick<SmallHomePlan, "bill" | "plan">, again: FirstStepChoices): Promise<SkillResult | null> {
   const where = siteWhere(template, site, again);
   context.progress?.(`walking to ${where}`);
   const there = await walkKeeping(context, builderStand(site), `Walk to ${where}.`, { items: home.bill.map((entry) => entry.item), reserve: [], scaffold: [] }, home.bill);
@@ -202,11 +202,11 @@ export function smallHomeMarks(plan: HousePlan): { readonly starter?: true; read
 
 /**
  * How a built house's result ends: `complete` (the build-is-complete words), except for a small home whose door or sign is
- * still to come, which names the next step: the build again at its door (spec D2).
+ * still to come, which names the next step: the whole build step at its door (spec D2), `whose` saying own or for whom.
  */
-export function builtHouseEnd(plan: HousePlan, complete: string): string {
+export function builtHouseEnd(plan: HousePlan, complete: string, whose: FirstStepChoices): string {
   if (plan.template.starter !== true) return complete;
-  const again = `then build again at ${placeText(plan.site.door)}`;
+  const again = `then ${buildAgain(plan, whose)} again`;
   if (!hangsDoor(plan)) return `; it has no door yet: fetch a door, ${again}`;
   return plan.sign === null ? `; it has no sign yet: fetch a sign, ${again}` : complete;
 }
@@ -253,9 +253,6 @@ function standingDoor(world: BlockArea | null, at: Position): string | undefined
   return name !== undefined && (world?.kinds[name]?.tags ?? []).includes(DOORS_TAG) ? name : undefined;
 }
 
-/** A place with its house record (a starter house the bot owns). */
-type StarterPlace = KnownPlace & { readonly house: NonNullable<KnownPlace["house"]> };
-
 /**
  * Whether a build step may be the one that goes on with a home of the bot's own that stands, finished or half built: not one
  * that places the house beside someone, not one "as" the warehouse or a free house, and, while a move is pending with its
@@ -269,14 +266,20 @@ export function mayFinishStandingHome(context: Pick<SkillContext, "villageMove" 
   return context.villageMove?.pendingMove()?.partnerOnline !== true;
 }
 
+/** A small home that stands and the template it was built from. */
+interface StandingStarter {
+  readonly place: HousePlace;
+  readonly template: Template;
+}
+
 /**
  * The own starter house a build step of the starter `asked` is at, in the bot's dimension, with the template it was built
  * from: the one whose door is the step's cell, whichever starter the step names (another family's at that door means that
  * home, review 2026-12-24 s5 S4), or with no cell named the nearest one of `asked` within `RESUME_RANGE` of the bot.
  * Undefined when none is.
  */
-function standingStarter(context: SkillContext, asked: Template, at: Position | null, snapshot: BotSnapshot): { readonly place: StarterPlace; readonly template: Template } | undefined {
-  let best: { readonly place: StarterPlace; readonly template: Template } | undefined;
+function ownStandingStarter(context: SkillContext, asked: Template, at: Position | null, snapshot: BotSnapshot): StandingStarter | undefined {
+  let best: StandingStarter | undefined;
   let bestDistance = Infinity;
   for (const place of context.ownHouses?.() ?? []) {
     const house = place.house;
@@ -292,25 +295,42 @@ function standingStarter(context: SkillContext, asked: Template, at: Position | 
   return best;
 }
 
+/**
+ * The small home of `asked` this bot built for another player whose door is `door`: none when the step's `for` (`named`)
+ * is another player than the one its record names, whom it stays for whatever else the step says.
+ */
+function starterForAnother(context: SkillContext, asked: Template, door: Position, dimension: string, named: string | undefined): StandingStarter | undefined {
+  const place = houseRecordAt(context, door, dimension);
+  const house = place?.house;
+  if (place === undefined || place.own === true || house?.starter !== true || house.as !== undefined || house.owner === undefined) return undefined;
+  if (named !== undefined && !sameOwner(named, house.owner)) return undefined;
+  const template = templateOfHouse(house, context.templates);
+  return template?.id === asked.id ? { place: { ...place, house }, template } : undefined;
+}
+
 /** The house's record as it stands now: the place it is kept under, the home when it is the home, and the claim it has. */
-function rememberStanding(context: SkillContext, place: StarterPlace, plan: HousePlan, house: StarterPlace["house"]): void {
-  context.remember?.({ name: place.name, detail: houseDetail(plan), own: true, house });
+export function rememberStanding(context: SkillContext, place: HousePlace, plan: HousePlan, house: HousePlace["house"]): void {
+  context.remember?.({ name: place.name, detail: houseDetail(plan), ...(place.own === true && { own: true }), house });
   const home = context.home?.() ?? null;
   if (home !== null && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house });
 }
 
 /**
- * A build step at the door of its own starter house finishes that house (spec 2026-12-24-small-homes D2): its door, its
- * sign and its record, with no site check, no levelling and no air cell sent. The house is never given up nor its plot
- * released here: a stop or a refused cell leaves it as it stood. Null when no such house is at the step.
+ * A build step at the door of its own starter house, or of one it built for another (`named`: the step's `for`), finishes
+ * that house (spec 2026-12-24-small-homes D2): its door, its sign and its record, with no site check, no levelling and no
+ * air cell sent. The house is never given up nor its plot released here: a stop or a refused cell leaves it as it stood.
+ * A house for another never becomes the bot's own. Null when no such house is at the step.
  */
-export async function standingSmallHome(context: SkillContext, asked: Template, at: Position | null, snapshot: BotSnapshot): Promise<SkillResult | null> {
-  const standing = standingStarter(context, asked, at, snapshot);
+export async function standingSmallHome(context: SkillContext, asked: Template, at: Position | null, snapshot: BotSnapshot, named?: string): Promise<SkillResult | null> {
+  const standing = ownStandingStarter(context, asked, at, snapshot) ?? (at === null ? undefined : starterForAnother(context, asked, at, snapshot.dimension, named));
   if (standing === undefined) return null;
   const { place, template } = standing;
   const { house } = place;
   const site = siteAt(house.door, null, house.facing);
-  const again: FirstStepChoices = { own: true, facing: house.facing };
+  const another = place.own === true ? undefined : house.owner;
+  const whose: FirstStepChoices = another === undefined ? { own: true } : { for: another };
+  const again: FirstStepChoices = { ...whose, facing: house.facing };
+  const called = another === undefined ? "your small home" : `the ${template.kind} for ${another}`;
   const home = await smallHomePlanAt(context, template, site, snapshot, true, again, Boolean(house.claim));
   if ("status" in home) return home;
   const short = smallHomeShort(home, again, placeText(site.door));
@@ -340,8 +360,9 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const claim = await claimHouse(context, { plan, identity: { owner: house.owner, dimension: house.dimension }, what }, house.claim);
   if (claim?.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...updated, claim: claim.claim });
-  const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "");
-  if (unchanged && claim?.status === "standing") return { status: "done", detail: `your small home at ${placeText(house.door)} is already finished: nothing was built` };
-  if (unchanged) return { status: "done", detail: `your small home at ${placeText(house.door)}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  return { status: "done", detail: `your small home at ${placeText(house.door)} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
+  const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
+  const said = `${called} at ${placeText(house.door)}`;
+  if (unchanged && claim?.status === "standing") return { status: "done", detail: `${said} is already finished: nothing was built` };
+  if (unchanged) return { status: "done", detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
+  return { status: "done", detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
 }

@@ -68,6 +68,23 @@ test("a free house begun before a move was agreed and finished beside the partne
   assert.deepEqual([places.map((place) => place.house?.forMove).filter(Boolean), done], [[], []]);
 });
 
+test("a free house that stands complete says so when its build is sent again, and nothing is built", async () => {
+  const { ayla } = pair();
+  const { context, places } = freeBuilder(ayla);
+  ayla.runtime.placesBuiltBlocks();
+  const wired = { ...context, places: () => places };
+  const first = await runStep(AS_FREE, wired);
+  assert.equal(first.status, "done", detail(first));
+  const door = places[0]!.house!.door;
+  const sent = buildCalls(ayla);
+  // The same step with no `as` means the same house: it must not be sent to another site either.
+  for (const step of [freeAt(door), stepSchema.parse({ skill: "build", structure: "house", size: "small", ...door })]) {
+    const again = await runStep(step, wired);
+    assert.deepEqual([again.status, detail(again)], ["done", `the small medieval house you built at x=${door.x} y=${door.y} z=${door.z} is already finished: nothing was built`], JSON.stringify(step));
+  }
+  assert.equal(buildCalls(ayla), sent);
+});
+
 test("a free house under an order: its builder's own home plot beside the land, its sign's first line empty, told once built, no home", async () => {
   const { world, ayla, theo } = pair();
   const asked: unknown[] = [];

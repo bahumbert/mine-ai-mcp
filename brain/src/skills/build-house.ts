@@ -30,10 +30,11 @@ import { billFinalCheck, stageRefusal } from "./house-shortfall.ts";
 import { checkNewHouseSite, choicesToTell, ownDoorAway } from "./house-site-checks.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
-import type { Cell } from "./structure-audit.ts";
+import { sameCell, type Cell } from "./structure-audit.ts";
 import { previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 import { holdSite, prepareSite } from "./site-prep.ts";
-import { mayFinishStandingHome, smallHomePlanAt, smallHomeShort, standingSmallHome } from "./small-home-build.ts";
+import { houseRecordAt, standingHouse } from "./recorded-house.ts";
+import { mayFinishStandingHome, smallHomePlanAt, smallHomeShort } from "./small-home-build.ts";
 
 export { houseBox, siteBox };
 
@@ -72,9 +73,8 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
   // A resumed house keeps the materials it was started with; of the step's, only its door may be taken (`houseDoorChoice`).
   // A small home takes none: its blocks are chosen from those carried (`smallHomePlan`).
   const small = smallOf(template);
-  // A build at the door of its own starter house finishes that house, never a new site (spec 2026-12-24-small-homes D2).
-  // One beside someone, or a move's, starts its own site (`mayFinishStandingHome`).
-  const standing = resumed === null && small !== undefined && mayFinishStandingHome(context, step) && (own || started.at !== null) ? await standingSmallHome(context, template, started.at, snapshot) : null;
+  // A build at the door of a house on record goes on with it or says it stands, never a new site (spec 2026-12-24-small-homes D2).
+  const standing = resumed === null ? await standingHouse(context, step, { template, at: started.at, own }, snapshot) : null;
   if (standing !== null) return standing;
   const chosen = resumed === null && small === undefined ? await newHouseMaterials(context, template, step, snapshot, own) : { materials: resumed?.materials ?? {}, shapes: resumed?.shapes ?? {}, plainRoles: resumed?.plainRoles ?? [] };
   if (typeof chosen === "string") return context.signal.aborted ? { status: "stopped" } : { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
@@ -164,7 +164,9 @@ async function resumedOrNew(context: SkillContext, step: Extract<Step, { skill: 
   const unfinished = context.building?.unfinished;
   const back = given === null ? leftAs(step, unfinished, snapshot.dimension) ?? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
   const near = resumable(unfinished, { template, as: step.as }, templates, back ?? given ?? snapshot.position);
-  const resumed = near !== null && await passesOverHalfBuilt(context, step, template, near) ? null : near;
+  // A door the step names that holds another house on record means that house, not the note beside it.
+  const elsewhere = near !== null && given !== null && !sameCell(near.site.door, given) && houseRecordAt(context, given, snapshot.dimension) !== undefined;
+  const resumed = near !== null && (elsewhere || await passesOverHalfBuilt(context, step, template, near)) ? null : near;
   const unstarted = step.as === undefined ? null : (step.as === "warehouse" ? startWarehouse : startFree)(context, template, { unfinished, resumed, dimension: snapshot.dimension });
   return unstarted ?? { at: back !== null && resumed !== null ? back : given, resumed };
 }
