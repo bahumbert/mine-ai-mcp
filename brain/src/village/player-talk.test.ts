@@ -85,13 +85,6 @@ test("a bot alone: its no keeps the player refused for offersForgetMinutes and n
   assert.equal(shown(ayla)?.kind, "ask");
 });
 
-test("two members: the asked bot's answer is the word, and the other member is told it on its card", async () => {
-  const { world, ayla } = await village("Ayla", "Bo");
-  assert.equal(shown(ayla)?.kind, "ask");
-  await answer(ayla, "yes");
-  assert.deepEqual(world.board.cardOf("Bo", "Ayla")?.players?.map((kept) => [kept.name, kept.answer]), [[TESTER, "yes"]]);
-});
-
 test("a player's invitation left unanswered or declined does not stop their asking", async () => {
   for (const kept of ["declined", "unanswered"] as const) {
     const { world, ayla } = await village("Ayla");
@@ -272,12 +265,16 @@ test("an empty line opens no vote, and another member may still take the player'
   assert.equal(openVoteOf(world, "Bo").candidate, TESTER);
 });
 
-test("two bots of one village read the same line: one takes it, the other says nothing and keeps nothing, until startMinutes passed", async () => {
+test("two members: the asked bot's answer is the word, told on its card; the other bot of the line says and keeps nothing until startMinutes passed", async () => {
   const { world, ayla, bo } = await village("Ayla", "Bo");
+  assert.equal(shown(ayla)?.kind, "ask");
   await answer(ayla, "yes", "Sure.");
-  const late = bo.controller.players.apply(TESTER, "no", "No way.", { kind: "ask", facts: ASK_FACTS });
+  assert.deepEqual(world.board.cardOf("Bo", "Ayla")?.players?.map((kept) => [kept.name, kept.answer]), [[TESTER, "yes"]]);
+  // A player's name in another case is the same player, for the take and for the word.
+  const late = bo.controller.players.apply("tester", "no", "No way.", { kind: "ask", facts: ASK_FACTS });
   assert.deepEqual(await late, { say: "" });
   assert.equal(word(bo), undefined);
+  assert.equal(shown(ayla, "tester")?.kind, "agreed", "the yes said of Tester, read under another spelling");
   world.time += 3 * MINUTE;
   assert.deepEqual(await bo.controller.players.apply(TESTER, "no", "No way.", { kind: "ask", facts: ASK_FACTS }), { say: "" }, "at startMinutes it is still taken");
   world.time += 1;
@@ -298,13 +295,6 @@ test("a reply that answers an asking takes on no trade and no village move", () 
   const trade = { action: "propose" as const, give: [], get: [{ item: "bread", count: 1 }], first: "them" as const };
   const kept = joinOnly({ say: "ok", route: "talk", request: "", join: "yes", trade, village: { action: "propose", mover: "them" } }, TESTER, () => undefined);
   assert.deepEqual(kept, { say: "ok", route: "talk", request: "", join: "yes" });
-});
-
-test("a player's name in another case is the same player", async () => {
-  const { ayla, bo } = await village("Ayla", "Bo");
-  await answer(ayla, "yes");
-  assert.deepEqual(await bo.controller.players.apply("tester", "no", "No.", { kind: "ask", facts: ASK_FACTS }), { say: "" });
-  assert.equal(shown(ayla, "tester")?.kind, "agreed", "the yes said of Tester, read under another spelling");
 });
 
 test("the taker leaving the game frees the player's line for another bot", async () => {

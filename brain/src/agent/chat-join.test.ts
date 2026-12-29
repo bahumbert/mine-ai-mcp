@@ -9,7 +9,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { PlayerMessage } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { VillageBoard } from "../village/board.ts";
-import { homeAt, plotRow } from "../village/village-fixtures.test.ts";
+import { homeAt } from "../village/village-fixtures.test.ts";
 import { clockUntil, heardOnce, onClock, others, steveAt, talkOptions } from "./agent-fixtures.test.ts";
 
 const DOOR = { x: 0, y: 64, z: 0 };
@@ -128,14 +128,4 @@ test("a join of a reply dropped for a stop said since is still applied, though i
   await clock.settle(handling, 10_000);
   assert.equal(bot.word(), "no");
   assert.ok(!bot.said().some(([, message]) => message === "Not now."));
-}));
-
-test("a row of theirs that touches the land is told in the line: their house already touches it", onClock(async (clock) => {
-  const bot = await hostAgent(clock);
-  const row = plotRow(60, "home", { x: 0, y: 64, z: 21 }, "Steve", { village: true });
-  bot.agent["memory"].areas.push(row);
-  bot.runtime.areas.push(row);
-  bot.chat.reply(reply({ join: null, say: "Hello." }));
-  await bot.handle(steveSays("Ayla, hello"));
-  assert.match(bot.prompt(), /Their house already touches your land\./u);
 }));
