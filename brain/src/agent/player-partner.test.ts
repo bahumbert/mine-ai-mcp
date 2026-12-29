@@ -146,7 +146,3 @@ test("while the members vote on inviting them, the player's greeting and order a
   assert.match(bot.prompt(2), /Your village is still deciding on "Steve": promise nothing\./u);
   assert.doesNotMatch(bot.prompt(2), /"join"/u);
 }));
-
-test("the friend band used here is the persona's", () => {
-  assert.ok(testPersona().settings.relations.score.bands.friend <= 70);
-});

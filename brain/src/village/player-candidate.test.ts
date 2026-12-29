@@ -58,11 +58,8 @@ test("a player at the friend band is offered to a bot with a signed home, and no
   const home = homeAt(AYLA_DOOR);
   const unsigned = await ready(world, villager(world, "Ayla", { home: { ...home, house: { ...home.house, claim: { ...home.house.claim!, placed: false } } }, rates: { Tester: 70 } }));
   assert.equal(offered(unsigned), undefined, "no claim sign at its home yet");
-});
-
-test("the friend band's edge: its first score offers the player, one under does not", async () => {
   const { friend } = testPersona().settings.relations.score.bands;
-  assert.deepEqual(offered((await alone(friend)).ayla), INVITE);
+  assert.deepEqual(offered((await alone(friend)).ayla), INVITE, "the band's first score");
   assert.equal(offered((await alone(friend - 1)).ayla), undefined);
 });
 

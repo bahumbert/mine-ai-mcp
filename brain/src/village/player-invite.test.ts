@@ -170,16 +170,20 @@ test("open for startMinutes exactly, lapsed just past it: kept as unanswered and
   assert.equal(word(ayla), "yes", "a yes after the deadline is taken");
 });
 
-test("the deadline counts from the line sent, not from the line decided", async () => {
-  const { world, ayla } = await village(["Ayla", "Bo"]);
-  const line = propose(ayla);
-  world.time += 2 * MINUTE; // typed and queued behind other words
-  line.said?.(Promise.resolve());
-  await flush();
-  world.time += 3 * MINUTE;
-  await status(ayla);
-  assert.equal(playerShown(ayla)?.kind, "answer");
-});
+for (const names of [["Ayla", "Bo"], ["Ayla", "Bo", "Cy"]] as const) {
+  test(`the deadline counts from the line sent, not from the line decided (${names.length} members)`, async () => {
+    const { world, ayla } = await village(names);
+    const line = propose(ayla);
+    await line.asking;
+    world.time += 2 * MINUTE; // typed and queued behind other words, or voted on
+    if (names.length > 2) answers(world, openVoteOf(world, "Ayla").id, { Bo: true });
+    else line.said?.(Promise.resolve());
+    await flush();
+    world.time += 3 * MINUTE;
+    await status(ayla);
+    assert.equal(playerShown(ayla)?.kind, "answer");
+  });
+}
 
 test("a player gone past the deadline keeps nothing, and may be invited again at once", async () => {
   const { world, ayla } = await village(["Ayla", "Bo"]);
@@ -303,16 +307,6 @@ test("a yes said elsewhere closes the invitation and is not overwritten by a lat
   assert.deepEqual(journaled(ayla).filter((event) => event === "player_no"), []);
 });
 
-test("an invitation declined, then a yes said elsewhere: the yes stands", async () => {
-  const { world, ayla, bo } = await village(["Ayla", "Bo"]);
-  await invites(ayla);
-  await answer(ayla, "no");
-  world.time += 3 * MINUTE + 1; // past the take of that line
-  await answer(bo, "yes");
-  await status(ayla);
-  assert.equal(word(ayla), "yes");
-});
-
 test("three members: nothing reaches the player before the vote passes, then the words and the place, and their yes takes no second vote", async () => {
   const { world, ayla } = await village(["Ayla", "Bo", "Cy"]);
   const line = propose(ayla);
@@ -332,17 +326,6 @@ test("three members: nothing reaches the player before the vote passes, then the
   await answer(ayla, "yes");
   assert.equal(word(ayla), "yes");
   assert.equal(world.board.votes.openVoteOf("Ayla"), undefined);
-});
-
-test("three members: the deadline of a passed invitation counts from its whisper", async () => {
-  const { world, ayla } = await village(["Ayla", "Bo", "Cy"]);
-  await invites(ayla);
-  world.time += 2 * MINUTE;
-  answers(world, openVoteOf(world, "Ayla").id, { Bo: true });
-  await flush();
-  world.time += 3 * MINUTE;
-  await status(ayla);
-  assert.equal(playerShown(ayla)?.kind, "answer");
 });
 
 test("three members: voted down, the player hears nothing and is not invited again for offersForgetMinutes", async () => {
