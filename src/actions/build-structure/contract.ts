@@ -294,6 +294,8 @@ export const structureAuditSchema = z.strictObject({
   missing: z.array(z.strictObject({ block: z.string(), count: z.number().int().positive() })),
   passes: z.number().int().nonnegative(),
   complete: z.boolean(),
+  /** How many of the refused cells are digs the server did not confirm, all of them, named or not. */
+  unconfirmed: z.number().int().positive().optional(),
   /** Present when the routes placed scaffold: how many blocks, how many were taken down, and where the rest still stands. */
   scaffold: z
     .strictObject({

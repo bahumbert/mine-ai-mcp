@@ -1,0 +1,35 @@
+template: ../../templates/flat-single-action.yaml
+name: dig-from-a-vine-hang
+tags: [regression]
+description: >-
+  A dig made while hanging on a vine must hold the body there (game 2026-12-29: a levelling climbed vines to reach a
+  treetop, let go of every control, slid 3 blocks a second while digging and left the server's reach, so the block
+  was never removed). The dirt is ten blocks up and only the vine column reaches it; the actor carries no scaffold.
+
+geometry:
+  - fill: { block: stone, from: [-6, -60, -6], to: [8, -60, 6] }
+  # The wall the vine hangs on, and the vine up its west face.
+  - fill: { block: stone, from: [2, -59, 0], to: [2, -47, 0] }
+  - fill: { block: "vine[east=true]", from: [1, -59, 0], to: [1, -48, 0] }
+  # Out of reach from the ground (8 blocks over a standing eye), in reach from the vine.
+  - setblock: { block: dirt, at: [-2, -49, 0] }
+
+players:
+  - name: Actor
+    pos: [0, -59, 0]
+
+params:
+  action: build_structure
+  input:
+    remove_wrong_blocks: true
+    blocks:
+      - { x: -2, y: -49, z: 0, block_name: air }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: air
+      positions: [[-2, -49, 0]]

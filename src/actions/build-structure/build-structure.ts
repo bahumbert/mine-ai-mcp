@@ -34,6 +34,7 @@ import { blockRangeOf, eyeOver, withinBlockReach } from "../../navigation/proces
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
+import { DIG_NOT_CONFIRMED } from "../../world/unconfirmed-digs.js";
 import { isAir, placeBlock, type BlockPlacement } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
@@ -215,6 +216,7 @@ function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAu
     left.set(reason, group);
   }
   const wrong = result.cells.length - result.cells.filter(({ state }) => state.kind === "correct").length;
+  const unconfirmed = result.cells.filter(({ state }) => state.kind === "refused" && state.reason.includes(DIG_NOT_CONFIRMED)).length;
   return {
     dimension: bot.game.dimension,
     cells: result.cells.length,
@@ -226,6 +228,7 @@ function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAu
     missing: shortfall(bot, result),
     passes: result.passes,
     complete: wrong === 0,
+    ...(unconfirmed > 0 && { unconfirmed }),
     ...(result.scaffold.placed > 0 && {
       scaffold: {
         placed: result.scaffold.placed,

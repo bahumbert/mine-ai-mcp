@@ -43,7 +43,7 @@ export async function workInReach(
   for (;;) {
     await turn();
     signal?.throwIfAborted();
-    if (request.stopSignal?.aborted) return worked;
+    if (request.stopSignal?.aborted || targeting.unconfirmedStop !== null) return worked;
     // Looked at after the turn: the bot has usually just arrived, or packets handled during the turn changed the
     // cells or the inventory, so what is in reach, occupied, or enclosing is not what the last look said.
     targeting.refresh();

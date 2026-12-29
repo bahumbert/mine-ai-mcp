@@ -455,10 +455,13 @@ export class SituationWatch {
       (this.nightActive() && !this.#handled) || this.host.gettingFood?.() === true;
   }
 
-  /** Eligibility is rechecked after cover I/O: a sleep or shelter can start while the read is held. */
+  /**
+   * Eligibility is rechecked after cover I/O: a sleep or shelter can start while the read is held. A sleep still on its
+   * way to bed holds the question without consuming it: asked over it, the answer cancels the sleep (cj1b 2026-12-29).
+   */
   private canRaiseNight(snapshot: BotSnapshot): boolean {
     if (snapshot.clock?.sleeping === true || this.host.answeringNight() === "night" || this.host.busy().includes("night")) this.#handled = this.nightActive() || this.#handled;
-    return this.nightActive() && !this.#handled && this.host.answeringNight() === null && monotonicNow() >= this.#readyAt;
+    return this.nightActive() && !this.#handled && this.host.answeringNight() === null && this.host.sleepRunning?.() !== true && monotonicNow() >= this.#readyAt;
   }
 
   /** One question at a time: the night waits behind a bedtime question being decided, and only a night that would have been raised is held. */

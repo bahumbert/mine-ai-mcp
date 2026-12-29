@@ -405,6 +405,67 @@ test("leveling goes on around a cell it may not dig, and says so", async () => {
   assert.equal(builds(runtime).length, 2, "the batch after the refused one still ran");
 });
 
+/** A layer's answer: `count` cells refused, `unconfirmed` of them digs the server did not confirm, after `dug` it did. */
+function unconfirmedBuild(count: number, dug = 0, unconfirmed = count) {
+  // The runtime names four cells of a group, whatever refused the others.
+  const named = Array.from({ length: Math.min(count, 4) }, (_, x) => ({ x, y: 65, z: 0, detail: "movement policy prohibits breaking this block" }));
+  const refused = refusedBuild(named);
+  const structure = refused.result.structure as { readonly left: readonly object[] };
+  return { ...refused, result: { ...refused.result, structure: { ...structure, dug, left: [{ ...structure.left[0], count }], ...(unconfirmed > 0 && { unconfirmed }) } } };
+}
+
+/** A column of dirt `height` layers high over each of `columns` cells, with a shovel: each layer is one build. */
+function tallDirt(columns: number, height: number): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  for (let x = 0; x < columns; x += 1) for (let y = 64; y < 64 + height; y += 1) runtime.world.set(`${x},${y},0`, "dirt");
+  return runtime;
+}
+
+/** Every build of `runtime` answered by `answer` (nth from 0), the world left as it is. */
+function answerBuilds(runtime: FakeRuntime, answer: (nth: number) => ReturnType<typeof unconfirmedBuild> | undefined): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input, ...rest) => {
+    const refusal = tool === "build_structure" ? answer(builds(runtime).length) : undefined;
+    if (refusal !== undefined) runtime.failNext.build_structure = refusal;
+    return submit(tool, input, ...rest);
+  };
+}
+
+const flatTall = (runtime: FakeRuntime) => runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 }), contextFor(runtime));
+
+/** Each leveling whose unconfirmed digs fail it: the zone, what a layer answers, the builds sent, the failure. */
+const UNCONFIRMED_FAILURES = [
+  { title: "layers whose digs the server never confirms end the leveling after eight cells, saying so (cj1c 2026-12-29)", columns: 4, height: 6, layer: () => unconfirmedBuild(4), sent: 2, detail: /^leveling stopped at 2\/6: \[DIG_NOT_CONFIRMED\] the server confirmed none of the last 8 digs/u },
+  { title: "a leveling that moved nothing because no dig was confirmed is failed, not done", columns: 2, height: 2, layer: () => unconfirmedBuild(2), sent: 2, detail: /^leveling .+ moved nothing: \[DIG_NOT_CONFIRMED\] 4 of the 4 cells left are digs the server did not confirm/u },
+  { title: "a leveling that moved nothing says how many of the cells left were unconfirmed digs", columns: 4, height: 2, layer: () => unconfirmedBuild(4, 0, 1), sent: 2, detail: /moved nothing: \[DIG_NOT_CONFIRMED\] 2 of the 8 cells left are digs/u },
+];
+for (const { title, columns, height, layer, sent, detail } of UNCONFIRMED_FAILURES) test(title, async () => {
+  const runtime = tallDirt(columns, height);
+  answerBuilds(runtime, layer);
+  const result = await flatTall(runtime);
+  assert.equal(builds(runtime).length, sent);
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", detail);
+});
+
+test("cells refused for another reason do not end the leveling, however many", async () => {
+  const runtime = tallDirt(4, 6);
+  answerBuilds(runtime, (nth) => (nth < 5 ? unconfirmedBuild(4, 0, 0) : undefined));
+  const result = await flatTall(runtime);
+  assert.equal(builds(runtime).length, 6);
+  assert.equal(result.status, "done");
+});
+
+test("a layer that digs something starts the unconfirmed count again, and the rest is leveled", async () => {
+  const runtime = tallDirt(4, 6);
+  answerBuilds(runtime, (nth) => (nth % 2 === 0 ? unconfirmedBuild(4) : unconfirmedBuild(1, 3)));
+  const result = await flatTall(runtime);
+  assert.equal(builds(runtime).length, 6);
+  assert.equal(result.status, "done");
+  assert.match(result.status === "done" ? result.detail : "", /dug 9, filled 0 \(left 15 cells it may not dig, leveled around; 15 of them the server did not confirm: \[DIG_NOT_CONFIRMED\]\)$/u);
+});
+
 /** A square of `side` columns from 0,0 at y 64 under the block budget with no `part`, as a house or farm site is leveled. */
 function levelWholeOrRefuse(runtime: FakeRuntime, side: number) {
   return levelZone(contextFor(runtime, { areas: [] }), { minX: 0, maxX: side - 1, minZ: 0, maxZ: side - 1 }, 64, `${side}x${side} at y 64`, { below: 1, budget: LEVEL_BLOCK_BUDGET });

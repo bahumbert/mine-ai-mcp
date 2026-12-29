@@ -686,6 +686,46 @@ test("nightFor includes both boundaries; minutesToDay at 23458 is under one minu
   assert.equal(inOverworld(snapshot(0, { clock: { phase: null, minutesUntilChange: null } })), false);
 });
 
+// A sleep step on its way to bed is the night's choice: no night question over it (cj1b minute 46.9, plan 2026-12-29-lost-nights-and-levelling T1).
+test("a sleep running at nightfall in the open is asked no night question; ended with no sleep, the question comes once", async () => {
+  const f = fixture();
+  f.state.sleepRunning = true;
+  await f.watch.observe(snapshot(13_000));
+  await f.watch.observe(snapshot(13_100));
+  assert.equal(f.raised.length, 0);
+  assert.equal(f.watch.nightHandled(), false, "the night is not consumed by the walk to bed");
+  f.state.sleepRunning = false;
+  await f.watch.observe(snapshot(13_200));
+  await f.watch.observe(snapshot(13_300));
+  assert.deepEqual(f.raised.map(({ info }) => info.kind), ["night"]);
+});
+
+test("a sleep that reaches its bed leaves no night question after it ends", async () => {
+  const f = fixture();
+  f.state.sleepRunning = true;
+  await f.watch.observe(snapshot(13_000));
+  await f.watch.observe(snapshot(13_100, { clock: { phase: "night", timeOfDay: 13_100, minutesUntilChange: null, sleeping: true } }));
+  f.state.sleepRunning = false;
+  await f.watch.observe(snapshot(13_200));
+  assert.equal(f.raised.length, 0);
+});
+
+test("a sleep that starts while the cover read is held raises no night question; ended with no sleep, the question comes", async () => {
+  const f = fixture();
+  const cover = held<boolean>();
+  f.host.underCover = () => cover.read();
+  const first = f.watch.observe(snapshot(13_000));
+  await cover.started;
+  f.state.sleepRunning = true;
+  cover.release(false);
+  await first;
+  assert.equal(f.raised.length, 0);
+  f.state.sleepRunning = false;
+  f.host.underCover = async () => false;
+  await f.watch.observe(snapshot(13_100));
+  assert.deepEqual(f.raised.map(({ info }) => info.kind), ["night"]);
+});
+
 // One night question at a time (plan 2026-12-13-l6fix-nightfall T1, spec D1). Dusk point 12000 (random 0), exposed, a bed carried.
 const carriedBed = [{ name: "arbitrary", count: 1, families: ["bed"] }];
 const bedSnapshot = (time: number, extra: Partial<BotSnapshot> = {}) => snapshot(time, { inventory: carriedBed, ...extra });
@@ -716,13 +756,13 @@ test("a night being decided holds the bedtime offer, which comes after the chose
   assert.deepEqual(kinds(f), ["night", "bedtime"]);
 });
 
-// Before bedtime (12100) a sleep walking to a far bed still lets the night come (today's behaviour); at bedtime (12600) it stops the bedtime offer, and the night is not held by it.
-for (const tick of [12_100, 12_600]) test(`a sleep chosen and not asleep: the night question comes and the bedtime offer does not (tick ${tick})`, async () => {
+// Before bedtime (12100) and at it (12600) a sleep walking to a far bed is offered neither question, and consumes neither.
+for (const tick of [12_100, 12_600]) test(`a sleep chosen and not asleep: neither the night question nor the bedtime offer comes (tick ${tick})`, async () => {
   const f = fixture();
   f.state.sleepRunning = true;
   await f.watch.observe(bedSnapshot(tick));
-  assert.deepEqual(kinds(f), ["night"]);
-  assert.equal(f.watch.nightHandled(), true);
+  assert.deepEqual(kinds(f), []);
+  assert.equal(f.watch.nightHandled(), false);
 });
 
 test("a held bedtime is not raised after a stop ends the night decision", async () => {

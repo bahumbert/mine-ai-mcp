@@ -69,7 +69,7 @@ export interface SituationView {
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
-  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), the go-back one (`notRecover`), and any one whose step was picked all the same (`withheld`). */
+  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), the carried bed's (`BED_DIG_WITHHELD`), the go-back one (`notRecover`), and any one whose step was picked all the same (`withheld`). */
   readonly hidden: readonly string[];
   /** The hidden steps (only when there are any): a decision that picks one is asked again, never run. */
   readonly withheld?: readonly WithheldStep[];
@@ -170,8 +170,12 @@ export const SHUT_IN_WALK_REASON = `shutting yourself in walks home by itself ($
 const RECOVER_FORM = step({ skill: "recover_items" });
 export const RECOVER_OPTION_LABEL = "go back for your things";
 const NO_TRIP_OUTCOMES = { trips: 0, died: 0 };
-/** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
-const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
+/**
+ * Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. The model reads it on the options
+ * line too: with the dig only absent there, a bot with a bed asked for one first (cj1d minute 27.2, 2026-12-29).
+ */
+const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed and the ground allows";
+export const BED_DIG_WITHHELD = `${SHELTER_OPTION_LABEL}: ${BED_DIG_REASON}`;
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
 /** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
