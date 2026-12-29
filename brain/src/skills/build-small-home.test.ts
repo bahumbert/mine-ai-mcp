@@ -28,7 +28,7 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
   const { context } = agent(runtime);
   const result = await runStep(STEP, context);
   assert.equal(result.status, "done", detailOf(result));
-  assert.equal(detailOf(result), "built a small europe home, door at x=0 y=64 z=2 facing north; it has no door yet: fetch a door, then build again at x=0 y=64 z=2");
+  assert.equal(detailOf(result), `built a small europe home, door at x=0 y=64 z=2 facing north; it has no door yet: fetch a door, then ${REPEAT} again`);
   // The ground under the door is the test's own block: the mix is read above it.
   const mix = new Set(placed(runtime).filter((cell) => cell.y >= 64).map((cell) => cell.block_name));
   assert.ok(mix.size >= 2, `a mix of blocks was placed: ${[...mix].join(", ")}`);
@@ -48,7 +48,7 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
 
 test("a carried door hangs (hung record, its wood remembered); the build is told complete only once a sign of her own is placed", async () => {
   const sign = { name: "oak_sign", count: 1, families: ["sign"] };
-  const open = /^built a small europe home, door at x=0 y=64 z=2 facing north; it has no sign yet: fetch a sign, then build again at x=0 y=64 z=2$/u;
+  const open = /^built a small europe home, door at x=0 y=64 z=2 facing north; it has no sign yet: fetch a sign, then \{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true\} again$/u;
   for (const { name, door, extra, owed, signs, detail } of [
     { name: "no sign: the words of a finished build wait for it", door: "birch_door", extra: [], owed: [], signs: 0, detail: open },
     { name: "a carried sign", door: "oak_door", extra: [sign], owed: [], signs: 1, detail: /; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u },
@@ -597,7 +597,7 @@ test("a hung home whose door is gone with none carried: the record drops its hun
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 25 }] };
   const done = await runStep(AT_DOOR, context);
   assert.equal(done.status, "done", detailOf(done));
-  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has no door; .*it has no door yet: fetch a door, then build again at x=0 y=64 z=2$/u);
+  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has no door; .*it has no door yet: fetch a door, then \{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true\} again$/u);
   assert.equal(context.home!()?.house.hung, undefined, "no door hangs: the hung mark is gone");
 });
 
@@ -615,7 +615,7 @@ test("a house lacking only its door offers the small home, and that step builds 
   assert.ok(offered !== undefined, refusal);
   const built = await runStep(stepSchema.parse(JSON.parse(offered)), context);
   assert.equal(built.status, "done", detailOf(built));
-  assert.match(detailOf(built), /it has no door yet: fetch a door, then build again at x=0 y=64 z=2$/u);
+  assert.match(detailOf(built), /it has no door yet: fetch a door, then \{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true\} again$/u);
   assert.deepEqual(doorCells(runtime), []);
 });
 

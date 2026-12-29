@@ -82,7 +82,7 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
   const name = as === "warehouse" ? warehouseWords(context.areas ?? [], context.self ?? "") : as === "free" ? `the ${kind} you built, free for a newcomer` : `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
   const clauses = `${claimClause(claim, identity.owner, as)}${replacedWhenBuilt}${remadeClause(remadeNotes)}${as === "warehouse" ? await noChestClause(context, plan.site.door) : ""}`;
   // The claim sign is no part of the bill: with it still to write, the build is not over, so the words wait for it.
-  const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "");
+  const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", own ? { own: true } : { ...(identity.owner !== undefined && { for: identity.owner }) });
   // The slot changes only once the build is remembered: a brain killed in between still has its note. It then holds the
   // note this house replaced, or the one it kept of that note, unless a note's house is this one (`noteAfterFinish`).
   const after = () => noteUnfinished(context, noteAfterFinish(context, plan, identity.dimension, finished.noteBefore));
