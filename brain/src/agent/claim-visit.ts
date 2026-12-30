@@ -10,7 +10,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { areaKey, BodyDown, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { BUILD_COMPLETE, RESUME_RANGE } from "../skills/build-house.ts";
-import { carriedSign, ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
+import { carriedSign, claimWaitsForSupport, ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { sameCell } from "../skills/structure-audit.ts";
@@ -26,6 +26,8 @@ export interface VisitHouse {
   readonly claim: ClaimResult["claim"];
   /** A starter home is claimed only once its door stands at its door cell (task 2c; spec D2). */
   readonly starter: boolean;
+  /** A house still being built: its sign waits for the porch cell it stands on. */
+  readonly building?: true;
   /** The house's plan from its template (null when nobody has a template for it any more: nothing to claim a sign for). */
   readonly plan: () => HousePlan | null;
   readonly remember: (claim: NonNullable<ClaimResult["claim"]>) => void;
@@ -85,7 +87,7 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
   }
   const unfinished = context.building?.unfinished;
   if (unfinished?.owner !== undefined && unfinished.dimension !== undefined) houses.push({
-    door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind, as: unfinished.as,
+    door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind, as: unfinished.as, building: true,
     // The same blueprint as build, without surveying the world between visits.
     claim: unfinished.claim ?? null, starter: unfinishedHousePlan(unfinished)?.template.starter === true, plan: () => unfinishedHousePlan(unfinished),
     remember: (claim) => { context.building!.unfinished = { ...unfinished, claim }; },
@@ -100,19 +102,6 @@ function reservedForHouse(context: SkillContext): readonly MaterialCount[] {
   return unfinishedHousePlan(house)?.bill ?? [];
 }
 
-/**
- * How to hang the sign a step brought (`before`, `after`: the bags; `owed`: what a trade owes), said while the own small home
- * `home` has its door and no sign: the build step walks there itself. Null for a sign carried before, a signed home and one
- * with no door yet.
- */
-export function signToHang(home: HomeRecord | null, before: BotSnapshot, after: BotSnapshot["inventory"], owed: readonly MaterialCount[]): string | null {
-  const sign = carriedSign(after, owed);
-  if (home === null || sign === null || carriedSign(before.inventory, owed) !== null) return null;
-  const { house, door, dimension } = home;
-  if (house.starter !== true || house.hung !== true || house.template === undefined || house.claim?.placed === true || !sameDimension(dimension, before.dimension)) return null;
-  return `you carry ${sign.item}, and your small home has its door and no sign: ${starterStep(house.template, door)} hangs it`;
-}
-
 /** A step's detail once its house got its sign right after it: the words that asked for one (`noSign`) end with the finished build's. */
 export function signedAfter(detail: string, result: SkillResult, hungAt: Position | undefined): string {
   if (hungAt === undefined || result.status !== "done" || result.noSign === undefined || !sameCell(result.noSign.door, hungAt)) return detail;
@@ -120,55 +109,78 @@ export function signedAfter(detail: string, result: SkillResult, hungAt: Positio
 }
 
 /** What makes the next look at a house near the bot: its arrival there, what the last look lacked, or nothing until it has been away. */
-type Due = "arrival" | "door" | "sign" | "seen";
+type Due = "arrival" | "door or porch" | "sign" | "seen";
+
+/** A house's key in the visits' memory: its dimension and its door. */
+const visitKey = ({ x, y, z }: Position, dimension: string): string => `${dimension.replace(/^minecraft:/u, "")}|${x},${y},${z}`;
 
 export class ClaimVisits {
   private readonly due = new Map<string, Due>();
+  /** The houses whose sign spot held something of another's at the last look: no build hangs a sign there. */
+  private readonly taken = new Set<string>();
 
   /**
-   * The house to look at, one a step: one with its sign to see to (just arrived at, or lacking a sign the bot now carries)
-   * before one that only waited for its door.
+   * How to hang the sign a step brought (`before`, `after`: the bags; `owed`: what a trade owes), said while the own small home
+   * `home` has its door and no sign: the build step walks there itself. Null for a sign carried before, a signed home, one
+   * with no door yet, and one whose sign spot the last look found taken.
    */
-  private next(houses: readonly VisitHouse[], after: BotSnapshot, owed: readonly MaterialCount[]): { readonly house: VisitHouse; readonly key: string } | undefined {
-    let doorless: { readonly house: VisitHouse; readonly key: string } | undefined;
-    let ready: typeof doorless;
+  signToHang(home: HomeRecord | null, before: BotSnapshot, after: BotSnapshot["inventory"], owed: readonly MaterialCount[]): string | null {
+    const sign = carriedSign(after, owed);
+    if (home === null || sign === null || carriedSign(before.inventory, owed) !== null) return null;
+    const { house, door, dimension } = home;
+    if (house.starter !== true || house.hung !== true || house.template === undefined || house.claim?.placed === true) return null;
+    if (!sameDimension(dimension, before.dimension) || this.taken.has(visitKey(door, dimension))) return null;
+    return `you carry ${sign.item}, and your small home has its door and no sign: ${starterStep(house.template, door)} hangs it`;
+  }
+
+  /** The due houses near the bot: first those with a sign to see to (just arrived at, or a sign is carried now), then those that waited for a part. */
+  private dueNear(houses: readonly VisitHouse[], after: BotSnapshot, owed: readonly MaterialCount[]): VisitHouse[] {
+    const ready: VisitHouse[] = [];
+    const unready: VisitHouse[] = [];
     for (const house of houses) {
-      const { x, y, z } = house.door;
-      const key = `${house.dimension.replace(/^minecraft:/u, "")}|${x},${y},${z}`;
+      const key = visitKey(house.door, house.dimension);
       const distance = sameDimension(house.dimension, after.dimension) ? distanceBetween(house.door, after.position) : Infinity;
       if (distance > 2 * RESUME_RANGE) this.due.set(key, "arrival");
       if (distance > RESUME_RANGE) continue;
       const due = this.due.get(key) ?? "arrival";
-      if (due === "arrival" || (due === "sign" && carriedSign(after.inventory, owed) !== null)) ready ??= { house, key };
-      else if (due === "door") doorless ??= { house, key };
+      if (due === "arrival" || (due === "sign" && carriedSign(after.inventory, owed) !== null)) ready.push(house);
+      else if (due === "door or porch") unready.push(house);
     }
-    return ready ?? doorless;
+    return [...ready, ...unready];
   }
 
   /**
-   * Consume the arrival before awaiting anything, including failed reads and aborted model calls. A look that found no
-   * door, or no sign to be had, leaves the house due while the bot is near: who builds a home does not walk away from it first.
-   * `hungAt`: the door of the house whose sign this look placed or filled.
+   * One claim a step at most. Consume the arrival before awaiting anything, including failed reads and aborted model calls. A
+   * look that found no door, no porch cell under the sign yet, or no sign to be had leaves the house due while the bot is near
+   * (who builds a home does not walk away from it first); past a house that waits for a part, the next due one is looked at.
+   * `hungAt`: the door of the house whose sign this look placed, filled or found standing.
    */
   async check(context: SkillContext, houses: readonly VisitHouse[], after: BotSnapshot): Promise<{ readonly clause: string; readonly hungAt?: Position } | null> {
     const owed = context.owed?.() ?? [];
-    const found = this.next(houses, after, owed);
-    if (found === undefined) return null;
-    const { house: arriving, key } = found;
-    this.due.set(key, "seen");
-    if (context.signal.aborted) return null;
-    if (arriving.starter && !(await doorStands(context, arriving.door))) {
-      this.due.set(key, "door");
-      return null;
+    for (const house of this.dueNear(houses, after, owed)) {
+      const key = visitKey(house.door, house.dimension);
+      this.due.set(key, "seen");
+      if (context.signal.aborted) return null;
+      if (house.starter && !(await doorStands(context, house.door))) {
+        this.due.set(key, "door or porch");
+        continue;
+      }
+      const plan = house.plan();
+      if (plan === null || plan.sign === null) continue;
+      if (house.building === true && await claimWaitsForSupport(context, plan)) {
+        this.due.set(key, "door or porch");
+        continue;
+      }
+      const result = await ensureClaimSign(context, { spot: plan.sign, door: house.door, owner: house.owner, dimension: house.dimension, what: house.what, as: house.as }, {
+        craft: true, reserved: [...reservedForHouse(context), ...owed], at: after, knownClaim: house.claim,
+      });
+      if (result.status === "no_sign") this.due.set(key, "sign");
+      if (result.status === "taken") this.taken.add(key);
+      else this.taken.delete(key);
+      if (result.claim !== null && JSON.stringify(result.claim) !== JSON.stringify(house.claim)) house.remember(result.claim);
+      const hung = result.status === "placed" || result.status === "filled" || result.status === "standing";
+      return { clause: `claim visit: ${result.status}; ${result.detail}`, ...(hung && { hungAt: house.door }) };
     }
-    const spot = arriving.plan()?.sign ?? null;
-    if (spot === null) return null;
-    const result = await ensureClaimSign(context, { spot, door: arriving.door, owner: arriving.owner, dimension: arriving.dimension, what: arriving.what, as: arriving.as }, {
-      craft: true, reserved: [...reservedForHouse(context), ...owed], at: after, knownClaim: arriving.claim,
-    });
-    if (result.status === "no_sign") this.due.set(key, "sign");
-    if (result.claim !== null && JSON.stringify(result.claim) !== JSON.stringify(arriving.claim)) arriving.remember(result.claim);
-    const hung = result.status === "placed" || result.status === "filled";
-    return { clause: `claim visit: ${result.status}; ${result.detail}`, ...(hung && { hungAt: arriving.door }) };
+    return null;
   }
 }

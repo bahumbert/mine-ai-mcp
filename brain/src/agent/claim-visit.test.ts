@@ -4,12 +4,13 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { TillFacts } from "../farming/site.ts";
+import { unfinishedHousePlan } from "../building/house-facts.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SignReading } from "../runtime-client.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { ClaimVisits, signedAfter, signToHang, visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, signedAfter, visitHouses } from "./claim-visit.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
@@ -49,10 +50,11 @@ function fixture() {
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
   memory.places.push(HOME);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
+  const failedSteps = new FailedSteps();
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
   const work = newWork({ text: "walk home", requester: null, purpose: "travelling" });
   const run = () => runner.runChosenStep(work, WALK, runtime.snapshot);
-  return { runtime, calls, mind, logs, body, memory, runner, work, run };
+  return { runtime, calls, mind, logs, body, memory, runner, failedSteps, work, run };
 }
 
 for (const location of ["no houses", "far", "standing"] as const) test(`start, end and post-visit status reads per step end: ${location}`, async () => {
@@ -425,6 +427,13 @@ test("an unfinished starter house with no door at its site is not claimed at a v
 // What the first look lacked comes while the bot stays at its home (plan 2026-12-30-sign-hung-when-carried).
 const sent = (f: ReturnType<typeof fixture>, tool: string) => f.runtime.submitted.filter((call) => call.tool === tool).length;
 
+/** Whether `visits` says how to hang an oak sign a step brought, for the small home at DOOR with its door and no sign. */
+function saysToHang(visits: ClaimVisits, f: ReturnType<typeof fixture>, owed: Parameters<ClaimVisits["signToHang"]>[3] = []): boolean {
+  const { claim: _signed, ...unsigned } = STARTER.house!;
+  const home = { name: "home", door: DOOR, facing: "north" as const, dimension: "overworld", min: DOOR, max: DOOR, house: { ...unsigned, hung: true as const } };
+  return visits.signToHang(home, { ...f.runtime.snapshot, inventory: [] }, [{ name: "oak_sign", count: 1, families: ["sign"] }], owed) !== null;
+}
+
 test("a home whose door comes after the first look is signed at the next step's end, with no walk away", async () => {
   const f = starterVisit();
   f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
@@ -451,6 +460,51 @@ test("a visit with no sign to be had is made again near the home once a sign is 
   assert.equal(sent(f, "place_sign"), 1);
 });
 
+test("a sign got beside an unfinished porch house is hung only once the porch cell under it stands", async () => {
+  const f = fixture();
+  f.memory.places.splice(0);
+  f.runtime.signs = [];
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [] };
+  f.memory.building.unfinished = { kind: "hanok", template: "hanok", site: { door: DOOR, facing: "north" }, part: 0, owner: "Ayla", dimension: "overworld" };
+  await f.run();
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_sign", count: 1 }] };
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 0, f.logs.join("\n"));
+  const plan = unfinishedHousePlan(f.memory.building.unfinished)!;
+  const { x, y, z } = plan.sign!.support;
+  f.runtime.world.set(`${x},${y},${z}`, plan.cells.find((cell) => cell.x === x && cell.y === y && cell.z === z)!.block);
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 1, f.logs.join("\n"));
+});
+
+test("a second home near one with no door is looked at once its own door comes", async () => {
+  const f = starterVisit();
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  f.memory.places.splice(0, f.memory.places.length, STARTER, { ...STARTER, house: { ...STARTER.house!, door: { x: 3, y: 64, z: 0 } } });
+  for (let i = 0; i < 2; i += 1) await f.run();
+  f.runtime.world.set("3,64,0", "oak_door");
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 1, f.logs.join("\n"));
+});
+
+test("a home whose sign spot another's sign holds is not told how to hang one; a later look that ends otherwise takes that back", async () => {
+  const f = starterVisit("oak_door");
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  const context = contextFor(f.runtime, { self: "Ayla" });
+  const visits = new ClaimVisits();
+  const spot = visitHouses(context, [STARTER])[0]!.plan()!.sign!.position;
+  f.runtime.signs = [{ ...sign(["Tom", "", "", ""]), position: spot }];
+  assert.match((await visits.check(context, visitHouses(context, [STARTER]), await f.runtime.status()))!.clause, /^claim visit: taken/u);
+  assert.equal(saysToHang(visits, f), false);
+  f.runtime.signs = [{ ...sign(), position: spot }];
+  await visits.check(context, visitHouses(context, [STARTER]), { ...await f.runtime.status(), position: { ...DOOR, x: 40 } });
+  assert.equal(saysToHang(visits, f), false, "going away does not free the spot");
+  const look = await visits.check(context, visitHouses(context, [STARTER]), await f.runtime.status());
+  assert.match(look!.clause, /^claim visit: standing/u);
+  assert.deepEqual(look!.hungAt, DOOR, "a sign found standing takes back the words that ask for one");
+  assert.equal(saysToHang(visits, f), true);
+});
+
 test("a sign a trade owes is not hung at the home, and nothing says to hang it", async () => {
   const f = starterVisit("oak_door");
   f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
@@ -461,11 +515,7 @@ test("a sign a trade owes is not hung at the home, and nothing says to hang it",
   for (let i = 0; i < 2; i += 1) await visits.check(context, visitHouses(context, [STARTER]), await f.runtime.status());
   assert.equal(sent(f, "place_sign"), 0);
   assert.equal(f.calls.readSigns, 1, "the owed sign does not make the home due again");
-  const after = (await f.runtime.status()).inventory;
-  const { claim: _signed, ...unsigned } = STARTER.house!;
-  const home = { name: "home", door: DOOR, facing: "north" as const, dimension: "overworld", min: DOOR, max: DOOR, house: { ...unsigned, hung: true as const } };
-  assert.equal(signToHang(home, { ...f.runtime.snapshot, inventory: [] }, after, owed), null);
-  assert.notEqual(signToHang(home, { ...f.runtime.snapshot, inventory: [] }, after, []), null);
+  assert.deepEqual([saysToHang(visits, f, owed), saysToHang(visits, f)], [false, true]);
 });
 
 test("a build that asked for the home's sign is told complete when the sign is hung right after it; another house's sign changes nothing", () => {
@@ -481,7 +531,7 @@ for (const row of [
   { name: "a home with no door yet", house: {}, before: 0, says: false },
   { name: "a signed home", house: { hung: true as const, claim: CLAIM }, before: 0, says: false },
   { name: "a home with its door and no sign, the sign carried before the step", house: { hung: true as const }, before: 1, says: false },
-]) test(`a step that brought a sign ends far from ${row.name}: ${row.says ? "how to hang it is said" : "nothing is said of it"}`, async () => {
+]) test(`a step that brought a sign ends far from ${row.name}: ${row.says ? "how to hang it is said, and no remembered failure keeps it" : "nothing is said of it"}`, async () => {
   const f = fixture();
   const { claim: _signed, ...unsigned } = STARTER.house!;
   const house = { ...unsigned, ...row.house };
@@ -489,6 +539,10 @@ for (const row of [
   f.memory.setHome({ name: "home", door: DOOR, facing: "north", dimension: "overworld", min: DOOR, max: DOOR, house });
   f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 40 }, inventory: [{ name: "oak_sign", count: 1 }] };
   const run = await f.run();
-  const record = await f.runner.recordStep(f.work, WALK, run, { ...f.runtime.snapshot, inventory: row.before === 0 ? [] : [{ name: "oak_sign", count: row.before, families: ["sign"] }] });
+  const before = { ...f.runtime.snapshot, inventory: row.before === 0 ? [] : [{ name: "oak_sign", count: row.before, families: ["sign"] }] };
+  const record = await f.runner.recordStep(f.work, WALK, run, before);
   assert.equal(record!.detail.endsWith(`; ${HANG}`), row.says, record!.detail);
+  const failed = await f.runner.recordStep(f.work, WALK, { ...run, result: { status: "failed", detail: "no way there" } }, before);
+  assert.equal(failed!.detail, row.says ? `no way there; ${HANG}` : "no way there");
+  assert.deepEqual(f.failedSteps.earlier(f.runtime.snapshot).map(({ detail }) => detail), ["no way there"]);
 });

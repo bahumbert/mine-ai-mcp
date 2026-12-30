@@ -47,7 +47,7 @@ import { defaultStorePlace, usableWarehouse } from "../village/warehouse.ts";
 import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
-import { ClaimVisits, signedAfter, signToHang, visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, signedAfter, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { reservedKinds } from "./reserved-kinds.ts";
 import { noteDone, observe } from "./made-so-far.ts";
@@ -498,8 +498,10 @@ export class StepRunner {
     if (result.status === "done" && !this.tradeHintWords.has(result)) releaseWanted(work, decision.step, result);
     if (result.status === "done" && result.built === true) work.built = true;
     record = this.withBagNotes(record, { work, step: decision.step, snapshot, room, position, billed });
-    // What is remembered of a failure is the step's own detail: a remembered failure never names who was near.
+    // What is remembered of a failure is the step's own detail: a remembered failure never names who was near, nor a sign to hang now.
     const remembered = record.detail;
+    const hang = room === null ? null : this.visits.signToHang(memory.home, snapshot, room.inventory, this.host.relations?.trades.owed() ?? []);
+    if (hang !== null) record = { ...record, detail: `${record.detail}; ${hang}` };
     const hint = this.tradeHintWords.get(result);
     if (hint !== undefined) record = { ...record, hint };
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
@@ -541,7 +543,7 @@ export class StepRunner {
 
   /**
    * The record with what the bag after the step (`room`) asks of the next one: what to drop when it is full, sparing
-   * what the work needs and `billed`, an owed item used up, and how to hang a sign it brought for the home.
+   * what the work needs and `billed`, and an owed item used up.
    */
   private withBagNotes(record: StepRecord, at: Pick<Awaited<ReturnType<GameFacts["activityOf"]>>, "room" | "position"> & { readonly work: Work; readonly step: Step; readonly snapshot: BotSnapshot; readonly billed: ReadonlySet<string> }): StepRecord {
     const { work, step, snapshot, room, position, billed } = at;
@@ -551,8 +553,7 @@ export class StepRunner {
     if (record.outcome === "failed" && FULL_INVENTORY.test(detail)) detail = `${detail}; ${this.fullInventoryHint(work, room, position, snapshot, new Set([...billed, ...heldKinds(owed, room.inventory)]))}`;
     // A step that left less of an owed item than is owed says so (a give to the trade's own partner is no such step).
     const used = owedUsed(owed, snapshot.inventory, room.inventory, step.skill === "give_item" ? step.player : undefined);
-    const hang = signToHang(this.host.memory.home, snapshot, room.inventory, owed);
-    return { ...record, detail: [detail, used, hang ?? ""].filter((part) => part !== "").join("; ") };
+    return { ...record, detail: used === "" ? detail : `${detail}; ${used}` };
   }
 
   /**

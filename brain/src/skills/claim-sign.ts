@@ -326,7 +326,7 @@ export async function claimHouse(context: SkillContext, { plan, identity, what, 
  * door) that does not stand yet, and no sign stands at its spot, whatever claim is noted (a lost porch cell is built again
  * first). Placed before it, the sign keeps the ground under it, and the part that builds that cell is refused for good.
  */
-async function claimWaitsForSupport(context: SkillContext, plan: HousePlan): Promise<boolean> {
+export async function claimWaitsForSupport(context: SkillContext, plan: HousePlan): Promise<boolean> {
   if (plan.sign === null) return false;
   const { support, position } = plan.sign;
   const planned = plan.cells.find((cell) => sameCell(cell, support));
