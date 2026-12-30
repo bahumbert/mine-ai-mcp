@@ -9,7 +9,7 @@ import type { SignReading } from "../runtime-client.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { ClaimVisits, visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, signedAfter, signToHang, visitHouses } from "./claim-visit.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
@@ -304,7 +304,7 @@ function freeVisit(options: { readonly lines?: string[]; readonly signs?: readon
   const building = { unfinished: options.unfinished === true ? { kind: "small medieval house", site: { door: DOOR, facing: "north" as const }, part: 1, owner: "Ayla", dimension: "overworld", as: "free" as const } : null };
   const context = contextFor(f.runtime, { self: "Ayla", body: f.body, building, villageMove: holding(options.held ?? true), remember: (place) => remembered.push(place), signLines: async (input) => { asked.push(input.occasion); return options.lines ?? ["Free house"]; } });
   const places = options.places ?? [FREE_PLACE];
-  const visit = (visits: ClaimVisits = new ClaimVisits()) => visits.check(context, visitHouses(context, places), f.runtime.snapshot);
+  const visit = async (visits: ClaimVisits = new ClaimVisits()) => (await visits.check(context, visitHouses(context, places), f.runtime.snapshot))?.clause ?? null;
   const written = () => f.runtime.submitted.filter(({ tool }) => tool === "place_sign").map(({ input }) => [input.lines, input.fill_blank === true]);
   return { f, visit, written, asked, remembered };
 }
@@ -420,4 +420,75 @@ test("an unfinished starter house with no door at its site is not claimed at a v
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0);
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 0);
   assert.equal(f.calls.readSigns, 0);
+});
+
+// What the first look lacked comes while the bot stays at its home (plan 2026-12-30-sign-hung-when-carried).
+const sent = (f: ReturnType<typeof fixture>, tool: string) => f.runtime.submitted.filter((call) => call.tool === tool).length;
+
+test("a home whose door comes after the first look is signed at the next step's end, with no walk away", async () => {
+  const f = starterVisit();
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 0, "no door hangs yet");
+  f.runtime.world.set("0,64,0", "oak_door");
+  await f.run();
+  assert.deepEqual([sent(f, "craft_item"), sent(f, "place_sign")], [1, 1]);
+});
+
+test("a visit with no sign to be had is made again near the home once a sign is carried, and not before", async () => {
+  const f = starterVisit("oak_door");
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [] };
+  await f.run();
+  assert.equal(f.calls.readSigns, 1);
+  for (let i = 0; i < 5; i += 1) await f.run();
+  assert.equal(f.calls.readSigns, 1, "nothing is read again while no sign is carried");
+  f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 6.001 }, inventory: [{ name: "oak_sign", count: 1 }] };
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 0, "too far from the home to hang it");
+  f.runtime.snapshot = { ...f.runtime.snapshot, position: DOOR };
+  await f.run();
+  assert.equal(sent(f, "place_sign"), 1);
+});
+
+test("a sign a trade owes is not hung at the home, and nothing says to hang it", async () => {
+  const f = starterVisit("oak_door");
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_sign", count: 1 }] };
+  const owed = [{ item: "oak_sign", count: 1, partner: "Tom", tradeId: "t1" }];
+  const context = contextFor(f.runtime, { self: "Ayla", owed: () => owed });
+  const visits = new ClaimVisits();
+  for (let i = 0; i < 2; i += 1) await visits.check(context, visitHouses(context, [STARTER]), await f.runtime.status());
+  assert.equal(sent(f, "place_sign"), 0);
+  assert.equal(f.calls.readSigns, 1, "the owed sign does not make the home due again");
+  const after = (await f.runtime.status()).inventory;
+  const { claim: _signed, ...unsigned } = STARTER.house!;
+  const home = { name: "home", door: DOOR, facing: "north" as const, dimension: "overworld", min: DOOR, max: DOOR, house: { ...unsigned, hung: true as const } };
+  assert.equal(signToHang(home, { ...f.runtime.snapshot, inventory: [] }, after, owed), null);
+  assert.notEqual(signToHang(home, { ...f.runtime.snapshot, inventory: [] }, after, []), null);
+});
+
+test("a build that asked for the home's sign is told complete when the sign is hung right after it; another house's sign changes nothing", () => {
+  const words = "; it has no sign yet: fetch a sign, then {} again";
+  const result = { status: "done", detail: `your small home at x=0 y=64 z=0 now has its door${words}`, noSign: { door: DOOR, words } } as const;
+  assert.equal(signedAfter(result.detail, result, DOOR), "your small home at x=0 y=64 z=0 now has its door; its sign hangs now; the build is complete: nothing of it is left to build");
+  for (const at of [undefined, FAR_DOOR]) assert.equal(signedAfter(result.detail, result, at), result.detail);
+});
+
+const HANG = `you carry oak_sign, and your small home has its door and no sign: {"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":0} hangs it`;
+for (const row of [
+  { name: "a home with its door and no sign", house: { hung: true as const }, before: 0, says: true },
+  { name: "a home with no door yet", house: {}, before: 0, says: false },
+  { name: "a signed home", house: { hung: true as const, claim: CLAIM }, before: 0, says: false },
+  { name: "a home with its door and no sign, the sign carried before the step", house: { hung: true as const }, before: 1, says: false },
+]) test(`a step that brought a sign ends far from ${row.name}: ${row.says ? "how to hang it is said" : "nothing is said of it"}`, async () => {
+  const f = fixture();
+  const { claim: _signed, ...unsigned } = STARTER.house!;
+  const house = { ...unsigned, ...row.house };
+  f.memory.places.splice(0, 1, { ...STARTER, house });
+  f.memory.setHome({ name: "home", door: DOOR, facing: "north", dimension: "overworld", min: DOOR, max: DOOR, house });
+  f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 40 }, inventory: [{ name: "oak_sign", count: 1 }] };
+  const run = await f.run();
+  const record = await f.runner.recordStep(f.work, WALK, run, { ...f.runtime.snapshot, inventory: row.before === 0 ? [] : [{ name: "oak_sign", count: row.before, families: ["sign"] }] });
+  assert.equal(record!.detail.endsWith(`; ${HANG}`), row.says, record!.detail);
 });

@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
@@ -191,6 +191,8 @@ export interface StepRun {
   readonly died: string | null;
   /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
   readonly leftOpen?: string;
+  /** The door of a house whose sign was hung at the step's end, after its result was told. */
+  readonly signHungAt?: Position;
 }
 
 /** How many of each item is carried (totals per name). */

@@ -14,7 +14,7 @@ import { moveHome } from "../village/move.ts";
 import { noChestWords, readNoChest } from "../village/warehouse.ts";
 import { BUILD_COMPLETE, noteUnfinished } from "./build-house.ts";
 import { claimAtEnd, type ClaimResult } from "./claim-sign.ts";
-import { builtHouseEnd, smallHomeMarks } from "./small-home-build.ts";
+import { askedForSign, builtHouseEnd, smallHomeMarks } from "./small-home-build.ts";
 import { noteAfterFinish, type PreviousNote } from "./unfinished-note.ts";
 
 /** Confirmed text needs no end-pass repair; every other result gets the planned final check. */
@@ -94,7 +94,7 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
   const { door, facing } = plan.site;
   await rememberHouse(context, finished, name, { record: claimRecord, written: claimWritten(claim) });
   after();
-  return { status: "done", built: true, detail: `built ${what}, door at ${placeText(door)} facing ${facing}${clauses}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}${complete}` };
+  return { status: "done", built: true, ...askedForSign(plan, complete), detail: `built ${what}, door at ${placeText(door)} facing ${facing}${clauses}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}${complete}` };
 }
 
 /**

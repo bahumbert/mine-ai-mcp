@@ -15,7 +15,7 @@ import { createBedtimeAgent } from "../bedtime/agent.ts";
 import { answerSpentScript } from "../bedtime/scripted-scene.ts";
 import { NIGHT_MODES, runNightMode, type NightMode } from "./home-night.ts";
 import {
-  buildShell, cellText, hangDoorAndSign, homeOf, homeParams, phaseSpans, plotBox, pollClaim, startListening, walkAway,
+  buildShell, cellText, hangDoorAndSign, hangDoorThenSign, homeOf, homeParams, phaseSpans, plotBox, pollClaim, startListening, walkAway,
   type Bot, type Cell, type ClaimRead, type Home, type Scene,
 } from "./home-scene.ts";
 
@@ -40,14 +40,17 @@ async function readClaim(scene: Scene, door: Cell, sign: Cell): Promise<ClaimRea
   return { problem, read: `E claim of the sign at ${cellText(sign)}: ${row[0]}, box ${box.join(" ")}` };
 }
 
-/** The whole scene: the first call, its witnesses, the second call, its witnesses, the walk and the claim; each pushes to `found`. */
-async function runHome(scene: Scene, bot: Bot, home: Home, found: string[], signal: AbortSignal): Promise<void> {
+/**
+ * The whole scene: the first call, its witnesses, the second call, its witnesses, the walk and the claim; each pushes to `found`.
+ * `signLater`: the sign is got after the second call, and hangs with no build asked for it.
+ */
+async function runHome(scene: Scene, bot: Bot, home: Home, signLater: boolean, found: string[], signal: AbortSignal): Promise<void> {
   const { spans, span } = phaseSpans(bot);
   await startListening(scene, bot, signal);
   span("listen");
   await buildShell(scene, bot, home, found, signal);
   span("first build");
-  await hangDoorAndSign(scene, bot, home, found, signal);
+  await (signLater ? hangDoorThenSign : hangDoorAndSign)(scene, bot, home, found, signal);
   span("second build");
   await walkAway(scene, home.door, signal);
   span("walk");
@@ -74,7 +77,7 @@ async function runNight(scene: Scene, bot: Bot, home: Home, mode: NightMode, fou
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { bot } = context;
   const signal = context.signal ?? new AbortController().signal;
-  const params = homeParams(context.arena).extend({ night: z.enum(NIGHT_MODES).optional() }).parse(context.scenario.params);
+  const params = homeParams(context.arena).extend({ night: z.enum(NIGHT_MODES).optional(), sign_later: z.boolean().default(false) }).parse(context.scenario.params);
   // The bot's data is in temporary storage: each run starts with no region, plot, sign or claim of an earlier one.
   const scene = await createBedtimeAgent(bot, process.env.MINE_LABS_ARTIFACTS_DIR ?? tmpdir(), signal, {}, { quitBot: false });
   const spent = answerSpentScript(scene.action);
@@ -84,7 +87,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const home = homeOf(params.template, params.door, params.facing);
     // The house is laid from one cell: without its blocks the trial's stall rule reads that as standing still.
     stopProgress = reportBuildProgress(bot, home.plan, (reason) => context.progress(reason));
-    if (params.night === undefined) await runHome(scene, bot, home, found, signal);
+    if (params.night === undefined) await runHome(scene, bot, home, params.sign_later, found, signal);
     else await runNight(scene, bot, home, params.night, found, signal);
     const detail = `${found.join("; ")}; extra replies ${spent.extra()}`;
     context.log?.(detail);

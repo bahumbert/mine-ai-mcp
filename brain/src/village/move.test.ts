@@ -209,7 +209,7 @@ const built = (world: ReturnType<typeof mover>) => world.runtime.submitted.some(
 async function visit(world: ReturnType<typeof mover>, place: KnownPlace) {
   world.runtime.snapshot = { ...world.runtime.snapshot, position: { ...place.house!.door }, inventory: [{ name: "oak_sign", count: 1 }] };
   const context = fresh(world.context);
-  return new ClaimVisits().check(context, visitHouses(context, [place]), await world.runtime.status());
+  return (await new ClaimVisits().check(context, visitHouses(context, [place]), await world.runtime.status()))?.clause;
 }
 
 /** An own house of Dirk from before the move: its home plot touches Ayla's village farm, west of her home. */

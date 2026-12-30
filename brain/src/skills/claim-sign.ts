@@ -6,6 +6,7 @@ import { builderStand, type HousePlan } from "../building/plan.ts";
 import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { BodyDown, parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
+import { carried as carriedCount } from "../gathering/stacks.ts";
 import type { SkillContext } from "../skills.ts";
 import { warehouseWords } from "../village/warehouse-build.ts";
 import { moveOfHouse } from "../village/move-house.ts";
@@ -56,9 +57,10 @@ interface ClaimRun {
   record: ClaimResult["claim"];
 }
 
-/** A carried family member needs neither a recipe query nor a name convention. */
-function carriedSign(inventory: BotSnapshot["inventory"]): SignChoice | null {
-  const stack = inventory.find(({ count, families }) => count > 0 && families?.includes("sign"));
+/** A carried family member needs neither a recipe query nor a name convention. One `reserved` (a trade owes it) is left alone. */
+export function carriedSign(inventory: BotSnapshot["inventory"], reserved: readonly MaterialCount[] = []): SignChoice | null {
+  const kept = (item: string) => reserved.reduce((sum, entry) => sum + (entry.item === item ? entry.count : 0), 0);
+  const stack = inventory.find(({ name, families }) => families?.includes("sign") === true && carriedCount(inventory, name) > kept(name));
   return stack === undefined ? null : { item: stack.name, carried: true };
 }
 
@@ -81,7 +83,7 @@ async function readySign(runtime: BotRuntime, reserved: readonly MaterialCount[]
 
 /** Choose an already carried sign, or a ready recipe using no reserved item. */
 export async function signToUse(runtime: BotRuntime, reserved: readonly MaterialCount[]): Promise<SignChoice | null> {
-  return carriedSign((await runtime.status()).inventory) ?? (await readySign(runtime, reserved)).sign;
+  return carriedSign((await runtime.status()).inventory, reserved) ?? (await readySign(runtime, reserved)).sign;
 }
 
 /** Preserve an observed sign even when its text has not yet been confirmed. */
@@ -210,7 +212,7 @@ async function craftSign(run: ClaimRun, sign: SignChoice, reserved: readonly Mat
 async function supplySign(run: ClaimRun, options: ClaimOptions): Promise<SuppliedSign | ClaimResult> {
   const snapshot = await run.context.runtime.status();
   if (!canAct(run, snapshot)) return result(run, "stopped", "Claim stopped; return to the house before trying again.");
-  const carried = carriedSign(snapshot.inventory);
+  const carried = carriedSign(snapshot.inventory, options.reserved);
   if (carried !== null) return { ...carried, at: snapshot };
   if (!options.craft) return result(run, "no_sign", "No carried sign: obtain a sign from the sign item family before claiming this house.");
   const ready = await readySign(run.context.runtime, options.reserved);

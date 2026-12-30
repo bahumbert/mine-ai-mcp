@@ -211,6 +211,11 @@ export function builtHouseEnd(plan: HousePlan, complete: string, whose: FirstSte
   return plan.sign === null ? `; it has no sign yet: fetch a sign, ${again}` : complete;
 }
 
+/** The result's note that `end` ({@link builtHouseEnd}) asks for the small home's sign: a sign hung right after the step takes the words back. */
+export function askedForSign(plan: HousePlan, end: string): { readonly noSign?: { readonly door: Position; readonly words: string } } {
+  return plan.template.starter === true && hangsDoor(plan) && plan.sign === null ? { noSign: { door: plan.site.door, words: end } } : {};
+}
+
 /** What the bag may spend of each block it holds: what a trade owes or holds is left out. */
 function spareCarried(inventory: BotSnapshot["inventory"], owed: readonly OwedItem[]): ReadonlyMap<string, number> {
   const spare = spareCounter([], heldCounts(owed, inventory))(inventory);
@@ -363,6 +368,7 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
   const said = `${called} at ${placeText(house.door)}`;
   if (unchanged && claim?.status === "standing") return { status: "done", detail: `${said} is already finished: nothing was built` };
-  if (unchanged) return { status: "done", detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  return { status: "done", detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
+  const unsigned = askedForSign(plan, complete);
+  if (unchanged) return { status: "done", ...unsigned, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
+  return { status: "done", ...unsigned, detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
 }

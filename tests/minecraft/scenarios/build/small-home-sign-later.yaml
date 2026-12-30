@@ -1,0 +1,49 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: small-home-sign-later
+tags: [regression]
+description: >-
+  A sign got beside a finished small home hangs by itself (six games of 2026-12-28 and 29: of 69 finished homes 15 were signed
+  late and 13 never, 9 of those bots having made a sign). The real Agent builds the small home, then hangs a birch door with no
+  sign in the bag. Given an oak sign, it takes one short walk that never leaves the home's surroundings. Witnesses: B, C, D and
+  E of small-home-at-hand.yaml, D with no build step asked for the sign. Before the fix the visit of the home was spent while
+  no sign was carried, and D fails. Not proven: the model's own choices (they are scripted), a sign crafted at the visit.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The 26 full blocks the house is built from.
+      - { item: iron_shovel, count: 1 }
+      - { item: dirt, count: 12 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/small-home.ts, --without-runtime]
+
+params:
+  # The door's lower cell, arena-local.
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+  sign_later: true
+
+# The bounds of small-home-at-hand.yaml, with one more of its second-build bound (580) for the short walk and one more gift (60).
+# 3640 + 640 = 4280 ticks, 214 game seconds.
+goal:
+  kind: all
+  timeout: 224
+  goals:
+    - { kind: completion, who: Actor }

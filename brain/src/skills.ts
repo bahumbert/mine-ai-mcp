@@ -328,6 +328,8 @@ export type SkillResult =
     readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
+    /** For a small home told as lacking its sign: its door, and the detail's words that ask for the sign (false once one hangs). */
+    readonly noSign?: { readonly door: Position; readonly words: string };
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
     /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */

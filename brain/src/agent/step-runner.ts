@@ -24,7 +24,7 @@ import { same } from "../conversation/state.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { careStep, type CareCount } from "../village/care-give.ts";
 import { errandStep, isHandOver } from "../village/errand.ts";
@@ -47,7 +47,7 @@ import { defaultStorePlace, usableWarehouse } from "../village/warehouse.ts";
 import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
-import { ClaimVisits, visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, signedAfter, signToHang, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { reservedKinds } from "./reserved-kinds.ts";
 import { noteDone, observe } from "./made-so-far.ts";
@@ -116,7 +116,7 @@ export function recordOf(label: string, run: StepRun): StepRecord {
       ? { step: label, outcome: "failed", detail: `${stalled}${gaveUp}` }
       : result.status === "stopped"
         ? { step: label, outcome: "interrupted", detail: `${SET_ASIDE}${gaveUp}` }
-        : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
+        : { step: label, outcome: result.status, detail: signedAfter(result.detail, result, run.signHungAt), ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
           ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
 }
@@ -199,6 +199,7 @@ export class StepRunner {
     let result: SkillResult;
     let after: BotSnapshot | null = null;
     let left: string | null = null;
+    let signHungAt: Position | undefined;
     const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick, step: decision.step }, (receipt) => { if (!sealed) evidence.record(receipt); });
     Object.assign(context, shelter);
     try {
@@ -210,7 +211,7 @@ export class StepRunner {
       if (after !== null && actions.length === 0) death.sample(after);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
-        await this.checkVisit(context, after);
+        signHungAt = await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
         after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
         // A step's end with no situation on the stack: the gates at the bot are shut, and a gate left open in a pen is named (`endGates`).
@@ -240,7 +241,7 @@ export class StepRunner {
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
     const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
-      ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
+      ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }), ...(signHungAt !== undefined && { signHungAt }) };
     this.starts.set(run, start);
     return run;
   }
@@ -377,13 +378,15 @@ export class StepRunner {
     }
   }
 
-  /** Claim trouble belongs in the log, never in the result of the chosen step. */
-  private async checkVisit(context: SkillContext, after: BotSnapshot): Promise<void> {
+  /** Claim trouble belongs in the log, never in the result of the chosen step. Returns the door of the house whose sign was hung. */
+  private async checkVisit(context: SkillContext, after: BotSnapshot): Promise<Position | undefined> {
     try {
-      const clause = await this.visits.check(context, visitHouses(context, this.host.memory.places), after);
-      if (clause !== null) this.host.options.log(clause);
+      const look = await this.visits.check(context, visitHouses(context, this.host.memory.places), after);
+      if (look !== null) this.host.options.log(look.clause);
+      return look?.hungAt;
     } catch (error) {
       this.host.options.log(`could not check a claim on this visit: ${String(error)}`);
+      return undefined;
     }
   }
 
@@ -538,7 +541,7 @@ export class StepRunner {
 
   /**
    * The record with what the bag after the step (`room`) asks of the next one: what to drop when it is full, sparing
-   * what the work needs and `billed`, and an owed item used up.
+   * what the work needs and `billed`, an owed item used up, and how to hang a sign it brought for the home.
    */
   private withBagNotes(record: StepRecord, at: Pick<Awaited<ReturnType<GameFacts["activityOf"]>>, "room" | "position"> & { readonly work: Work; readonly step: Step; readonly snapshot: BotSnapshot; readonly billed: ReadonlySet<string> }): StepRecord {
     const { work, step, snapshot, room, position, billed } = at;
@@ -548,7 +551,8 @@ export class StepRunner {
     if (record.outcome === "failed" && FULL_INVENTORY.test(detail)) detail = `${detail}; ${this.fullInventoryHint(work, room, position, snapshot, new Set([...billed, ...heldKinds(owed, room.inventory)]))}`;
     // A step that left less of an owed item than is owed says so (a give to the trade's own partner is no such step).
     const used = owedUsed(owed, snapshot.inventory, room.inventory, step.skill === "give_item" ? step.player : undefined);
-    return { ...record, detail: used === "" ? detail : `${detail}; ${used}` };
+    const hang = signToHang(this.host.memory.home, snapshot, room.inventory, owed);
+    return { ...record, detail: [detail, used, hang ?? ""].filter((part) => part !== "").join("; ") };
   }
 
   /**
