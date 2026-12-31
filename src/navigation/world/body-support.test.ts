@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MemoryBlock } from "./memory-world.js";
 import { MemoryWorld } from "./memory-world.js";
-import { breakWouldHurtByFall, bodyDependsOnBlock, digDropsBodyBesideFloor, standsOverDropOnlyOn } from "./body-support.js";
+import { breakWouldHurtByFall, bodyDependsOnBlock, digDropsBodyBesideFloor, floorBesideStrands, standsOverDropOnlyOn } from "./body-support.js";
 import type { BlockPosition, Position3 } from "./world.js";
 
 type Cell = [x: number, y: number, z: number];
@@ -162,5 +162,21 @@ for (const [name, changes, position, expected, mayDig = ANY_CELL] of dropCases) 
   test(`digDropsBodyBesideFloor: ${name}`, () => {
     const world = worldOf(changes);
     assert.equal(digDropsBodyBesideFloor(position, TARGET, 3, world.blockAt.bind(world), mayDig), expected);
+  });
+}
+
+const strandCases: [string, Record<string, MemoryBlock | null>, boolean, { mayDig?: CellPermit; comesDown?: CellPermit }?][] = [
+  ["a column beside down to the fall's end is a way down", {}, false],
+  ["a column no cell of which may be dug strands the body", {}, true, { mayDig: () => false }],
+  ["a floor beside with one air cell under it strands the body", { "0,67,0": AIR }, true],
+  ["that floor, itself to come down, does not count", { "0,67,0": AIR }, false, { comesDown: (cell) => cell.x === 0 && cell.y === 68 }],
+  ["no floor beside", { "0,68,0": null }, false],
+  ["one way down and one floating floor: that one strands the body", { "1,68,1": STONE, "1,67,1": AIR, "1,69,1": AIR, "1,70,1": AIR }, true],
+];
+
+for (const [name, changes, expected, { mayDig = ANY_CELL, comesDown = () => false } = {}] of strandCases) {
+  test(`floorBesideStrands: ${name}`, () => {
+    const world = worldOf(changes);
+    assert.equal(floorBesideStrands(BODY, TARGET, 3, world.blockAt.bind(world), mayDig, comesDown), expected);
   });
 }
