@@ -1,6 +1,7 @@
 // The second look (spec 2026-12-27-fix-family-chat): before a chat answer goes out to a real player, the chat model reads
 // what the character says and the job it takes on once more, against the children's rule. An unfit answer is written
-// again once with the reason; one still unfit is held: nothing said, no job taken. Logic only: `LlmMind.chat` wires it.
+// again once with the reason; one still unfit is held: nothing said, no job taken. A work answer's line is read the same
+// way before it is said (`mayBeSaid`), and held when the check does not pass it. Logic only: `LlmMind` wires both.
 // check-reads: brain/src/persona-texts/family-safe-check.txt
 /// <reference path="./text-import.d.ts" />
 import familyCheckText from "./persona-texts/family-safe-check.txt" with { type: "text" };
@@ -8,7 +9,9 @@ import { z } from "zod";
 import { ModelUnavailable } from "./chat-model.ts";
 import type { PromptPart } from "./prompt-budget.ts";
 import { SendBack } from "./model-ask.ts";
-import type { ChatDecision, ChatInput } from "./mind.ts";
+import { WorkCalls } from "./agent/work-call.ts";
+import type { ChatDecision, ChatInput, Mind } from "./mind.ts";
+import type { Persona } from "./persona.ts";
 
 /** The check's system text: the children's rule the model reads each answer by. */
 export const FAMILY_CHECK_PROMPT = familyCheckText.trim();
@@ -52,6 +55,52 @@ function held(decision: ChatDecision): ChatDecision {
     ...(decision.work !== undefined && { work: "none" }),
     secondLook: "held",
   };
+}
+
+/**
+ * Whether a bot's line outside a chat answer (a work answer's `say`) may be said: the same check, on the line alone.
+ * Never rejects and fails closed (an unfit line, an unread check, a model away: no, with one log line): the line is an
+ * extra, so silence costs nothing. An aborted signal is a silent no.
+ */
+export async function mayBeSaid(
+  persona: Persona,
+  say: string,
+  check: (parts: PromptPart[]) => Promise<Verdict>,
+  signal: AbortSignal,
+  log: (line: string) => void,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (!persona.settings.chatSafety) return true;
+  const held = `[${persona.id}] second look: line not said:`;
+  try {
+    const verdict = await check(checkParts("", say, ""));
+    if (signal.aborted) return false;
+    if (!verdict.unfit) return true;
+    log(`${held} unfit${verdict.why === "" ? "" : ` (${verdict.why})`}`);
+  } catch (error) {
+    const cause = error instanceof ModelUnavailable ? "the check model is away" : "the check was not read";
+    if (!signal.aborted) log(`${held} ${cause} (${error instanceof Error ? error.message : String(error)})`);
+  }
+  return false;
+}
+
+/**
+ * The checks of the lines the work loop awaits. A situation's step stops the open one, so it never waits behind it
+ * (review 2026-12-31: a hit bot stood until the check answered).
+ */
+export class AwaitedLineChecks {
+  private readonly calls = new WorkCalls();
+
+  /** Ends the open check, if any, as a silent no. */
+  stop(reason: Error): void { this.calls.stop(reason); }
+
+  /** The line when it may be said; undefined when not, or when the check was stopped. */
+  async passed(mind: Pick<Mind, "mayBeSaid">, persona: Persona, say: string, runSignal: AbortSignal): Promise<string | undefined> {
+    const call = this.calls.begin();
+    try {
+      return (await mind.mayBeSaid(persona, say, AbortSignal.any([runSignal, call.signal]))) ? say : undefined;
+    } finally { call.end(); }
+  }
 }
 
 /**

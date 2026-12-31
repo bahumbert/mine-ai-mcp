@@ -326,3 +326,55 @@ test("the time a review takes is not in the record's ms", async () => {
   });
   assert.equal(calls[0]?.ms, 0);
 });
+
+// A line outside a chat answer (a work answer's `say`, review 2026-12-31): `LlmMind.mayBeSaid`, the same check, failing closed.
+const WORK_LINE = "Stay back, you ugly thing.";
+
+test("a work line judged fit may be said: one uncalibrated family check of the line alone, on the chat tier, no log", async () => {
+  const chat = new ScriptedModel("chat");
+  const { mind, logs, calls } = mindOver(chat);
+  assert.equal(await mind.mayBeSaid(testPersona(), WORK_LINE, signal), true);
+  assert.deepEqual([chat.requests.length, chat.checks.length, logs], [0, 1, []]);
+  assert.equal(chat.checks[0]?.turns[0]?.content, FAMILY_CHECK_PROMPT);
+  assert.equal(chat.checks[0]?.turns[1]?.content, `Player's line: ""\n"say": ${JSON.stringify(WORK_LINE)}\n"job": ""`);
+  assert.deepEqual(calls.map((call) => [call.tier, call.event]), [["chat", "family-check"]]);
+});
+
+test("a work line judged unfit, checked unreadably or with the model away is held, with one log line saying which", async () => {
+  for (const [what, chat, line] of [
+    ["unfit", new ScriptedModel("chat").checkReply(UNFIT_CHECK), /^\[Ayla\] second look: line not said: unfit \(an insult\)$/u],
+    ["unfit, no why", new ScriptedModel("chat").checkReply({ ...UNFIT_CHECK, why: "" }), /^\[Ayla\] second look: line not said: unfit$/u],
+    ["unreadable", new ScriptedModel("chat").checkReply("not json", "not json", "not json"), /^\[Ayla\] second look: line not said: the check was not read \(\[LLM_BAD_REPLY\]/u],
+    ["away", new ScriptedModel("chat").checkAway(), /^\[Ayla\] second look: line not said: the check model is away \(\[LLM_UNAVAILABLE\]/u],
+  ] as const) {
+    const { mind, logs } = mindOver(chat);
+    assert.equal(await mind.mayBeSaid(testPersona(), WORK_LINE, signal), false, what);
+    assert.equal(logs.length, 1, what);
+    assert.match(logs[0]!, line, what);
+  }
+});
+
+test("with the chat safety rule off a work line may be said with no check call", async () => {
+  const chat = new ScriptedModel("chat");
+  const persona = testPersona();
+  const { mind, logs } = mindOver(chat);
+  assert.equal(await mind.mayBeSaid({ ...persona, settings: { ...persona.settings, chatSafety: false } }, WORK_LINE, signal), true);
+  assert.deepEqual([chat.checks.length, logs], [0, []]);
+});
+
+test("an aborted work line is not said and nothing is logged: aborted before (no call), and during a fit or a failing check", async () => {
+  const before = new ScriptedModel("chat");
+  const first = mindOver(before);
+  assert.equal(await first.mind.mayBeSaid(testPersona(), WORK_LINE, AbortSignal.abort()), false);
+  assert.deepEqual([before.checks.length, first.logs], [0, []]);
+  for (const [what, chat] of [["a fit verdict", new ScriptedModel("chat")], ["a model away", new ScriptedModel("chat").checkAway()]] as const) {
+    const release = chat.holdCheck();
+    const { mind, logs } = mindOver(chat);
+    const controller = new AbortController();
+    const answer = mind.mayBeSaid(testPersona(), WORK_LINE, controller.signal);
+    controller.abort();
+    release();
+    assert.equal(await answer, false, what);
+    assert.deepEqual(logs, [], what);
+  }
+});

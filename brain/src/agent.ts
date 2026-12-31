@@ -478,14 +478,15 @@ export class Agent {
     readAsk(this.tradeHost, work);
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
     const decision = work.planned ?? (await decideStep(this.decideHost, work, snapshot));
+    const line = decision?.say !== undefined && work.situation === null ? await this.situations.lineChecks.passed(this.options.mind, persona, decision.say, this.runSignal) : undefined;
     await this.situations.settled();
-    // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
-    if (decision === null || this.stack.at(-1) !== work) return;
+    // Set aside or stopped while it thought, or while its line (public chat) was family-checked: it thinks again once back on top.
+    if (decision === null || this.runSignal.aborted || this.stack.at(-1) !== work) return;
     work.planned = null;
-    if (decision.say !== undefined && work.situation === null) void this.speak(decision.say, undefined, undefined, work.whisperTo);
-    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model", decision.say !== undefined);
-    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model", decision.say !== undefined);
-    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", decision.say !== undefined);
+    if (line !== undefined) void this.speak(line, undefined, undefined, work.whisperTo);
+    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model", line !== undefined);
+    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model", line !== undefined);
+    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", line !== undefined);
     work.taken += 1;
     if (decision.kind === "trade") return fetchTradeStep(this.tradeHost, work, decision);
     // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
@@ -493,8 +494,7 @@ export class Agent {
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
-    if (record === null) return;
-    const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
+    const verdict = record === null ? null : loopVerdict(work, record, decision.step.skill, persona.settings);
     if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
   }
 

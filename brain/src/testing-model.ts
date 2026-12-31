@@ -44,6 +44,16 @@ function asksForOrder(reply: object): boolean {
   return route === "act" || route === "later";
 }
 
+/** `held`, rejected with the signal's reason as soon as it aborts, as the model client ends a call in flight. */
+function untilAborted(held: Promise<void>, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    void held.then(() => { signal?.removeEventListener("abort", abort); resolve(); });
+  });
+}
+
 /** A chat model replying from a script, recording what it was sent. */
 export class ScriptedModel implements ChatModel {
   readonly requests: (readonly ChatTurn[])[] = [];
@@ -126,13 +136,24 @@ export class ScriptedModel implements ChatModel {
     return this;
   }
 
-  async complete(turns: readonly ChatTurn[], _signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
+  private readonly checkHolds: Promise<void>[] = [];
+
+  /** The next check waits (after it is recorded) until the returned function is called, or rejects once aborted: a slow check. */
+  holdCheck(): () => void {
+    let release!: () => void;
+    this.checkHolds.push(new Promise((resolve) => { release = resolve; }));
+    return release;
+  }
+
+  async complete(turns: readonly ChatTurn[], signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
     if (turns.at(-1)?.content.includes("\nBefore your answer goes out: ") === true) {
       this.giftAsks.push({ turns: [...turns], options });
       return { text: this.giftReplies.shift() ?? '{"gift":null}', ...NO_COUNTS };
     }
     if (turns[0]?.content.startsWith(CHECK_START) === true) {
       this.checks.push({ turns: [...turns], options });
+      const checkHold = this.checkHolds.shift();
+      if (checkHold !== undefined) await untilAborted(checkHold, signal);
       const queued = this.checkReplies.shift();
       const answer = queued === undefined ? FIT_CHECK : queued;
       if (answer === null) throw new ModelUnavailable(`[LLM_UNAVAILABLE] ${this.name}: the model server did not answer`);

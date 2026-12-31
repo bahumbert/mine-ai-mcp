@@ -16,7 +16,7 @@ import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activi
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { FAMILY_CHECK_PROMPT, readVerdict, secondLook, type Verdict } from "./second-look.ts";
+import { FAMILY_CHECK_PROMPT, mayBeSaid, readVerdict, secondLook, type Verdict } from "./second-look.ts";
 import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
@@ -112,6 +112,13 @@ export class LlmMind implements Mind {
     return ask(oneReply ? answeringOnce(laned) : laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...(oneReply ? asOneRound(call, oneReply) : call), budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn: uncalibrated === true ? undefined : learn, badReplyFallback, review });
   }
 
+  /** One call of the family check (`second-look.ts`): the chat tier, no calibration sample. */
+  private familyCheck(signal: AbortSignal, line?: LineFacts): (parts: PromptPart[]) => Promise<Verdict> {
+    return (parts) => this.ask<Verdict>("chat", this.models.chat, FAMILY_CHECK_PROMPT, parts, signal, readVerdict, { line, event: "family-check", uncalibrated: true });
+  }
+
+  mayBeSaid(persona: Persona, say: string, signal: AbortSignal): Promise<boolean> { return mayBeSaid(persona, say, this.familyCheck(signal), signal, this.log); }
+
   async chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
     const { message } = input;
     // Owner rule (2026-10-07): a conversation with her starts only when she is addressed, by her name or a whisper; a
@@ -143,7 +150,7 @@ export class LlmMind implements Mind {
     const line = lineFactsOf(input);
     let sent = "";
     // The second look (spec 2026-12-27-fix-family-chat): each answer is checked by the chat model once more before it goes out.
-    const look = secondLook(input, (checked) => this.ask<Verdict>("chat", this.models.chat, FAMILY_CHECK_PROMPT, checked, signal, readVerdict, { line, event: "family-check", uncalibrated: true }), signal, this.log);
+    const look = secondLook(input, this.familyCheck(signal, line), signal, this.log);
     const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json) => {
       let reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);

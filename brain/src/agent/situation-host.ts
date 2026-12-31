@@ -21,6 +21,7 @@ import { eventEvidence, evidence, journalEvidence } from "./situation-evidence.t
 import { situationView, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, isHomeShutIn, restsOnLand, sleepsItself, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { handoffController, objectiveWork, pushSituation, topWork } from "./stack.ts";
+import { AwaitedLineChecks } from "../second-look.ts";
 import { refreshRefusal, refuseWithheld, type PickJournal } from "./withheld-pick.ts";
 import { runningWords, type Work } from "./work.ts";
 
@@ -59,6 +60,7 @@ export class SituationDecisions implements SituationHost {
   private stopped = 0;
   private latest: BotSnapshot | null = null;
   private readonly foods = new HungerFoods(() => this.host.options.runtime);
+  readonly lineChecks = new AwaitedLineChecks(); // of an order's line, in the work loop: a situation's step ends it
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }
@@ -358,8 +360,12 @@ export class SituationDecisions implements SituationHost {
     return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && objectiveWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
-  /** A hit answer's chat line, spoken once when accepted (spec D5); no other situation speaks. */
-  private speakAnswer(answer: WorkDecision): void { if (answer.say !== undefined) this.host.speak(answer.say); }
+  /** A hit answer's chat line, spoken once when accepted (spec D5; no other situation speaks) and family-checked: the decision never waits for that. */
+  private speakAnswer({ say }: WorkDecision): void {
+    if (say === undefined) return;
+    const signal = this.host.runSignal();
+    void this.host.options.mind.mayBeSaid(this.persona, say, signal).then((fit) => { if (fit && !signal.aborted) this.host.speak(say); });
+  }
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
     if (pending.info.kind === "bedtime") {
@@ -386,6 +392,7 @@ export class SituationDecisions implements SituationHost {
     const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
     situation.lastSnapshot = this.latest ?? pending.input.snapshot; // its planned step is judged by it before it begins (a hide by day or by night)
+    this.lineChecks.stop(new Error("[LINE_CHECK_STOPPED] a situation's step waits"));
     const stopped = this.stopped;
     if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {
       const valid = stopped === this.stopped && this.host.stack.includes(situation) && (!dispatch || this.host.stack.at(-1) === situation) && !this.endings.has(situation) && situation.step?.signal.aborted !== true && this.validBedtime(pending, snapshot, situation);

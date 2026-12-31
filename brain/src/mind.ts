@@ -534,6 +534,8 @@ export interface Mind {
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
+  /** Chat tier: whether a work answer's line may be said (the family check); never rejects, no on a failed check or an aborted signal. */
+  mayBeSaid(persona: Persona, say: string, signal: AbortSignal): Promise<boolean>;
   /** Chat tier: whether a swap the reply is about to agree to is worth it to the character. */
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement>;
   /** Chat tier: whether an order the reply takes on is too risky for the character now, for this speaker. */
