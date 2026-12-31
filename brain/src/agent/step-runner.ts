@@ -118,7 +118,7 @@ export function recordOf(label: string, run: StepRun): StepRecord {
       : result.status === "stopped"
         ? { step: label, outcome: "interrupted", detail: `${SET_ASIDE}${gaveUp}` }
         : { step: label, outcome: result.status, detail: signedAfter(result.detail, result, run.signHungAt), ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
-          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.whole === true && result.partly !== true && run.leftOpen === undefined && { whole: true as const }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
+          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && (result.whole === true || signedAfter(result.detail, result, run.signHungAt) !== result.detail) && result.partly !== true && run.leftOpen === undefined && { whole: true as const }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
 }
 

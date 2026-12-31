@@ -222,6 +222,19 @@ test("recordOf copies whole from a done result; a died, failed or part-done reco
   assert.equal(runOf(whole, { leftOpen: "a chest is left open" }).whole, undefined, "a gate left open: no whole");
 });
 
+test("a home whose asked-for sign hangs right after its build is recorded whole; with no sign, another door, or a part done it is not", () => {
+  const door = { x: 10, y: 64, z: 10 };
+  const words = "; it has no sign yet";
+  const result = { status: "done", detail: `built a house, door at (10, 64, 10)${words}`, noSign: { door, words } } as const;
+  const runOf = (extra: Partial<Parameters<typeof recordOf>[1]>, partly?: true) =>
+    recordOf("build a house", { after: null, label: "build a house", result: { ...result, ...(partly && { partly }) }, started: 0, actions: [], phases: [], stalled: null, died: null, ...extra });
+  assert.equal(runOf({ signHungAt: door }).whole, true);
+  assert.equal(runOf({}).whole, undefined, "no sign hung");
+  assert.equal(runOf({ signHungAt: { ...door, x: 11 } }).whole, undefined, "a sign at another house's door");
+  assert.equal(runOf({ signHungAt: door }, true).whole, undefined, "a part done");
+  assert.equal(runOf({ signHungAt: door, leftOpen: "a chest is left open" }).whole, undefined, "a gate left open");
+});
+
 test("a skill's context carries claims", async () => {
   const runtime = new FakeRuntime();
   const { runner, memory } = stepRunnerFor(runtime);
