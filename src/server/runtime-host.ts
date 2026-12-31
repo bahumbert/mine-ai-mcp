@@ -149,6 +149,16 @@ export function attachBotWatchers(bot: Bot): void {
   watchHeightHints(bot);
 }
 
+/**
+ * Leaves the server. `quit` comes with Mineflayer's kick plugin, injected a timer after the client is made: a port that
+ * refuses answers before it (live 2026-12-31), so the client is then ended itself.
+ */
+function leaveServer(bot: Bot): void {
+  const reason = "Minecraft MCP server stopped.";
+  if (typeof bot.quit === "function") bot.quit(reason);
+  else bot._client.end(reason);
+}
+
 async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
   using resources = new DisposableStack();
   const neoforgeComponents =
@@ -160,7 +170,7 @@ async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
   // Node's default cap of ten, so raise it while keeping a finite ceiling
   // so a genuine listener leak still warns.
   bot.setMaxListeners(40);
-  resources.defer(() => bot.quit("Minecraft MCP server stopped."));
+  resources.defer(() => leaveServer(bot));
   resources.use(watchSilence(bot._client));
   loadBotPlugins(bot);
 
@@ -392,12 +402,41 @@ async function serveRuntime(
   return { server: httpServer, port: address.port };
 }
 
+/** The errors thrown, first one first, out of the `SuppressedError`s that `using` stacks wrap them in. */
+function thrownErrors(failure: unknown): unknown[] {
+  if (!(failure instanceof SuppressedError)) return [failure];
+  return [...thrownErrors(failure.suppressed), ...thrownErrors(failure.error)];
+}
+
+/**
+ * What a failed start throws. An error thrown while a `using` stack unwinds hides the join's own failure inside a
+ * `SuppressedError`: a `ConnectionFailed` found there is thrown as itself, each clean-up error written to stderr.
+ */
+function startFailureOf(cause: unknown): unknown {
+  const [first, ...cleanUpFailures] = thrownErrors(cause);
+  if (!(first instanceof ConnectionFailed)) return cause;
+  for (const failure of cleanUpFailures) {
+    const text = failure instanceof Error ? failure.stack : String(failure);
+    process.stderr.write(`[mine-ai-mcp] cleaning up after the failed join failed too: ${text}\n`);
+  }
+  return first;
+}
+
 /**
  * Connects the bot and serves it. A lost Minecraft connection leaves the host answering until `onConnectionLost` ends it
  * (the process ends the runtime); a bot-data store that stopped for good is `onStoreStopped`'s, since only a new process
- * can open it again.
+ * can open it again. A join that failed rejects with its `ConnectionFailed`, whatever its clean-up did.
  */
-export async function startRuntimeHost(
+export async function startRuntimeHost(...start: Parameters<typeof openRuntimeHost>): Promise<RuntimeHost> {
+  try {
+    return await openRuntimeHost(...start);
+  } catch (cause) {
+    throw startFailureOf(cause);
+  }
+}
+
+/** The start itself: each resource it opens is released when it fails, and kept for `close` when it succeeds. */
+async function openRuntimeHost(
   source: SourceIdentity,
   configuration: HostOptions,
   onStoreStopped?: (cause: string) => void,

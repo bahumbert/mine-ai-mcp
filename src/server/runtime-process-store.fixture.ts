@@ -26,9 +26,37 @@ SqlBotData.open = async (options: SqlBotDataOpenOptions) =>
 
 let fakeBot: ReturnType<typeof createFakeBot>["bot"] | undefined;
 
-mineflayer.createBot = () => {
+/** The faults a case plants in what the host's clean-up calls on its bot. */
+function faultCleanUp(bot: ReturnType<typeof createFakeBot>["bot"]): void {
+  // `FIXTURE_QUIT_THROWS`: leaving the server fails.
+  if (process.env.FIXTURE_QUIT_THROWS !== undefined) {
+    bot.quit = () => {
+      throw new Error("leaving the server failed");
+    };
+  }
+  // `FIXTURE_UNWATCH_THROWS`: a second clean-up fails, the silence watch taking its `packet` listener off the client.
+  if (process.env.FIXTURE_UNWATCH_THROWS !== undefined) {
+    const off = bot._client.off.bind(bot._client);
+    bot._client.off = ((event: string, listener: () => void) => {
+      if (event === "packet") throw new Error("stopping the silence watch failed");
+      return off(event, listener);
+    }) as typeof bot._client.off;
+  }
+  // `FIXTURE_NO_QUIT`: a bot whose kick plugin was never injected has no `quit`; its client says when it is ended.
+  if (process.env.FIXTURE_NO_QUIT !== undefined) {
+    Reflect.deleteProperty(bot, "quit");
+    const end = bot._client.end.bind(bot._client);
+    bot._client.end = (reason) => {
+      process.stderr.write(`[fixture] client ended: ${reason}\n`);
+      end(reason);
+    };
+  }
+}
+
+const fakeCreateBot: typeof mineflayer.createBot = () => {
   const { bot } = createFakeBot({ loadedColumns: [] });
   fakeBot = bot;
+  faultCleanUp(bot);
   queueMicrotask(() => {
     // A join the server kicks before its login (the case's `FIXTURE_JOIN_KICK`, the raw kick reason as JSON).
     const joinKick = process.env.FIXTURE_JOIN_KICK;
@@ -38,9 +66,14 @@ mineflayer.createBot = () => {
     }
     bot._client.emit("login", { worldState: { hashedSeed: 1n } });
     bot.emit("spawn");
+    // A connection that ends while the runtime starts (the case's `FIXTURE_END_IN_START`): an immediate runs after the
+    // host has the joined bot, and long before the store's thread has opened.
+    if (process.env.FIXTURE_END_IN_START !== undefined) setImmediate(() => bot.emit("end", "socketClosed"));
   });
   return bot;
 };
+// A case that joins a real address (`FIXTURE_REAL_BOT`) keeps Mineflayer's own client.
+if (process.env.FIXTURE_REAL_BOT === undefined) mineflayer.createBot = fakeCreateBot;
 
 /** A call the thread never returns from, then the limit moved past it. */
 async function silence(): Promise<void> {
