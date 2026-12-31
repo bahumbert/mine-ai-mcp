@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MemoryBlock } from "./memory-world.js";
 import { MemoryWorld } from "./memory-world.js";
-import { breakWouldHurtByFall, bodyDependsOnBlock, digDropsBodyBesideFloor, floorBesideStrands, standsOverDropOnlyOn } from "./body-support.js";
+import { breakWouldHurtByFall, bodyDependsOnBlock, digDropsBodyBesideFloor, standsOverDropOnlyOn } from "./body-support.js";
 import type { BlockPosition, Position3 } from "./world.js";
 
 type Cell = [x: number, y: number, z: number];
@@ -40,6 +40,8 @@ test("a break hurts by its fall only when it takes the body's last support over 
     ["at an edge over a drop on both sides", true, edge, []],
     ["sand under the feet rests on the block", true, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND]]],
     ["sand on the block over ground", false, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND], [[0, 61, 0], SOLID]]],
+    ["sand on the block, ground 3 below the feet", false, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND], [[0, 60, 0], SOLID]]],
+    ["sand on the block, ground 4 below the feet and 3 below the block's top", true, { x: 0.5, y: 64, z: 0.5 }, [[[0, 63, 0], SAND], [[0, 59, 0], SOLID]]],
     ["a ladder under the feet carries the body", true, over, [[[0, 62, 0], LADDER]]],
     ["a ladder the body hangs in carries it", true, { x: 0.5, y: 62.5, z: 0.5 }, [[[0, 62, 0], LADDER]]],
     ["an unloaded cell under the block counts as a deep fall", true, over, [], 61],
@@ -162,21 +164,5 @@ for (const [name, changes, position, expected, mayDig = ANY_CELL] of dropCases) 
   test(`digDropsBodyBesideFloor: ${name}`, () => {
     const world = worldOf(changes);
     assert.equal(digDropsBodyBesideFloor(position, TARGET, 3, world.blockAt.bind(world), mayDig), expected);
-  });
-}
-
-const strandCases: [string, Record<string, MemoryBlock | null>, boolean, { mayDig?: CellPermit; comesDown?: CellPermit }?][] = [
-  ["a column beside down to the fall's end is a way down", {}, false],
-  ["a column no cell of which may be dug strands the body", {}, true, { mayDig: () => false }],
-  ["a floor beside with one air cell under it strands the body", { "0,67,0": AIR }, true],
-  ["that floor, itself to come down, does not count", { "0,67,0": AIR }, false, { comesDown: (cell) => cell.x === 0 && cell.y === 68 }],
-  ["no floor beside", { "0,68,0": null }, false],
-  ["one way down and one floating floor: that one strands the body", { "1,68,1": STONE, "1,67,1": AIR, "1,69,1": AIR, "1,70,1": AIR }, true],
-];
-
-for (const [name, changes, expected, { mayDig = ANY_CELL, comesDown = () => false } = {}] of strandCases) {
-  test(`floorBesideStrands: ${name}`, () => {
-    const world = worldOf(changes);
-    assert.equal(floorBesideStrands(BODY, TARGET, 3, world.blockAt.bind(world), mayDig, comesDown), expected);
   });
 }

@@ -162,54 +162,24 @@ test("the identity of a build's targets is one set whatever order the bot sees t
   assert.equal(targeting.identity(), before);
 });
 
-// The take-down digs from a floor beside the scaffold where that floor is a way down, and falls where it would strand the body.
+// The take-down is never refused: its digs of the scaffold fall as they did before the refusal existed.
 for (const ticksPerSecond of [20, 10]) {
-  test(`take-down: the dirt beside a column that is a way down is dug from the column, the body never falls, at ${ticksPerSecond} tps`, async () => {
-    // The structure cell far away (-3,64,0) keeps the request non-empty; the column beside the dirt is not protected.
+  test(`take-down: the dirt beside a column is dug, the body falls to y 64, at ${ticksPerSecond} tps`, async () => {
+    // The structure cell far away (-3,64,0) keeps the request non-empty; the column beside the dirt is not protected,
+    // so the build refuses the dirt's dig in build mode and only the take-down's scaffold mode may dig it.
     const scene = await siteBuild({ ...COLUMN, "1,68,0": "dirt", "-3,64,0": "stone" }, [], ticksPerSecond, { correct: [[-3, 64, 0]] });
     try {
       const taken = await scene.takeDown([[1, 68, 0]]);
       assert.equal(taken.scaffold?.removed, 1, "the scaffold block dug");
       assert.deepEqual(taken.scaffold?.left, [], "nothing left standing");
       await scene.rest();
-      assert.equal(scene.lowestFloor(), 69, "the lowest floor the body reached");
+      assert.equal(scene.lowestFloor(), 64, "the lowest floor the body reached");
       assert.equal(scene.left("physicsTick"), 0);
       assert.equal((await scene.goTo([3, 64, 0])).status, "completed", "the walk to the ground, from where the take-down left the body");
     } finally {
       await scene.close();
     }
   });
-
-  test(`take-down: a bridge 10 up is dug from the hill it starts at, the body never falls, at ${ticksPerSecond} tps`, async () => {
-    const bridge: At[] = [[1, 73, 0], [2, 73, 0], [3, 73, 0], [4, 73, 0]];
-    const cells = { ...column("stone", 64, 73), ...Object.fromEntries(bridge.map((at) => [at.join(","), "dirt"])), "-3,64,0": "stone" };
-    const scene = await siteBuild(cells, [], ticksPerSecond, { correct: [[-3, 64, 0]], start: new Vec3(4.5, 74, 0.5) });
-    try {
-      const taken = await scene.takeDown(bridge);
-      assert.deepEqual(taken.scaffold?.left, [], "nothing left standing");
-      await scene.rest();
-      assert.equal(scene.lowestFloor(), 74, "the lowest floor the body reached");
-      assert.equal((await scene.goTo([3, 64, 0])).status, "completed", "the walk to the ground, from where the take-down left the body");
-    } finally {
-      await scene.close();
-    }
-  });
-
-  for (const [fall, dug] of [[15, true], [16, false]] as const) {
-    test(`the one block that carries the body ${fall} up is ${dug ? "dug, and the body walks on" : "kept, and the next walk ends"}, at ${ticksPerSecond} tps`, async () => {
-      const only: At = [1, 63 + fall, 0];
-      const scene = await siteBuild({ [only.join(",")]: "dirt" }, [only], ticksPerSecond, { start: new Vec3(1.5, 64 + fall, 0.5) });
-      try {
-        assert.equal((await scene.run()).status, dug ? "complete" : "stopped");
-        await scene.rest();
-        assert.equal(scene.lowestFloor(), dug ? 64 : 64 + fall, "the lowest floor the body reached");
-        assert.equal(scene.left("physicsTick"), 0);
-        assert.equal((await scene.goTo([3, 64, 0])).status, dug ? "completed" : "stopped");
-      } finally {
-        await scene.close();
-      }
-    });
-  }
 
   test(`take-down: a bridge and a pillar under a roof the bot owns are all dug, the body ends on the ground, at ${ticksPerSecond} tps`, async () => {
     const roof: At[] = [];

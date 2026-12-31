@@ -8,6 +8,7 @@ import type { BuildRequest, BuildTargeting } from "./build-process.js";
 import { centreToWork } from "./build-stance.js";
 import { coveredOnceFilled } from "./covered-cell.js";
 import { digCell } from "./dig-cell.js";
+import { awaitFallDamage } from "./hurting-falls.js";
 import { placeCell } from "./place-cell.js";
 import { useCell } from "./use-cell.js";
 
@@ -55,6 +56,8 @@ export async function workInReach(
       continue;
     }
     const state = targeting.stateOf(target);
+    // While the damage of the last fall is untold, a dig that drops the body was judged by the health from before it.
+    if (state.kind === "diggable" && (await awaitFallDamage(bot, target.position, request.stopSignal, signal))) continue;
     const workBefore = targeting.workDone;
     if (state.kind === "diggable") await digCell(bot, request, targeting, movements, target, state.holds, signal);
     else if (state.kind === "placeable") {

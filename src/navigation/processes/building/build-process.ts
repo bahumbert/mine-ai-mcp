@@ -62,6 +62,7 @@ import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
 import { inWorkOrder, pitExit } from "./work-order.js";
 import { finishBuild, type HoleLeft } from "./build-end.js";
+import { cutsTheWayBack, longestFall } from "./hurting-falls.js";
 import { UnconfirmedDigs } from "./unconfirmed-row.js";
 import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, itemOfCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { CellUses, stateToUse } from "./use-cell.js";
@@ -73,8 +74,7 @@ import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal }
 import { liveBlockReader } from "../../mineflayer/world.js";
 import { anyRegionAt } from "../../../world/protected-regions.js";
 import { hangsOnClimbable, isClimbable } from "../../world/block-geometry.js";
-import { digDropsBodyBesideFloor } from "../../world/body-support.js";
-import { fallOfDig, HurtingFalls } from "./hurting-falls.js";
+import { breakWouldHurtByFall, digDropsBodyBesideFloor } from "../../world/body-support.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { boundsOf, enclosesBot, feetOf, keyOf } from "./build-enclosure.js";
@@ -173,7 +173,6 @@ export class BuildProgress {
   lyingBeforeTakedown: ReadonlySet<number> | null = null;
   /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
   readonly bodyLooks = new Map<number, number>();
-  readonly falls = new HurtingFalls();
   readonly routeDigs = new Map<number, RouteDig>(); // cells a route dug outside the request, first state: `holes`
   /** The digs the server did not confirm, one after another (`dig-cell.ts`). */
   readonly unconfirmed = new UnconfirmedDigs();
@@ -315,7 +314,7 @@ export class BuildTargeting {
     const carried = carriedCounts(bot);
     let stamp: string | undefined;
     const routeStamp = () => (stamp ??= this.request.routeObservation?.());
-    this.progress.falls.landed(this.progress, bot.entity.position.y);
+
     this.#states.clear();
     this.protectedCells.clear();
     this.#obstructingCells.clear();
@@ -330,7 +329,6 @@ export class BuildTargeting {
       this.#states.set(keyOf(cell.position), this.classify(cell, feet, head, carried, routeStamp));
     }
     this.#refreshedAtMs = now;
-    this.progress.falls.look(this.#states);
     return this.#states;
   }
 
@@ -410,18 +408,20 @@ export class BuildTargeting {
     // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
     if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
     if (kind !== "diggable") return true;
-    const { bot, progress, request: { takingDown, canSeeDig } } = this;
-    const read = liveBlockReader(bot);
-    const mayDig = (at: BlockPosition) => this.mayDig(at);
-    const cellAt = (at: BlockPosition) => this.#cellAt.get(keyOf(at));
-    const fall = fallOfDig({ bot, cell: cell.position, standing, read, progress, takingDown, mayDig, cellAt });
-    if (fall === "refused" || carriesHangingBody(bot, cell.position, standing)) return false;
+    const read = liveBlockReader(this.bot);
+    // Never the block that holds the body up over a fall past the critical health: it is dug from another stance, or stays.
+    if (breakWouldHurtByFall({ blockAt: read }, standing, cell.position, longestFall(this.bot))) return false;
+    if (cutsTheWayBack(this.bot, this.request.takingDown, cell, standing, (key) => this.#comesOut(key)) || carriesHangingBody(this.bot, cell.position, standing)) return false;
     // A floor beside to stand on instead is not asked of the scaffold's take-down: a dig refused there for that leaves the
     // bot on a roof (plan 2026-12-27, Task 4 "Why").
-    if (this.mode !== "scaffold" && digDropsBodyBesideFloor(standing, cell.position, DEFAULT_MAXIMUM_DROP, read, mayDig)) return false;
-    if (!canSeeDig(cell.position, standing)) return false;
-    if (fall === "withheld") progress.falls.withhold(keyOf(cell.position));
-    return fall === "free";
+    const refusesDig = this.mode !== "scaffold" &&
+      digDropsBodyBesideFloor(standing, cell.position, DEFAULT_MAXIMUM_DROP, read, (at) => this.mayDig(at));
+    return !refusesDig && this.request.canSeeDig(cell.position, standing);
+  }
+
+  /** Whether the block at `key` comes out with this build: its scaffold, or a cell asked to be air. */
+  #comesOut(key: number, asked = this.#cellAt.get(key)): boolean {
+    return this.progress.scaffold.has(key) || (asked !== undefined && digsClear(asked));
   }
 
   #movements: MovementPolicy | undefined;

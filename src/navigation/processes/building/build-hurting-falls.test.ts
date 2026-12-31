@@ -1,259 +1,260 @@
-// How far a build lets the body fall: a hurting fall is its last resort, and never leaves the body under its critical health.
+// How far a build lets the body fall, on the fake's real physics: never under the critical health, and never a second
+// fall that hurts before the server told the damage of the first.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
+import { productionPhysics } from "../../../actions/build-structure/build-structure.js";
 import { DEFAULT_COMBAT_POLICY } from "../../../survival/policy/combat/contract.js";
 import { setCombatPolicyProvider } from "../../../survival/state/combat-policy.js";
-import { cells } from "../../../test-support/build-cells.js";
-import { fallingDig, walkToStance, type RecordedDig } from "../../../test-support/stance-walk.js";
-import { structureWorld } from "../../../test-support/structure-world.js";
-import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
-import { createMovements, packKey } from "../../index.js";
-import { build, BuildProgress, BuildTargeting, type BuildRequest } from "./build-process.js";
+import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../test-support/fake-bot/index.js";
+import { createMovements, createNavigationRuntime, exactBlockGoal, packKey } from "../../index.js";
+import { installNativeDigClock } from "../../mineflayer/native-dig-clock.js";
+import { build, BuildProgress, type BuildRequest } from "./build-process.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 
-/** The floor's top is y 64: a body on the block at `63 + fall` falls `fall` blocks once it is dug. */
-const blockUp = (x: number, fall: number) => new Vec3(x, 63 + fall, 0);
-const standUp = (x: number, fall: number) => new Vec3(x, 64 + fall, 0);
+type At = readonly [number, number, number];
 
-interface Scene {
-  readonly feet: Vec3;
-  /** The blocks asked to be air. */
-  readonly dirt: readonly Vec3[];
-  readonly stone?: readonly Vec3[];
+/** The ground's top is y 64: a body on the block at `63 + up` falls `up` blocks to it. */
+const blockUp = (up: number): At => [1, 63 + up, 0];
+
+interface Tower {
+  /** The blocks asked to be air, one over another, the bot on the first: how far over the ground each one's top is. */
+  readonly up: readonly number[];
+  /** The blocks asked to be air, when they are a bridge of this many from a stone column, the bot on its far end. */
+  readonly bridge?: number;
+  /** The dirt the bot carries. */
+  readonly dirt?: number;
   readonly health?: number;
+  readonly critical?: number;
   readonly ticksPerSecond?: number;
-  /** Where a walk can end. */
-  readonly stances?: readonly Vec3[];
-  /** Run as each walk (one search for a stance) starts, with the number of digs done. */
-  readonly onWalk?: (digs: number) => void;
+  /** Server ticks from a landing to its damage being told; null: never told. */
+  readonly toldAfter?: number | null;
 }
 
-/** A body that lands on the next block under the one it dug, and the walks counted. */
-function scene({ feet, dirt, stone = [], health = 20, ticksPerSecond = 20, stances = [], onWalk }: Scene) {
-  const world = structureWorld({ feet, server: { ticksPerSecond } });
-  const { bot } = world;
+/** The fake deals no fall damage: the game's own (one health for each block past 3) is told here, some ticks late. */
+async function tower({ up, bridge = 0, dirt = 0, health = 20, critical, ticksPerSecond = 20, toldAfter = 2 }: Tower) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const timers = clock.install();
+  const top = 63 + up[0]!;
+  const targets: At[] = bridge > 0 ? Array.from({ length: bridge }, (_, index) => [index + 1, top, 0]) : up.map(blockUp);
+  const cells: Record<string, string> = Object.fromEntries(targets.map((at) => [at.join(), "dirt"]));
+  if (bridge > 0) for (let y = 64; y <= top; y += 1) cells[`0,${y},0`] = "stone";
+  const { bot, server } = createFakeBot({
+    clock, simulatePhysics: true, position: new Vec3(Math.max(1, bridge) + 0.5, top + 1, 0.5), groundY: 63, cells, loadedColumns: [[0, 0]], server: { ticksPerSecond },
+    ...(dirt > 0 && { carried: { dirt } }),
+  });
+  if (critical !== undefined) setCombatPolicyProvider(bot, () => ({ ...DEFAULT_COMBAT_POLICY, critical_health: critical }));
+  installNativeDigClock(bot);
+  await clock.advance(1_000);
   bot.health = health;
-  for (const at of stone) world.put(at, "stone");
-  for (const at of dirt) world.put(at, "dirt");
-  const digs: RecordedDig[] = [];
-  const dig = fallingDig(bot, world.physics.breakInPlace, digs);
-  const walk = walkToStance(bot, stances);
-  const walks = { count: 0 };
-  const request: BuildRequest = {
-    ...world.physics,
-    movements: () => createMovements(bot),
-    breakInPlace: async (options) => {
-      const answer = await dig(options);
-      const fell = digs.at(-1)!.underBody;
-      while (fell && bot.entity.position.y > 64 && bot.blockAt(bot.entity.position.offset(0, -1, 0))?.boundingBox !== "block") bot.entity.position.y -= 1;
-      return answer;
-    },
-    route: (options) => {
-      walks.count += 1;
-      onWalk?.(digs.length);
-      return walk(options);
-    },
-    cells: cells(dirt.map((at) => [at.x, at.y, at.z]), DIG_CLEAR_BLOCK),
-    removeWrongBlocks: true,
+  const navigation = createNavigationRuntime(bot);
+  const falls: number[] = [];
+  const told: { at: number; damage: number }[] = [];
+  let highest = bot.entity.position.y;
+  let ticks = 0;
+  let onTick: (tick: number) => void = () => {};
+  const tell = (value: number) => {
+    bot.health = value;
+    bot.emit("health");
   };
-  return { world, bot, request, digs, walks };
-}
-
-/** The take-down of `dirt` as the scaffold a finished build placed. */
-async function takeDown({ bot, request }: ReturnType<typeof scene>, dirt: readonly Vec3[]) {
+  bot.on("physicsTick", () => {
+    ticks += 1;
+    const { y } = bot.entity.position;
+    if (!bot.entity.onGround) highest = Math.max(highest, y);
+    else {
+      const fell = Math.round(highest - y);
+      if (fell > 1) falls.push(fell); // a step down is no fall
+      if (fell > 3 && toldAfter !== null) told.push({ at: ticks + toldAfter * (20 / ticksPerSecond), damage: fell - 3 });
+      highest = y;
+    }
+    while (told[0] && told[0].at <= ticks) tell(bot.health - told.shift()!.damage);
+    onTick(ticks);
+  });
+  const asked = targets.map((at) => ({ position: new Vec3(...at), blockName: "air" }));
+  const request = { cells: asked.map(({ position, blockName }) => ({ x: position.x, y: position.y, z: position.z, blockName })), removeWrongBlocks: true };
   const progress = new BuildProgress();
-  for (const at of dirt) progress.scaffold.set(packKey(at.x, at.y, at.z), { position: at, stateId: bot.blockAt(at)!.stateId! });
-  const finished = { ...request, cells: [] };
-  return takeScaffoldDown(bot, finished, await build(bot, finished), progress);
+  const left = listenersAddedSince(bot);
+  const physics = () => ({ ...productionPhysics(bot, navigation, request), cells: asked, removeWrongBlocks: true });
+  const run = (extra: Partial<BuildRequest> = {}) => clock.settle(build(bot, { ...physics(), ...extra }, "build", progress), 600_000);
+  /** The same blocks, as the scaffold a finished build of nothing placed. */
+  const takeDown = async () => {
+    const built = await clock.settle(build(bot, { ...physics(), cells: [] }), 60_000);
+    const placed = new BuildProgress();
+    for (const at of targets) placed.scaffold.set(packKey(...at), { position: new Vec3(...at), stateId: bot.blockAt(new Vec3(...at))!.stateId! });
+    return clock.settle(takeScaffoldDown(bot, { ...physics(), cells: [] }, built, placed), 600_000);
+  };
+  const carried = () => bot.inventory.items().filter((item) => item.name === "dirt").reduce((sum, item) => sum + item.count, 0);
+  const walkToGround = () => clock.settle(navigation.navigate({
+    goal: exactBlockGoal({ x: 8, y: 64, z: 5 }), movements: createMovements(bot), signal: new AbortController().signal,
+  }), 120_000);
+  const standing = () => targets.filter((at) => bot.blockAt(new Vec3(...at))!.name !== "air").length;
+  return {
+    bot, server, run, takeDown, falls, tell, standing, left, carried, walkToGround,
+    ticks: () => ticks,
+    /** What happens at each of the bot's ticks from now on, counted from now. */
+    eachTick: (act: (tick: number) => void) => {
+      const from = ticks;
+      onTick = (tick) => act(tick - from);
+    },
+    rest: () => clock.advance(3_000),
+    close: async () => {
+      await clock.settle(navigation.close(), 10_000);
+      assert.equal(clock.pendingGlobalTimers(), 0, "timers left");
+      timers[Symbol.dispose]();
+    },
+  };
 }
 
+type Scene = Awaited<ReturnType<typeof tower>>;
+
+async function withTower(options: Tower, act: (scene: Scene) => Promise<void>): Promise<void> {
+  const scene = await tower(options);
+  try {
+    await act(scene);
+    assert.equal(scene.left("health"), 0, "health listeners left");
+  } finally {
+    await scene.close();
+  }
+}
+
+// Critical health 8 unless the case sets it: 3 + max(0, health - critical) blocks at most.
+const BOUND: { health: number; critical?: number; dug: number }[] = [
+  { health: 20, dug: 15 },
+  { health: 10, dug: 5 },
+  { health: 10.9, dug: 5 },
+  { health: 8, dug: 3 },
+  { health: 3, dug: 3 },
+  { health: 20, critical: 4, dug: 19 },
+];
+for (const { health, critical, dug } of BOUND) {
+  const at = `at health ${health}${critical === undefined ? "" : `, critical ${critical}`}`;
+  test(`the one block that carries the body ${dug} up is dug ${at}`, () => withTower({ up: [dug], health, critical }, async (scene) => {
+    assert.equal((await scene.run()).status, "complete");
+    await scene.rest();
+    assert.deepEqual(scene.falls, [dug]);
+  }));
+  test(`the one block that carries the body ${dug + 1} up is kept ${at}, and so again when asked again`, () => withTower({ up: [dug + 1], health, critical }, async (scene) => {
+    for (let time = 0; time < 2; time += 1) {
+      assert.equal((await scene.run()).status, "stopped");
+      await scene.rest();
+      assert.deepEqual([scene.falls, scene.standing()], [[], 1]);
+    }
+  }));
+}
+
+// Two blocks, each the body's only floor in turn. The server tells the damage late: the second fall is judged by it.
 for (const ticksPerSecond of [20, 10]) {
-  for (const fall of [10, 16, 22]) {
-    const bridge = [1, 2, 3, 4, 5].map((x) => blockUp(x, fall));
-    const laid = () => scene({ feet: standUp(5, fall), dirt: bridge, stone: [blockUp(0, fall)], stances: [standUp(0, fall)], ticksPerSecond });
-
-    test(`a bridge ${fall} up with its ledge at hand is taken down from the ledge, at ${ticksPerSecond} tps`, async () => {
-      const at = laid();
-      const down = await takeDown(at, bridge);
-      assert.deepEqual(at.digs.filter((dig) => dig.underBody), [], "no dig drops the body");
-      assert.deepEqual([...new Set(at.digs.map((dig) => dig.fromX))], [0]);
-      assert.equal(down.scaffold.removed, 4, "what the ledge reaches comes down");
-    });
-
-    test(`a bridge ${fall} up asked to be air is never dug under the body with the ledge at hand, at ${ticksPerSecond} tps`, async () => {
-      const reached = bridge.slice(0, 4);
-      const at = scene({ feet: standUp(4, fall), dirt: reached, stone: [blockUp(0, fall)], stances: [standUp(0, fall)], ticksPerSecond });
-      const built = await build(at.bot, at.request);
-      assert.equal(built.status, "complete");
-      assert.deepEqual(at.digs.filter((dig) => dig.underBody), [], "no dig drops the body");
-    });
-  }
-
-  for (const [fall, left] of [[15, 0], [16, 4]] as const) {
-    test(`a bridge ${fall} up with no ledge ${left === 0 ? "comes down, its last block under the body" : "stays whole: it is the way back"}, at ${ticksPerSecond} tps`, async () => {
-      const bridge = [0, 1, 2, 3].map((x) => blockUp(x, fall));
-      const at = scene({ feet: standUp(0, fall), dirt: bridge, ticksPerSecond });
-      assert.equal((await takeDown(at, bridge)).scaffold.left.length, left);
-      assert.deepEqual(at.digs.map((dig) => dig.underBody), left === 0 ? [false, false, false, true] : []);
-    });
-  }
-
-  for (const [health, fall, dug] of [
-    [20, 5, true], [20, 15, true], [20, 16, false], [20, 22, false],
-    [10, 5, true], [10, 6, false], [8, 3, true], [8, 4, false], [3, 3, true], [3, 4, false],
-  ] as const) {
-    test(`the one block under the body ${fall} up at health ${health} is ${dug ? "dug" : "kept"}, at ${ticksPerSecond} tps`, async () => {
-      const only = blockUp(0, fall);
-      const alone = () => scene({ feet: standUp(0, fall), dirt: [only], health, stances: [standUp(0, fall)], ticksPerSecond });
-      const cleared = alone();
-      const built = await build(cleared.bot, cleared.request);
-      assert.equal(built.status, dug ? "complete" : "stopped");
-      assert.equal(cleared.digs.length, dug ? 1 : 0);
-      const taken = alone();
-      const down = await takeDown(taken, [only]);
-      assert.equal(down.scaffold.left.length, dug ? 0 : 1, "the take-down keeps to the same bound");
-      assert.equal(taken.digs.length, dug ? 1 : 0);
-    });
+  for (const [kind, act] of [["build", (scene: Scene) => scene.run()], ["take-down", (scene: Scene) => scene.takeDown()]] as const) {
+    test(`${kind}: falls of 15 and 15, the second waits for the first's damage and is not taken, at ${ticksPerSecond} tps`, () => withTower({ up: [30, 15], ticksPerSecond, toldAfter: 5 }, async (scene) => {
+      await act(scene);
+      await scene.rest();
+      assert.deepEqual([scene.falls, scene.bot.health, scene.standing()], [[15], 8, 1]);
+    }));
+    test(`${kind}: falls of 10 and 5, both taken, at ${ticksPerSecond} tps`, () => withTower({ up: [15, 5], ticksPerSecond, toldAfter: 5 }, async (scene) => {
+      await act(scene);
+      await scene.rest();
+      assert.deepEqual([scene.falls, scene.bot.health, scene.standing()], [[10, 5], 11, 0]);
+    }));
   }
 }
 
-test("the bound follows the critical health of the bot's combat policy", async () => {
-  for (const [fall, dug] of [[7, 1], [8, 0]] as const) {
-    const at = scene({ feet: standUp(0, fall), dirt: [blockUp(0, fall)], health: 8 });
-    setCombatPolicyProvider(at.bot, () => ({ ...DEFAULT_COMBAT_POLICY, critical_health: 4 }));
-    await build(at.bot, at.request);
-    assert.equal(at.digs.length, dug, `${fall} blocks at health 8, critical 4`);
-  }
-});
+test("damage that is never told is not waited for past the server's answer: both blocks are dug", () => withTower({ up: [15, 5], toldAfter: null }, async (scene) => {
+  assert.equal((await scene.run()).status, "complete");
+  assert.ok(scene.ticks() < 200, `ended after ${scene.ticks()} ticks`);
+  await scene.rest();
+  assert.deepEqual(scene.falls, [10, 5]);
+}));
 
-test("a fall is counted from the feet: through the gravel on the block that is dug", async () => {
-  for (const [fall, dug] of [[15, 1], [16, 0]] as const) {
-    const at = scene({ feet: standUp(0, fall), dirt: [blockUp(0, fall - 1)] });
-    at.world.put(blockUp(0, fall), "gravel");
-    await build(at.bot, at.request);
-    assert.equal(at.digs.length, dug, `feet ${fall} up`);
-  }
-});
+test("a build with one fall that hurts ends with its dig: it waits for no damage", () => withTower({ up: [15], toldAfter: null }, async (scene) => {
+  let ended = 0;
+  const before = scene.ticks();
+  await scene.run().then(() => (ended = scene.ticks() - before));
+  assert.ok(ended < 25, `ended ${ended} ticks after its start`);
+}));
 
-test("a hurting fall is allowed once: a dig that fails, or a block no stance reaches, ends the build", async () => {
-  const failing = scene({ feet: standUp(0, 5), dirt: [blockUp(0, 5)] });
-  let tried = 0;
-  const breakInPlace: BuildRequest["breakInPlace"] = async () => {
-    tried += 1;
-    return { status: "failed", reason: "the test breaks nothing" };
-  };
-  const result = await build(failing.bot, { ...failing.request, breakInPlace });
-  assert.equal(result.status, "stopped");
-  assert.equal(tried, 1);
-  assert.equal(failing.walks.count, 1, "only the search before the fall is allowed");
-
-  // A search looks at the stance on the block, and finds no way to it.
-  const away = scene({ feet: new Vec3(9, 64, 0), dirt: [blockUp(0, 9)] });
-  const route: BuildRequest["route"] = async (options) => {
-    const reachable = options.goal.resolve({ position: away.bot.entity.position } as never);
-    if (reachable.kind === "active") reachable.isSatisfied({ feet: standUp(0, 9), remainingScaffolds: 0, overlayId: "" }, {} as never);
-    return away.request.route(options);
-  };
-  assert.equal((await build(away.bot, { ...away.request, route })).status, "stopped");
-  assert.deepEqual(away.digs, []);
-  assert.equal(away.walks.count, 2, "one search before the fall is allowed and one after");
-});
-
-test("the hurting fall is closed after it: the next block under the body is dug from the ledge beside it", async () => {
-  // The ledge is reached from below only: a walk finds it once the body has fallen.
-  const stances: Vec3[] = [];
-  const at = scene({
-    feet: standUp(0, 15), dirt: [blockUp(0, 15), blockUp(0, 9)], stone: [blockUp(3, 9)], stances,
-    onWalk: (done) => {
-      if (done === 1) stances.push(standUp(3, 9));
-    },
+test("health lost while the block under the body is dug stops a dig whose fall is now too long", () => withTower({ up: [15] }, async (scene) => {
+  scene.eachTick((tick) => {
+    if (tick === 5) scene.tell(12);
   });
-  const result = await build(at.bot, at.request);
-  assert.equal(result.status, "complete");
-  assert.deepEqual(at.digs.map(({ cell, fromX }) => [cell, fromX]), [["0,78,0", 0], ["0,72,0", 3]]);
-});
+  assert.equal((await scene.run()).status, "stopped");
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.standing()], [[], 1]);
+}));
 
-test("a second hurting fall is judged by the health the first one left, told after the landing", async () => {
-  for (const [secondFall, digs] of [[8, 2], [9, 1]] as const) {
-    // 10 blocks down take 7 health: 13 left, 5 over the critical 8, so 8 blocks more.
-    const at = scene({
-      feet: standUp(0, secondFall + 10),
-      dirt: [blockUp(0, secondFall + 10), blockUp(0, secondFall)],
-      onWalk: (done) => {
-        if (done === 1) at.bot.health = 13;
-      },
-    });
-    await build(at.bot, at.request);
-    assert.equal(at.digs.length, digs, `${secondFall} blocks after a fall of 10`);
-  }
-});
-
-test("a bridge with no ledge is searched once for each block, not again after each dig", async () => {
-  const bridge = [0, 1, 2, 3].map((x) => blockUp(x, 5));
-  const at = scene({ feet: standUp(0, 5), dirt: bridge });
-  const down = await takeDown(at, bridge);
-  assert.deepEqual(down.scaffold.left, []);
-  assert.deepEqual(at.digs.map((dig) => dig.underBody), [false, false, false, true]);
-  assert.equal(at.walks.count, 4);
-});
-
-test("a build a reflex cuts while the hurting fall is allowed takes it when it goes on", async () => {
-  const at = scene({ feet: standUp(0, 5), dirt: [blockUp(0, 5)] });
-  const progress = new BuildProgress();
-  const controller = new AbortController();
-  const breakInPlace: BuildRequest["breakInPlace"] = async () => {
-    controller.abort(new Error("a reflex takes the body"));
-    throw controller.signal.reason;
-  };
-  await assert.rejects(build(at.bot, { ...at.request, breakInPlace, signal: controller.signal }, "build", progress), /a reflex takes the body/);
-  const resumed = await build(at.bot, at.request, "build", progress);
-  assert.equal(resumed.status, "complete");
-  assert.equal(at.digs.length, 1);
-  assert.equal(at.walks.count, 1, "the search for another stance is not made again");
-});
-
-test("other work that appears closes the hurting fall: that work is done first, the fall after it", async () => {
-  // Two blocks 9 up, each dug from its own top alone, and a block on the ground that appears once the fall is allowed.
-  const [near, far, late] = [blockUp(8, 9), blockUp(0, 9), new Vec3(14, 64, 0)];
-  const stances = [standUp(8, 9), standUp(0, 9)];
-  const at = scene({
-    feet: new Vec3(20, 64, 0), dirt: [near, far], stances,
-    onWalk: () => {
-      if (at.walks.count === 3) {
-        stances.length = 0;
-        at.world.put(late, "dirt");
-      } else if (at.walks.count === 4) stances.push(standUp(0, 9), new Vec3(12, 64, 0));
-    },
+test("health lost while the block under the body is dug lets a dig go on whose fall is still short enough", () => withTower({ up: [7] }, async (scene) => {
+  scene.eachTick((tick) => {
+    if (tick === 5) scene.tell(12);
   });
-  await build(at.bot, { ...at.request, cells: cells([near, far, late].map(({ x, y, z }) => [x, y, z]), DIG_CLEAR_BLOCK) });
-  assert.deepEqual(at.digs.map(({ cell, fromX }) => [cell, fromX]), [["14,64,0", 12], ["0,72,0", 0]]);
-});
+  assert.equal((await scene.run()).status, "complete");
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.bot.health], [[7], 8]);
+}));
 
-test("a hurting fall closed by other work is not allowed again before a block is placed or dug", async () => {
-  const [high, late] = [blockUp(0, 9), new Vec3(14, 64, 0)];
-  const at = scene({ feet: new Vec3(20, 64, 0), dirt: [high], stances: [standUp(0, 9)] });
-  const route: BuildRequest["route"] = async (options) => {
-    if (at.walks.count !== 1) return at.request.route(options);
-    // The walk to the fall ends early, and a block no stance reaches has appeared.
-    at.walks.count += 1;
-    at.world.put(late, "dirt");
-    return { status: "completed", elapsedMs: 0 };
-  };
-  const result = await build(at.bot, { ...at.request, route, cells: cells([high, late].map(({ x, y, z }) => [x, y, z]), DIG_CLEAR_BLOCK) });
-  assert.equal(result.status, "stopped");
-  assert.deepEqual(at.digs, []);
-  assert.equal(at.walks.count, 4, "one search more for each of the two blocks, then the end");
-});
+// A bridge asked to be air, past the bound, the bot on its far end: it keeps the way back to the column, and lays no
+// bridge of its own dirt to stand on.
+for (const { up, health, dirt, blocksLeft } of [
+  { up: 16, health: 20, dirt: 0, blocksLeft: 1 }, // the far block is out of reach from the column
+  { up: 16, health: 20, dirt: 32, blocksLeft: 0 },
+  { up: 6, health: 10, dirt: 32, blocksLeft: 0 },
+]) {
+  test(`a bridge of 5 blocks ${up} up at health ${health}, ${dirt} dirt carried: dug from the column's side, and the bot walks down`, () => withTower({ up: [up], bridge: 5, dirt, health }, async (scene) => {
+    let changes = 0;
+    scene.bot.on("blockUpdate", (before, after) => { if (before?.name !== after?.name) changes += 1; });
+    await scene.run();
+    await scene.rest();
+    assert.equal(scene.standing(), blocksLeft);
+    assert.ok(changes <= 10, `${changes} blocks changed for a bridge of 5`);
+    assert.equal((await scene.walkToGround()).status, "completed");
+    assert.ok(scene.bot.health >= 8, `health ${scene.bot.health}`);
+  }));
+}
 
-test("a body still in the air takes no hurting dig from where it is", () => {
-  // The floor beside has nothing under it: the fall is free to a body that stands.
-  const { bot, request } = scene({ feet: standUp(0, 5), dirt: [blockUp(0, 5)], stone: [blockUp(1, 5)] });
-  const targeting = new BuildTargeting(bot, request);
-  const [cell] = targeting.targets();
-  bot.entity.position.set(0.5, 69, 0.5);
-  for (const onGround of [true, false]) {
-    bot.entity.onGround = onGround;
-    assert.equal(targeting.canWorkFrom(cell!, bot.entity.position), onGround);
-  }
-});
+test("the one block that carries the body past the bound is kept with dirt in hand: no dirt laid beside it", () => withTower({ up: [16], dirt: 32 }, async (scene) => {
+  assert.equal((await scene.run()).status, "stopped");
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.standing(), scene.carried()], [[], 1, 32]);
+}));
+
+test("a bridge of 5 blocks within the bound is dug from where the bot stands: one fall, all of it dug", () => withTower({ up: [6], bridge: 5, dirt: 32 }, async (scene) => {
+  assert.equal((await scene.run()).status, "complete");
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.bot.health, scene.standing()], [[6], 17, 0]);
+}));
+
+/** Run `act` once, at the first tick the body is in the air. */
+function onceFalling(scene: Scene, act: () => void): void {
+  let done = false;
+  scene.eachTick(() => {
+    if (done || scene.bot.entity.onGround) return;
+    done = true;
+    act();
+  });
+}
+
+test("a reflex that takes over during the fall: the resumed build still waits for its damage", () => withTower({ up: [30, 15], toldAfter: 5 }, async (scene) => {
+  const reflex = new AbortController();
+  onceFalling(scene, () => reflex.abort(new Error("reflex")));
+  await assert.rejects(scene.run({ signal: reflex.signal }), /reflex/);
+  assert.equal((await scene.run()).status, "stopped");
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.bot.health, scene.standing()], [[15], 8, 1]);
+}));
+
+test("a stop asked during the fall ends the build at once, the second block kept", () => withTower({ up: [15, 5] }, async (scene) => {
+  const stop = new AbortController();
+  let asked = 0;
+  onceFalling(scene, () => {
+    asked = scene.ticks();
+    stop.abort();
+  });
+  let ended = 0;
+  assert.equal((await scene.run({ stopSignal: stop.signal }).then((result) => ((ended = scene.ticks()), result))).status, "stopped");
+  assert.ok(ended - asked <= 2, `ended ${ended - asked} ticks after the stop`);
+  await scene.rest();
+  assert.deepEqual([scene.falls, scene.standing()], [[10], 1]);
+}));
+
+test("a server that stops during the fall does not hold the build for ever", () => withTower({ up: [15, 5] }, async (scene) => {
+  onceFalling(scene, () => scene.server.stop());
+  assert.equal((await scene.run()).status, "stopped");
+}));

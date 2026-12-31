@@ -67,7 +67,8 @@ export function breakWouldHurtByFall(
 ): boolean {
   let held = target;
   while (isFalling(world.blockAt(held.x, held.y + 1, held.z))) held = { x: held.x, y: held.y + 1, z: held.z };
-  return restsOnlyOn(world, position, held) && fallHurts(world, position, target.y - 1, maximumDrop);
+  // The fall is the feet's own, so the sand's height counts too.
+  return restsOnlyOn(world, position, held) && fallHurts(world, position, target.y - 1, maximumDrop - (held.y - target.y));
 }
 
 /**
@@ -125,32 +126,6 @@ function wayDown(read: WorldView["blockAt"], floor: BlockPosition, level: number
   }
 }
 
-/** The floors a body at `feet` can stand on beside itself once `target` is dug, at most `maximumDrop` lower. */
-function floorsBeside(read: WorldView["blockAt"], feet: BlockPosition, target: BlockPosition, maximumDrop: number): BlockPosition[] {
-  const floors: BlockPosition[] = [];
-  for (const [dx, dz] of HORIZONTAL_NEIGHBOURS) {
-    const beside = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
-    if (beside.x === target.x && beside.z === target.z) continue;
-    if (!isPassable(read(beside.x, beside.y, beside.z)) || !isPassable(read(beside.x, beside.y + 1, beside.z))) continue;
-    const floor = landingBelow(read, beside, maximumDrop + 1);
-    if (floor !== null) floors.push(floor);
-  }
-  return floors;
-}
-
-/**
- * Whether a floor beside a body at `position` is no way down (`wayDown`): a body that steps there to dig `target` stays
- * on it. A floor that itself `comesDown` with the work is no place to be left on, so it does not count.
- */
-export function floorBesideStrands(
-  position: Position3, target: BlockPosition, maximumDrop: number, read: WorldView["blockAt"],
-  mayDig: (cell: BlockPosition) => boolean, comesDown: (cell: BlockPosition) => boolean,
-): boolean {
-  const level = fallLevel(read, target);
-  return floorsBeside(read, navigationFeet(position, true), target, maximumDrop)
-    .some((floor) => !comesDown(floor) && !wayDown(read, floor, level, mayDig));
-}
-
 /**
  * Whether digging `target` takes the only floor under a body that would then fall past it, while a floor lies beside the
  * body to stand on instead: the dig is refused there, so the body keeps its floor (22 live falls of 4 to 12 blocks, run
@@ -166,7 +141,14 @@ export function digDropsBodyBesideFloor(
   if (hangsOnClimbable(read(feet.x, feet.y - 1, feet.z), read(feet.x, feet.y, feet.z))) return false;
   if (landsBelow(read, target, maximumDrop)) return false;
   const level = fallLevel(read, target);
-  const floors = floorsBeside(read, feet, target, maximumDrop);
+  const floors: BlockPosition[] = [];
+  for (const [dx, dz] of HORIZONTAL_NEIGHBOURS) {
+    const beside = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+    if (beside.x === target.x && beside.z === target.z) continue;
+    if (!isPassable(read(beside.x, beside.y, beside.z)) || !isPassable(read(beside.x, beside.y + 1, beside.z))) continue;
+    const floor = landingBelow(read, beside, maximumDrop + 1);
+    if (floor !== null) floors.push(floor);
+  }
   return floors.length > 0 && floors.every((floor) => wayDown(read, floor, level, mayDig));
 }
 

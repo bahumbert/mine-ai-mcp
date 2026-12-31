@@ -1,143 +1,94 @@
-/** How far a build's own digs may let the body fall: a fall that hurts is its last resort, never one under the critical health. */
+/** The falls that hurt a build's own body: how far it may drop, and the damage the server has not told yet. */
 import type { Bot } from "mineflayer";
 import { readCriticalHealth } from "../../../survival/state/combat-policy.js";
-import type { BlockPosition } from "../../index.js";
+import { asVec3 } from "../../../utils/index.js";
+import { SERVER_ANSWER_TICKS, serverPacedWallMs, waitForWorldAge } from "../../../world/world-age.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
 import { DEFAULT_MAXIMUM_DROP } from "../../mineflayer/movement-policy.js";
-import { breakWouldHurtByFall, floorBesideStrands, standsOverDropOnlyOn } from "../../world/body-support.js";
-import type { Position3, WorldView } from "../../world/world.js";
-import { digsClear, TARGET_KINDS, type BuildCell,type BuildCellState } from "./build-cell.js";
+import { breakWouldHurtByFall, standsOverDropOnlyOn } from "../../world/body-support.js";
+import type { BlockPosition, Position3 } from "../../world/world.js";
+import { digsClear, type BuildCell } from "./build-cell.js";
 import { keyOf } from "./build-enclosure.js";
-import type { BuildProgress, BuildRequest, BuildTargeting } from "./build-process.js";
+import type { BuildRequest } from "./build-process.js";
 
-type States = ReadonlyMap<number, BuildCellState>;
+/** Server ticks from the dig to the damage: the longest fall lands in under 40, then the server answers. */
+const FALL_AND_ANSWER_TICKS = 2 * SERVER_ANSWER_TICKS;
 
-/** The work left when the falls were allowed (each cell's kind), and what tells later that a fall was taken. */
-interface Allowed {
-  readonly work: ReadonlyMap<number, BuildCellState["kind"]>;
-  readonly dug: number;
-  /** The highest the feet have been since. */
-  highest: number;
-}
-
-const workIn = (states: States) => new Map([...states].filter(([, { kind }]) => TARGET_KINDS.has(kind)).map(([key, { kind }]) => [key, kind]));
-
-/**
- * When one build request may take a fall that hurts: only once nothing else is left to do (`allowHurtingFalls`), and until
- * other work appears or such a fall was taken. Kept across the attempts a reflex cuts the request into.
- */
-export class HurtingFalls {
-  /** The cells whose dig was held back for its fall alone. */
-  readonly #withheld = new Set<number>();
-  #allowed: Allowed | null = null;
-  /** The blocks placed and dug when the falls were last allowed: without new work they are not allowed again. */
-  #allowedAt = -1;
-
-  get allowed(): boolean {
-    return this.#allowed !== null;
-  }
-
-  withhold(key: number): void {
-    this.#withheld.add(key);
-  }
-
-  /** The cells to give another look, once for each block placed or dug. */
-  take(done: number): readonly number[] {
-    if (this.#allowedAt === done) return [];
-    const cells = [...this.#withheld];
-    this.#withheld.clear();
-    if (cells.length > 0) this.#allowedAt = done;
-    return cells;
-  }
-
-  allow(states: States, dug: number, feetY: number): void {
-    this.#allowed = { work: workIn(states), dug, highest: feetY };
-  }
-
-  /**
-   * Whether a fall was taken since the falls were allowed: that ends the allowance (its damage is told only later), and
-   * the cells no route reached from up there are looked at again from where the body landed.
-   */
-  landed({ dug, refused }: BuildProgress, feetY: number): boolean {
-    const allowed = this.#allowed;
-    if (allowed === null) return false;
-    allowed.highest = Math.max(allowed.highest, feetY);
-    if (dug === allowed.dug || feetY >= allowed.highest - DEFAULT_MAXIMUM_DROP) return false;
-    this.#allowed = null;
-    for (const [key, { cause }] of refused) if (cause === "route") refused.delete(key);
-    return true;
-  }
-
-  /** Other work than what was left when the falls were allowed ends the allowance. */
-  look(states: States): void {
-    const work = this.#allowed?.work;
-    if (work !== undefined && [...workIn(states)].some(([key, kind]) => work.get(key) !== kind)) this.#allowed = null;
-  }
+/** The longest fall, in blocks, that leaves the body its critical health: the game takes one health for each block past the safe drop. */
+export function longestFall(bot: Bot): number {
+  return DEFAULT_MAXIMUM_DROP + Math.max(0, Math.floor(bot.health - readCriticalHealth(bot)));
 }
 
 /**
- * Where a build would end short: true when it goes on, since digs held back for their fall alone may now be done, or such a
- * fall has just brought the body to other work.
+ * Whether a dig cuts the way back: carried over too long a fall by nothing but what `comesOut` (in a take-down, what the
+ * build placed), the body digs none of it. A cell asked to be air at the feet or over them is no floor of that way.
  */
-export function allowHurtingFalls(bot: Bot, targeting: BuildTargeting): boolean {
-  const { progress } = targeting;
-  if (progress.falls.landed(progress, bot.entity.position.y)) {
-    targeting.refresh();
-    if (targeting.targets().length > 0) return true;
-  }
-  const cells = progress.falls.take(progress.placed + progress.dug);
-  // A refusal with another cause (a protected cell, a dig the server denied) stands.
-  for (const key of cells) if (progress.refused.get(key)?.cause === "route") progress.refused.delete(key);
-  targeting.refresh();
-  const states = targeting.states();
-  if (!cells.some((key) => states.get(key)?.kind === "diggable")) return false;
-  progress.falls.allow(states, progress.dug, bot.entity.position.y);
+export function cutsTheWayBack(
+  bot: Bot, takingDown: BuildRequest["takingDown"], cell: BuildCell, standing: Position3, comesOut: (key: number) => boolean,
+): boolean {
+  if (takingDown ? !takingDown.cells.has(keyOf(cell.position)) : !digsClear(cell) || cell.position.y >= standing.y) return false;
+  const own = (at: BlockPosition) => (takingDown ? takingDown.placed.has(keyOf(at)) : comesOut(keyOf(at)));
+  return standsOverDropOnlyOn({ blockAt: liveBlockReader(bot) }, standing, own, longestFall(bot), bot.entity.position.y);
+}
+
+interface UntoldFall {
+  readonly fromY: number;
+  /** The world age when the block came out. */
+  readonly age: number | undefined;
+  /** The last health seen before the landing. */
+  health: number;
+}
+
+/** Kept by bot: a reflex may cut the build during the fall, and each round of a take-down has its own `BuildProgress`. */
+const untold = new WeakMap<Bot, UntoldFall>();
+
+/** Whether a dig drops the body, from where it is or where it lands, more than `maximum` blocks. */
+function dropsBody(bot: Bot, target: BlockPosition, maximum: number): boolean {
+  return breakWouldHurtByFall({ blockAt: liveBlockReader(bot) }, bot.entity.position, target, maximum);
+}
+
+/**
+ * Before a dig of the body's own floor, wait until the server has told the damage of the fall a dig just caused, so this
+ * one is judged by the health that is left. False, at once, for any other dig and when no such fall is open. A fall
+ * whose damage never comes (water, hay) ends by server ticks.
+ */
+export async function awaitFallDamage(bot: Bot, target: BlockPosition, stopSignal?: AbortSignal, signal?: AbortSignal): Promise<boolean> {
+  const fall = untold.get(bot);
+  if (!fall || !dropsBody(bot, target, 0)) return false;
+  const told = () => {
+    if (stopSignal?.aborted) return true;
+    const landed = bot.entity.onGround && bot.entity.position.y < fall.fromY - DEFAULT_MAXIMUM_DROP;
+    if (!landed) fall.health = bot.health;
+    return landed && bot.health < fall.health;
+  };
+  const passed = fall.age === undefined ? 0 : (bot.time.age ?? fall.age) - fall.age;
+  await waitForWorldAge(bot, Math.max(0, FALL_AND_ANSWER_TICKS - passed), { wallMs: serverPacedWallMs(FALL_AND_ANSWER_TICKS), signal, until: told });
+  if (!stopSignal?.aborted) untold.delete(bot);
   return true;
 }
 
-/** One dig a build asks about, from a place the body stands or may stand. */
-export interface FallQuestion {
-  readonly bot: Bot;
-  readonly cell: BlockPosition;
-  readonly standing: Position3;
-  readonly read: WorldView["blockAt"];
-  readonly progress: BuildProgress;
-  readonly takingDown: BuildRequest["takingDown"];
-  readonly mayDig: (cell: BlockPosition) => boolean;
-  /** The request's own cell there. */
-  readonly cellAt: (cell: BlockPosition) => BuildCell | undefined;
-}
-
-/** Whether the body falls more than `drop` by this dig, or a take-down would cut its own way back over such a fall. */
-function fallsPast({ bot, cell, standing, read, takingDown }: FallQuestion, drop: number, dropByDig = drop): boolean {
-  const world = { blockAt: read };
-  if (breakWouldHurtByFall(world, standing, cell, dropByDig)) return true;
-  if (!takingDown?.cells.has(keyOf(cell))) return false;
-  return standsOverDropOnlyOn(world, standing, (at) => takingDown.placed.has(keyOf(at)), drop, bot.entity.position.y);
-}
-
-/** Whether a floor beside the body, that the build does not take away itself, would leave it up there. */
-function strands({ cell, standing, read, progress, takingDown, mayDig, cellAt }: FallQuestion): boolean {
-  const scaffold = takingDown?.placed ?? progress.scaffold;
-  const comesDown = (at: BlockPosition) => {
-    const own = cellAt(at);
-    return scaffold.has(keyOf(at)) || (own !== undefined && digsClear(own));
-  };
-  return floorBesideStrands(standing, cell, DEFAULT_MAXIMUM_DROP, read, mayDig, comesDown);
-}
-
 /**
- * Whether a dig is `free` to do for its fall, `withheld` until nothing else is left, or `refused`. The game takes one
- * health for each block fallen past the safe drop, so the longest fall leaves the critical health. Beside a floor with no
- * way down it is free at once: the body would step there, dig from it and be left on it.
+ * Run a dig. One that drops the body far enough to hurt it is cut (null) when health lost meanwhile makes the fall too
+ * long, and leaves its fall for `awaitFallDamage`.
  */
-export function fallOfDig(question: FallQuestion): "free" | "withheld" | "refused" {
-  const { bot, cell, standing, progress } = question;
-  if (!fallsPast(question, DEFAULT_MAXIMUM_DROP)) return "free";
-  // A body in the air is already falling: how far in all shows once it has landed.
-  if (standing === bot.entity.position && !bot.entity.onGround) return "refused";
-  const longest = DEFAULT_MAXIMUM_DROP + Math.max(0, Math.floor(bot.health - readCriticalHealth(bot)));
-  // The fall counts from the feet, which stand higher than the dug block through the sand on it.
-  const above = Math.max(0, Math.ceil(standing.y) - 1 - cell.y);
-  if (fallsPast(question, longest, Math.max(DEFAULT_MAXIMUM_DROP, longest - above))) return "refused";
-  return progress.falls.allowed || strands(question) ? "free" : "withheld";
+export async function digWatchingFall<T>(
+  bot: Bot, target: BlockPosition, signal: AbortSignal | undefined, dig: (signal: AbortSignal | undefined) => Promise<T>,
+): Promise<T | null> {
+  if (!dropsBody(bot, target, DEFAULT_MAXIMUM_DROP)) return dig(signal);
+  const name = bot.blockAt(asVec3(target))?.name;
+  const fromY = bot.entity.position.y;
+  const tooLong = new AbortController();
+  const look = () => {
+    if (dropsBody(bot, target, longestFall(bot))) tooLong.abort(new Error("the fall is too long for the health that is left"));
+  };
+  bot.on("health", look);
+  try {
+    return await dig(signal ? AbortSignal.any([signal, tooLong.signal]) : tooLong.signal);
+  } catch (error) {
+    if (tooLong.signal.aborted && !signal?.aborted) return null;
+    throw error;
+  } finally {
+    bot.removeListener("health", look);
+    if (bot.blockAt(asVec3(target))?.name !== name) untold.set(bot, { fromY, age: bot.time.age, health: bot.health });
+  }
 }
