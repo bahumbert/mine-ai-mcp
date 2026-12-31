@@ -426,7 +426,7 @@ for (const path of ["opening", "own turn"] as const) {
     t.chat.checkReply(UNFIT);
     if (path === "opening") {
       assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal), false);
-      assert.equal(t.controller.openRefusal, "the proposal to live together was not sent: my line was not fit for children");
+      assert.equal(t.controller.openRefusal, "the proposal to live together was not sent: my line was not fit for children, say it another way");
       assert.equal(t.controller.current, null);
     } else await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
     assert.deepEqual(speaking, []);

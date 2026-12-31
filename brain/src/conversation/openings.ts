@@ -320,7 +320,7 @@ export class Openings {
     if (!o.slot.take()) return this.refuse(to.join(", "), "conversation limit");
     if (shown !== undefined && village !== undefined && decision.village !== undefined && to.some((name) => same(name, shown.partner))) {
       if (fit) return this.openProposal(decision, shown.partner, village, { snapshot: o.snapshot, kind, slot: o.slot, now, wallNow });
-      this.refusal = "the proposal to live together was not sent: my line was not fit for children";
+      this.refusal = "the proposal to live together was not sent: my line was not fit for children, say it another way";
       o.slot.release();
       return false;
     }
