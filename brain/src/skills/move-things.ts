@@ -8,7 +8,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { lookAnswer, tellingTrades } from "../gathering/chest-stock.ts";
 import { carried } from "../gathering/stacks.ts";
-import { INVENTORY_SLOTS } from "../inventory-room.ts";
+import { carriedRows, INVENTORY_SLOTS } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import type { BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -24,8 +24,8 @@ const POCKETS_FULL = "your pockets are full: store_items or drop_item first, the
 const AGAIN = "then move_things again (what you carry from your old house is remembered)";
 const nowhereToPutIt = (lack: string): string => `${lack}, so nothing was taken from your old chests, which stay yours: ${CHEST_WAY_OUT}`;
 
-/** The free pockets: the inventory less what is worn and what is in the off-hand, which are not pockets. */
-const freeSlots = ({ inventory, armour, offHand }: BotSnapshot): number => Math.max(0, INVENTORY_SLOTS - (inventory.length - (armour?.worn.length ?? 0) - (offHand ? 1 : 0)));
+/** The free pockets. */
+const freeSlots = ({ inventory }: BotSnapshot): number => Math.max(0, INVENTORY_SLOTS - carriedRows(inventory).length);
 
 /** The old chests ({@link readOldChests}), nearest first. */
 async function oldChests(context: SkillContext, old: readonly ProtectedArea[], areas: readonly ProtectedArea[], self: string, from: Position, dimension: string): Promise<KnownContainer[]> {

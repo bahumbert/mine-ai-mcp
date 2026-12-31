@@ -682,7 +682,7 @@ test("a double chest whose halves show one holding is taken once, and the old la
 });
 
 test("worn armour and the off-hand are not pockets: with them in the inventory a free slot still takes a stack", async () => {
-  const carried = [stack("iron_chestplate", 1), stack("shield", 1), ...Array.from({ length: 34 }, (_, index) => stack(`dirt_${index}`, 1))];
+  const carried: CarriedStack[] = [{ ...stack("iron_chestplate", 1), location: "torso" }, { ...stack("shield", 1), location: "off-hand" }, ...Array.from({ length: 34 }, (_, index) => stack(`dirt_${index}`, 1))];
   const world = trip({ inventory: carried, chests: [chest(OLD_CHEST, { cobblestone: 64 }), chest(NEW_CHEST)], areas: rows() });
   world.runtime.snapshot = { ...world.runtime.snapshot, armour: { worn: [{ slot: "torso", item: "iron_chestplate" }], carried: [] }, offHand: { name: "shield", count: 1 } };
   const result = await run(world);

@@ -565,13 +565,6 @@ test("level_area's refusal, standing on a member's village pen plot on the bot's
   assert.ok(detail.endsWith(`"your house" (yours: leveling would dig it up): ${OWN_BUILD}${FARM_WORDS}`), detail);
 });
 
-test("a one-tile zone over an own house names the kinds too", async () => {
-  const one = stepSchema.parse({ skill: "level_area", x1: -8, z1: -8, x2: 8, z2: 8, y: 64 });
-  const result = await runStep(one, ownContext(ownGround(), { areas: [] }));
-  assert.equal(result.status, "failed");
-  assert.ok(detailOf(result)?.endsWith(BOTH_WORDS), detailOf(result) ?? "");
-});
-
 /** The words a zone over the bot's own build gets (plan 2026-12-28-fix-shared-homes T6, spec D5). */
 const OWN_BUILD = "your own build stays as it is, and any zone over it is refused, a bigger one too; level only ground clear of it";
 
@@ -579,7 +572,9 @@ for (const [why, zone] of [
   ["an 11 by 11 zone", { x1: -5, z1: -5, x2: 5, z2: 5 }],
   ["a 51 by 51 zone, tiled", { x1: -25, z1: -25, x2: 25, z2: 25 }],
 ] as const) test(`levelling over the own house says it stays: ${why} (plan 2026-12-28-fix-shared-homes T6)`, async () => {
-  const detail = detailOf(await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), ownContext(ownGround(), { areas: [] }))) ?? "";
+  const result = await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), ownContext(ownGround(), { areas: [] }));
+  assert.equal(result.status, "failed");
+  const detail = detailOf(result) ?? "";
   assert.match(detail, /overlaps protected area #\d+ "your house" \(yours: leveling would dig it up\): /u);
   assert.ok(detail.includes(`: ${OWN_BUILD}`), detail);
   assert.ok(detail.endsWith(BOTH_WORDS), detail);
