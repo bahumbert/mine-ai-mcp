@@ -98,6 +98,8 @@ export interface SkillContext {
   readonly style?: string;
   /** Optional model-written lines after the claim's mandatory owner line. */
   readonly signLines?: (input: Omit<SignLinesInput, "persona">, signal: AbortSignal) => Promise<string[]>;
+  /** The family check of a model-written line before a player reads it (`second-look.ts`). */
+  readonly mayBeSaid?: (say: string, signal: AbortSignal) => Promise<boolean>;
   /** Told about places worth remembering (a finished house), so later requests such as "go to the roof" can use them. */
   readonly remember?: (place: KnownPlace) => void;
   /** The house left unfinished by an earlier build step, which the next build of the same kind resumes. */

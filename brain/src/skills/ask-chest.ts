@@ -53,6 +53,7 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   if (!await claimsChest(context, owner, snapshot.dimension)) return { status: "failed", detail: `"${owner}" claims no chest you know of` };
   if (board.state(owner, asker, monotonicNow()) === "waiting") return { status: "failed", detail: `you already asked "${owner}": no answer yet` };
   if (findPlayer(snapshot, owner) === undefined) return { status: "failed", detail: `"${owner}" is not in the game` };
+  if (player && await context.mayBeSaid?.(step.say, context.signal) === false) return { status: "failed", detail: `could not ask "${owner}": your words were not fit for children, say it another way` };
   const items = onceEach(step.items);
   // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.
   const put = step.op === "put";

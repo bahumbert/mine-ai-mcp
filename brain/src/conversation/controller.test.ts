@@ -387,6 +387,7 @@ test("a proposal to a bot goes without a place the model copied into it, as any 
   const t = setup({ bots: ["Dirk"], village, decision: { ...PROPOSE, say: "Dirk, shall we live together? (I am at 9 64 9)" } });
   assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
   assert.equal(t.spoken[0]?.text, "Dirk, shall we live together?");
+  assert.equal(t.chat.checks.length, 0, "no family check on a line to a bot");
 });
 
 test("an opening that proposes a move to its partner posts it: one whisper to Dirk, a whisper record, no item asked", async () => {
@@ -413,6 +414,25 @@ test("a proposal the board will not take is not said: no line, no record, the bu
   assert.equal(t.budget.active, 0);
   assert.equal(t.controller.openRefusal, "the proposal to live together was not sent");
 });
+
+const UNFIT = { job_unfit: false, say_unfit: true, why: "an insult" };
+
+for (const path of ["opening", "own turn"] as const) {
+  test(`a proposal to a player in this bot's ${path} that is not fit is not sent, and the board is told nothing`, async () => {
+    const { village, speaking } = villageOffering("whisper");
+    const t = setup({ village, decisions: path === "opening" ? [PROPOSE] : [DIRK_OPENING, PROPOSE] });
+    if (path === "own turn") await talkWithDirk(t);
+    const before = { spoken: t.spoken.length, active: t.budget.active };
+    t.chat.checkReply(UNFIT);
+    if (path === "opening") {
+      assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal), false);
+      assert.equal(t.controller.openRefusal, "the proposal to live together was not sent: my line was not fit for children");
+      assert.equal(t.controller.current, null);
+    } else await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+    assert.deepEqual(speaking, []);
+    assert.deepEqual({ spoken: t.spoken.length, active: t.budget.active }, before);
+  });
+}
 
 test("an invitation the village votes on first is not said, and reads as put to the vote, not refused", async () => {
   const village = { ...villageOffering("plain").village, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };

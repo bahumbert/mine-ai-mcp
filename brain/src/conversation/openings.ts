@@ -260,6 +260,7 @@ export class Openings {
     } catch {
       return silent("the call failed");
     }
+    const fit = await this.fitForPlayer(shown?.partner, decision, signal);
     const now = deps.now();
     deps.log(`conversation: own turn answer open=${decision.open} village=${decision.village?.action ?? "null"} say=${JSON.stringify(decision.say)}`);
     if (signal.aborted) return silent("aborted");
@@ -268,6 +269,7 @@ export class Openings {
     if (!this.mayPropose(partner, o)) return silent("no move can be proposed");
     if (!decision.open) return silent("open is false");
     if (decision.say === "" || !namesWord(decision.say, partner)) return silent("the line does not name them");
+    if (!fit) return silent("the line is not fit for them");
     const village = deps.village;
     if (shown !== undefined && village !== undefined && decision.village !== undefined) {
       const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, o.snapshot);
@@ -295,6 +297,7 @@ export class Openings {
       this.deps.log(`conversation: opening call failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
+    const fit = await this.fitForPlayer(shown?.partner, decision, signal);
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
     if (kind === "chance" && !decision.open) {
@@ -316,7 +319,10 @@ export class Openings {
     // A call that was told of no grant took none yet: the cap holds here too.
     if (!o.slot.take()) return this.refuse(to.join(", "), "conversation limit");
     if (shown !== undefined && village !== undefined && decision.village !== undefined && to.some((name) => same(name, shown.partner))) {
-      return this.openProposal(decision, shown.partner, village, { snapshot: o.snapshot, kind, slot: o.slot, now, wallNow });
+      if (fit) return this.openProposal(decision, shown.partner, village, { snapshot: o.snapshot, kind, slot: o.slot, now, wallNow });
+      this.refusal = "the proposal to live together was not sent: my line was not fit for children";
+      o.slot.release();
+      return false;
     }
     // A friend the village votes on inviting hears nothing of this bot meanwhile, a plain line included (collaboration S4).
     const held = village?.underVote(to);
@@ -342,6 +348,12 @@ export class Openings {
     if (o.intent !== undefined && partner !== null) host.noteAsked(partner, now);
     host.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;
+  }
+
+  /** A player reads a proposal's line (at once, or once the vote passed): it gets the family check before the village is told. */
+  private async fitForPlayer(partner: string | undefined, decision: OpeningDecision, signal: AbortSignal): Promise<boolean> {
+    if (partner === undefined || !decision.open || decision.village?.action !== "propose" || !namesWord(decision.say, partner) || this.deps.isAgent?.(partner) === true) return true;
+    return this.deps.mind.mayBeSaid(this.deps.persona, decision.say, signal);
   }
 
   /** The whisper that proposes a move, sent and kept as an opening line is ({@link openingLine}); the village is told of its sending. */

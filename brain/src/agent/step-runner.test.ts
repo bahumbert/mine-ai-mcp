@@ -1626,3 +1626,23 @@ test("an ask_chest step tells the owner this bot's card with its whisper", async
   assert.equal(run.result.status, "done", JSON.stringify(run.result));
   assert.deepEqual(told, [["Ayla"]]);
 });
+
+test("an ask of a player whose words the runner's family check refuses is not whispered", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }] };
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Theo");
+  const relations = new AgentRelations({
+    persona: testPersona({ username: "Theo" }), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {}, isAgent: () => false, lacks: () => [], shortOfObjective: () => [],
+    journal: () => {}, log: () => {}, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false,
+  });
+  const mind = scriptedMind();
+  mind.chat.checkReply({ job_unfit: false, say_unfit: true, why: "an insult" });
+  const { runner, memory } = stepRunnerFor(runtime, { username: "Theo" }, mind.mind, undefined, { relations }, { chestBoard });
+  memory.claims.push({ owner: "Ayla", kind: "area", pending: false, dimension: runtime.snapshot.dimension, min: { x: 0, y: 60, z: 0 }, max: { x: 10, y: 70, z: 10 }, sign: { x: 0, y: 64, z: 0 }, lines: ["Ayla's shop"] });
+  const step = stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count: 3 }], say: "Hand over the bread, Ayla." });
+  const run = await runner.runChosenStep(newWork({ text: "borrow bread", requester: null, purpose: "farming" }), decision(step), await runtime.status());
+  assert.equal(run.result.status, "failed", JSON.stringify(run.result));
+  assert.match(JSON.stringify(run.result), /not fit for children/u);
+  assert.deepEqual(runtime.said, []);
+});

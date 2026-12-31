@@ -416,6 +416,7 @@ export class StepRunner {
       signLines: async (input, signal) => {
         try { return await options.mind.signLines({ ...input, persona }, signal); } catch { return []; }
       },
+      mayBeSaid: (say, signal) => options.mind.mayBeSaid(persona, say, signal),
       pen: () => this.penOf(pick),
       rememberPen: (kept) => this.rememberPen(pick, kept),
       penCensus: () => censusNow(memory, runtime, options.log, this.penOf(pick)),

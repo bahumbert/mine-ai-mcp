@@ -141,6 +141,34 @@ test("an ask whispers the owner, posts on the board and returns no answer yet", 
   assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.items, [{ item: "bread", count: 3 }]);
 });
 
+/** An ask of Ayla by Theo, whose family check answers `fit`; `checked` keeps the lines it was given. */
+async function checkedAsk(fit: boolean, ...bots: readonly string[]) {
+  const runtime = world();
+  const chestBoard = boardWith(...bots);
+  const checked: string[] = [];
+  const mayBeSaid = async (say: string) => { checked.push(say); return fit; };
+  const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard, isAgent: (name) => bots.includes(name), mayBeSaid }));
+  return { result, runtime, ask: chestBoard.ask("Ayla", "Theo"), checked };
+}
+
+test("an ask of a player whose words are not fit is not sent and leaves no ask open, and the failure says what to do", async () => {
+  const { result, runtime, ask, checked } = await checkedAsk(false, "Theo");
+  assert.deepEqual(result, { status: "failed", detail: 'could not ask "Ayla": your words were not fit for children, say it another way' });
+  assert.deepEqual([runtime.submitted, ask, checked], [[], undefined, ["Could I take 3 bread from your chest, Ayla?"]]);
+});
+
+test("an ask of a player whose words pass the check is sent", async () => {
+  const { result, ask, checked } = await checkedAsk(true, "Theo");
+  assert.equal(result.status, "done");
+  assert.deepEqual([ask?.player, checked.length], [true, 1]);
+});
+
+test("an ask of a bot is sent with no family check", async () => {
+  const { result, checked } = await checkedAsk(false, "Theo", "Ayla");
+  assert.equal(result.status, "done");
+  assert.deepEqual(checked, []);
+});
+
 test("an ask whose whisper failed is not posted, so the next ask is not blocked by it", async () => {
   const runtime = world();
   // FakeRuntime.say only ever succeeds; the real runtime answers a failed status, so the test sets that answer.
