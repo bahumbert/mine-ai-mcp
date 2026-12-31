@@ -6,7 +6,9 @@ import { aisleSpots } from "../building/chest-aisle.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import type { Plot } from "../land/plots.ts";
 import type { CarriedStack, Position } from "../runtime-client.ts";
+import { homeHereIn, setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { bedToStand } from "./store-bed.ts";
 import type { WarehouseNote } from "../village/places-note.ts";
 import { tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, sparedEntries, walkToDoor, type Ledger, type Placement } from "./store-deposit.ts";
@@ -47,6 +49,10 @@ export async function storeShared(context: SkillContext, step: Extract<Step, { s
   const spared = sparedEntries(owed, step.items, before.inventory);
   const { target, notes } = itemsToStore(spared.entries, before.inventory);
   const kept = [...spared.kept, ...notes];
+  // A warehouse never stands a bed: the only bed kept from it says where it can be stood.
+  const bed = bedToStand(step.items, before.inventory, { target, notes }, owed).bed;
+  const wayOut = bed === null ? null : setDownWordsFor(before.inventory.filter((stack) => stack.name === bed.item), homeHereIn(context.home?.() ?? null, before.dimension), true);
+  if (wayOut !== null) kept.push(wayOut);
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${kept.join("; ")}` };
   const unreached = await walkToDoor(context, note.door, "the shared warehouse", why, retry);
   if (unreached !== null) return unreached;

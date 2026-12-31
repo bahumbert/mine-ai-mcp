@@ -1032,6 +1032,7 @@ const BED: CarriedStack = { name: "white_bed", count: 1, families: vanillaItemFa
 const BED_OUT = "your bed is out of your bag, at your home";
 const BED_STILL = "your bed is still in your bag";
 const KEPT_BED = "kept 1 white_bed: your only bed";
+const BED_WAY_OUT = 'store_items with "to":"home" stands your bed in your home';
 const BED_NO_SAFE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone.";
 
 const BED_DAY_SET = sleepOutcomes.daytimeRespawnSet(1_000);
@@ -1271,8 +1272,22 @@ for (const c of [
 
 test("the only bed asked of the shared warehouse stays in the bag with its note: it is never stood at home from there", async () => {
   const bot = shared([BED, COBBLE(3)]);
-  const result = await storeShared(bot, [{ item: "cobblestone" }, { item: "white_bed" }]);
+  const result = await storeShared(bot, [{ item: "cobblestone" }, { item: "white_bed" }], { home: () => HOME });
   assert.equal(result.status, "done", detailOf(result));
-  assert.ok(detailOf(result).includes(KEPT_BED), detailOf(result));
+  assert.ok(detailOf(result).includes(`${KEPT_BED}; ${BED_WAY_OUT}`), detailOf(result));
   assert.equal(calls(bot.runtime, "sleep").length, 0);
+});
+
+test("the only bed alone asked of the shared warehouse is refused with where it can be stood", async () => {
+  const result = await storeShared(shared([BED]), [{ item: "white_bed" }], { home: () => HOME });
+  assert.equal(result.status, "failed");
+  assert.equal(detailOf(result), `nothing stored; ${KEPT_BED}; ${BED_WAY_OUT}`);
+});
+
+test("a bed kept from the shared warehouse names no home without one, nor when it is owed", async () => {
+  const homeless = await storeShared(shared([BED]), [{ item: "white_bed" }], { home: () => null });
+  assert.equal(detailOf(homeless), `nothing stored; ${KEPT_BED}`);
+  const owed = await storeShared(shared([BED]), [{ item: "white_bed" }], { home: () => HOME, owed: () => [owing("white_bed", 1)] });
+  assert.equal(owed.status, "failed");
+  assert.doesNotMatch(detailOf(owed), /stands your bed/u);
 });
