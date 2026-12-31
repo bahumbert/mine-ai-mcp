@@ -4,7 +4,7 @@ import { insideColumns, liesBeside, plotBox, plotGap, sameOwner } from "../../..
 import { placeText } from "../../../src/world/place-text.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { groundedDoor, siteBox } from "../building/house-site.ts";
+import { siteBox } from "../building/house-site.ts";
 import { siteAt, type HousePlan, type Site } from "../building/plan.ts";
 import { farmLand, type FarmHome, type LandPlot } from "../land/farm-land.ts";
 import { findPlot, placesLine, plotPlaces, plotWords, unreadWork, type PlotWish } from "../land/places.ts";
@@ -13,7 +13,7 @@ import { claimsOver, claimsToKeepOff, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { walkKeeping } from "../walks.ts";
-import { columnsOf, firstLoaded } from "./site-spots.ts";
+import { columnsOf, firstFreeDoor } from "./site-spots.ts";
 
 /** The village land a house for the village goes beside, and what may stand in the way of a site there. */
 interface SiteSearch {
@@ -50,23 +50,25 @@ function isVillageLand(context: SkillContext, land: readonly LandPlot[]): boolea
   return land.some((plot) => plot.member !== undefined || (home !== null && insideColumns({ min: home.door, max: home.door }, plot)));
 }
 
-/** `findPlot`'s choice for a house for the village: the grounded door on the first clear, loaded spot, walking to the land when none is. */
+/** `findPlot`'s choice for a house for the village: the grounded door on the first clear, loaded spot with no house, walking to the land when there is none. */
 async function chooseDoor(search: SiteSearch, spots: readonly Position[], land: readonly LandPlot[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
   const { context, noun } = search;
   if (!isVillageLand(context, land)) return { refused: "this is not your village's land: walk back to it, then send build again" };
   const standing = await standingIn(search, (await context.runtime.status()).dimension);
   const clear = spots.filter((spot) => siteClear(search, standing, spot));
-  if (clear.length === 0) return { refused: `every place for the ${noun} beside your village land is taken or claimed: try another "beside" or "side", or choose other work` };
-  let spot = await firstLoaded(context, clear);
-  if (spot === undefined) {
+  const taken = `every place for the ${noun} beside your village land is taken or claimed: try another "beside" or "side", or choose other work`;
+  if (clear.length === 0) return { refused: taken };
+  const plan = search.planAt(siteAt(clear[0]!, null, search.facing));
+  let found = await firstFreeDoor(context, clear, plan);
+  if (!("door" in found)) {
     const target = nearestPlot(land, (await context.runtime.status()).position)!.centre;
     const outcome = await walkKeeping(context, target, `Walk to my village land to find a site for the ${noun}.`, { items: [], reserve: [], scaffold: [] }, []);
     if (context.signal.aborted) return { refused: "stopped" };
     if (outcome.status !== "succeeded") return { refused: `could not reach your village land at ${placeText(target)}: ${outcome.error ?? outcome.status}; send build again to try` };
-    spot = await firstLoaded(context, clear);
-    if (spot === undefined) return { refused: "the ground beside your village land is not loaded: walk closer and send build again" };
+    found = await firstFreeDoor(context, clear, plan);
+    if (!("door" in found)) return { refused: found.built ? taken : "the ground beside your village land is not loaded: walk closer and send build again" };
   }
-  return { centre: await groundedDoor(context.runtime, spot) };
+  return { centre: found.door };
 }
 
 /**

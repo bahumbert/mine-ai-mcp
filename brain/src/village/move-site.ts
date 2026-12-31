@@ -1,7 +1,6 @@
 // The site search of a village move (collaboration S1, spec D6): where the mover's house goes beside its partner's
 // land, and the refusal that says why it goes nowhere.
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { groundedDoor, siteBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { placesLine, ROOM_PLACES, unreadWork } from "../land/places.ts";
 import { horizontal, landOutOfReach, nearestPlot, sameDimension, spotKey, type PlotPlace, type PlotSide } from "../land/plots.ts";
@@ -13,7 +12,7 @@ import { walkKeeping } from "../walks.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { PendingVillageMove } from "./move.ts";
 import { homePlaces, landDimension, namesTheirPlot, partnerLand, theirPlotName, type MoveFacts, type PartnerLand } from "./partner-land.ts";
-import { columnsOf, firstLoaded } from "./site-spots.ts";
+import { columnsOf, firstFreeDoor, siteAtDoor } from "./site-spots.ts";
 
 /** Where the model wants the house beside the partner: a plot of their land and a side of it; each part optional. */
 export interface MoveWish {
@@ -34,14 +33,6 @@ function blockersOf(known: MoveFacts, box: Box): { readonly areas: readonly Prot
   };
 }
 
-/** The box a house of `plan` and its levelled ground take with the door moved to `door`. */
-function siteAtDoor(plan: HousePlan, door: Position): Box {
-  const { min, max } = siteBox(plan);
-  const from = plan.site.door;
-  const moved = (cell: Position) => ({ x: cell.x + door.x - from.x, y: cell.y + door.y - from.y, z: cell.z + door.z - from.z });
-  return { min: moved(min), max: moved(max) };
-}
-
 /** The spots of the places, each once, nearest to `standing` first. */
 function spotsNearestFirst(places: readonly PlotPlace[], standing: Position): Position[] {
   const spots = new Map(places.flatMap((place) => place.spots.map((spot): [string, Position] => [spotKey(spot), spot])));
@@ -59,21 +50,21 @@ async function walkToLand(context: SkillContext, land: PartnerLand, plan: HouseP
 }
 
 /**
- * The grounded door on the nearest of the places' spots that is loaded, walking to the land first when it is far or none
- * is; null when none is loaded even then. The spots are already clear of every area and claim at every height.
+ * The grounded door on the nearest of the places' spots that is loaded and holds no house, walking to the land first when
+ * it is far or there is none; `built` as {@link firstFreeDoor} when none is even then. The spots are already clear of
+ * every area and claim at every height.
  */
-async function firstDoor(context: SkillContext, search: { land: PartnerLand; places: readonly PlotPlace[]; plan: HousePlan }): Promise<{ readonly door: Position | null } | { readonly refused: string }> {
+async function firstDoor(context: SkillContext, search: { land: PartnerLand; places: readonly PlotPlace[]; plan: HousePlan }): Promise<{ readonly door: Position } | { readonly built: boolean } | { readonly refused: string }> {
   const { land, places, plan } = search;
   const status = await context.runtime.status();
   const far = landOutOfReach(land.plots, status, "") !== null;
-  let spot = far ? undefined : await firstLoaded(context, spotsNearestFirst(places, status.position));
-  if (spot === undefined) {
+  let found = far ? { built: false } : await firstFreeDoor(context, spotsNearestFirst(places, status.position), plan);
+  if (!("door" in found)) {
     const refused = await walkToLand(context, land, plan);
     if (refused !== null || context.signal.aborted) return { refused: refused ?? "stopped" };
-    spot = await firstLoaded(context, spotsNearestFirst(places, (await context.runtime.status()).position));
+    found = await firstFreeDoor(context, spotsNearestFirst(places, (await context.runtime.status()).position), plan);
   }
-  const door = spot === undefined ? null : await groundedDoor(context.runtime, spot);
-  return context.signal.aborted ? { refused: "stopped" } : { door };
+  return context.signal.aborted ? { refused: "stopped" } : found;
 }
 
 /** The wish as a refusal says it: "south of Ayla's home", "on the south side of Ayla's land", "beside Ayla's land". */
@@ -134,6 +125,6 @@ export async function moveSite(context: SkillContext, wish: MoveWish, plan: Hous
   const open = places.map((place) => ({ ...place, spots: place.spots.filter(isFree) })).filter((place) => place.spots.length > 0);
   if (!open.some(isWanted)) return { refused: noSite(land, wish, open, `every place there is taken or claimed${inTheWay(known, plan, places.filter(isWanted))}`) };
   const found = await firstDoor(context, { land, places: open.filter(isWanted), plan });
-  if ("refused" in found) return found;
-  return found.door === null ? { refused: noSite(land, wish, open, "the ground there is not loaded") } : { door: found.door };
+  if ("refused" in found || "door" in found) return found;
+  return { refused: noSite(land, wish, open, found.built ? "every place there is taken or claimed" : "the ground there is not loaded") };
 }
