@@ -103,8 +103,11 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   const asker = context.requester ? `, or ${askerWay(context.requester)}` : "";
   // Over her own house the way out is named last: a farm or a pen levels its own ground beside her land (spec D4).
   const self = context.self;
-  const ownOverlap = self !== undefined && overlapping.some((area) => area.holder === undefined && sameOwner(area.owner, self));
-  const ownWords = ownOverlap && options.ownWay !== undefined ? await options.ownWay() : "";
+  const isOwn = (area: (typeof overlapping)[number]) => self !== undefined && area.holder === undefined && sameOwner(area.owner, self);
+  const ownWords = overlapping.some(isOwn) && options.ownWay !== undefined ? await options.ownWay() : "";
+  // Over nothing but her own build, the way out is to level clear of it: a zone over it would be refused again (spec D5).
+  const allOwn = options.ownWay !== undefined && claimed.length === 0 && overlapping.every(isOwn);
+  if (allOwn) return { status: "failed", detail: `${what} ${blockers}: your own build stays as it is, and any zone over it is refused, a bigger one too; level only ground clear of it${asker}${ownWords}` };
   return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}${ownWords}` };
 }
 

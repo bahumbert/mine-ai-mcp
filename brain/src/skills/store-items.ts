@@ -5,12 +5,15 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { besideHouseSpots, chestSpots, takesLastBedPair, type Blueprint } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
-import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
+import { carriedRows, INVENTORY_SLOTS, kindOf, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
+import { setDownWordsFor } from "../set-down-words.ts";
+import { owedSentence, type OwedItem } from "../relations/items.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { keepLastOfKind } from "./drop-items.ts";
+import { BED_STILL_IN_BAG, bedStillCarried, standBedAtHome } from "./sleep.ts";
 import { placeText } from "#src/world/place-text.js";
 import { HOSTILE_CONTACT_RANGE } from "#src/survival/perception/combat/threats.js";
 import type { ActOutcome } from "../body.ts";
@@ -42,6 +45,8 @@ interface Ledger {
 interface Placement {
   at: Position | null;
   error: string | null;
+  /** The name of the container placed (`at` is set): a step whose only item it is, left empty, is done. */
+  item?: string;
   /** The home has no free cell for the container (the world read shows none): kept by the agent for this home (`SkillResult.noFreeCell`). */
   noFreeCell?: true;
 }
@@ -50,8 +55,15 @@ const carriedOf = (inventory: readonly CarriedStack[], item: string): number => 
 const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 const listItems = (counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
 
-/** What the step stores, from what is carried: the last tool of a class, bed and boat stay (as for `drop_item`), an item not carried is named. */
-function itemsToStore(items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): { target: Map<string, number>; notes: string[] } {
+/** The bed a store keeps and stands at home (`standBedAtHome`), with the note it would have said. */
+interface BedToStand { readonly item: string; readonly note: string }
+
+/**
+ * What the step stores, from what is carried: the last tool of a class, bed and boat stay (as for `drop_item`), an item not
+ * carried is named. The only bed asked and kept is `bed` (spec 2026-12-28-fix-missing-words, design 1): it is stood at home,
+ * and its note leaves `notes` (the caller puts it back when that is not tried). An owed bed stays and says what is owed.
+ */
+function itemsToStore(items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[], owed: readonly OwedItem[]): { target: Map<string, number>; notes: string[]; bed: BedToStand | null } {
   const own = keepLastOfKind(items, inventory);
   const target = new Map<string, number>();
   for (const entry of own.entries) {
@@ -59,7 +71,32 @@ function itemsToStore(items: readonly { item: string; count?: number | undefined
     if (carried > 0) target.set(entry.item, Math.min(carried, (target.get(entry.item) ?? 0) + (entry.count ?? carried)));
   }
   const absent = [...new Set(items.map((entry) => entry.item))].filter((item) => carriedOf(inventory, item) === 0);
-  return { target, notes: [...own.kept, ...(absent.length === 0 ? [] : [`you carry no ${absent.join(", ")}`])] };
+  const notes = [...own.kept, ...(absent.length === 0 ? [] : [`you carry no ${absent.join(", ")}`])];
+  // An asked bed that is carried and not to be stored is the one `keepLastOfKind` kept.
+  const bedItem = [...new Set(items.map((entry) => entry.item))].find((item) => !target.has(item) && inventory.some((stack) => stack.name === item && kindOf(stack) === "bed"));
+  // Only one bed in the bag at all: with two (of one colour or two) the other stays, so the kept one is not the only bed.
+  const bedsCarried = inventory.reduce((sum, stack) => sum + (kindOf(stack) === "bed" ? stack.count : 0), 0);
+  if (bedItem === undefined || bedsCarried !== 1) return { target, notes, bed: null };
+  const note = `kept 1 ${bedItem}: your only bed`;
+  if (owed.some((entry) => entry.item === bedItem)) {
+    const holding = owedSentence(owed, bedItem);
+    return { target, notes: holding === "" ? notes : [...notes, holding], bed: null };
+  }
+  return { target, notes: notes.filter((line) => line !== note), bed: { item: bedItem, note } };
+}
+
+type ChestResult = Extract<SkillResult, { status: "done" | "failed" }>;
+
+/** The result of the chests part of a store: what it said, whether anything went in, and whether the bed may be tried after it. */
+interface ChestPart {
+  /** `stopped`: the step was aborted mid-store (a reflex that takes the body leaves a `failed` result). */
+  readonly result: ChestResult | "stopped";
+  /** Something went into a chest, so a stop after it still reads done, partly. */
+  readonly moved: boolean;
+  /** No walk failed and no reflex took the body: the bed may be stood at home after this part. */
+  readonly tryBed: boolean;
+  /** When `result` is `stopped` and something went in: the words of what went in. */
+  readonly storedDetail: string | null;
 }
 
 /** What is still to store: each item's target less what went in, never more than is carried now (a placed container may be one of them). */
@@ -150,7 +187,7 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") {
       ledger.inventory = (await context.runtime.status()).inventory;
-      return { at: spot, error: null };
+      return { at: spot, error: null, item: container.name };
     }
     if (outcome.status === "cancelled") {
       noteFailure(ledger, outcome, "place_block");
@@ -163,11 +200,27 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
   return refusal === null ? { at: null, error: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
 }
 
+/** The done text of a step whose only item is the container it placed and whose placing succeeded: nothing went in, so the chest is empty; null otherwise. */
+function putDownText(ledger: Ledger, placement: Placement): string | null {
+  const item = placement.item;
+  if (item === undefined || placement.at === null || placement.error !== null || ledger.lastError !== null) return null;
+  const onlyItem = ledger.target.size === 1 && ledger.target.has(item);
+  return onlyItem && carriedOf(ledger.inventory, item) === 0 ? `put your ${item} down at your home at ${placeText(placement.at)}; it is empty (store_items puts things into it)` : null;
+}
+
+/** Where what went in went: the chest or chests of the home that took something. */
+const chestWords = (ledger: Ledger): string => (ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`);
+
+/** The words of what went in, for a store that stopped after moving something: `stored <items> <where>`. */
+const storedWords = (ledger: Ledger): string => `stored ${listItems(ledger.moved)} ${chestWords(ledger)}`;
+
 /** The result, counted from the inventory: what went in and where, the room it made, what is still carried; a failure leads with its cause. */
-function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): SkillResult {
+function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): ChestResult {
   const stored = listItems(ledger.moved);
+  const down = stored === "" ? putDownText(ledger, placement) : null;
+  if (down !== null) return { status: "done", detail: [down, ...notes].join("; ") };
   const left = listItems(remainingOf(ledger));
-  const chests = ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`;
+  const chests = chestWords(ledger);
   const placed = placement.at !== null && ledger.into.some((cell) => sameCell(cell, placement.at!));
   const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${placeText(placement.at)}`] : [];
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
@@ -175,7 +228,7 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
     return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
-  const free = Math.max(0, INVENTORY_SLOTS - ledger.inventory.length);
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows(ledger.inventory).length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, room, ...empty, ...stillCarrying, ...notes].join("; ") };
 }
@@ -183,34 +236,79 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
 /**
  * Walks home and puts the items into its chests, nearest the door first; a carried container is placed inside the home,
  * or beside it on the plot, when no chest has room. What can be known before the walk is checked before it: no home in this dimension, nothing to
- * store, no chest with room and no container carried.
+ * store, no chest with room and no container carried. The only bed asked is stood at home after that (`standBedAtHome`),
+ * which walks there even when no chest can take the rest.
  */
 export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
   const home = context.home?.() ?? null;
   const before = await context.runtime.status();
   if (home === null || !sameDimension(home.dimension, before.dimension)) return { status: "failed", detail: NO_HOME };
-  const { target, notes } = itemsToStore(step.items, before.inventory);
-  if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
+  const { target, notes, bed } = itemsToStore(step.items, before.inventory, context.owed?.() ?? []);
+  if (target.size === 0) {
+    if (bed === null) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
+    // Only a bed to stand: no chest is checked, and what else was asked (an absent item) rides on its words.
+    const stood = await standBedAtHome(context, why);
+    return stood.status === "stopped" || notes.length === 0 ? stood : { ...stood, detail: [stood.detail, ...notes].join("; ") };
+  }
+  const part = await storeInChests(context, home, before, target, notes, bed !== null, why);
+  if (part.result === "stopped") return bed !== null && part.storedDetail !== null ? { status: "done", partly: true, detail: `${part.storedDetail}; ${BED_STILL_IN_BAG}` } : { status: "stopped" };
+  if (bed === null) return part.result;
+  if (!part.tryBed) return part.result.status === "failed" ? { ...part.result, detail: `${part.result.detail}; ${bed.note}` } : part.result;
+  const stood: SkillResult = context.signal.aborted ? { status: "stopped" } : await standBedAtHome(context, why);
+  // What the chest part's refusal tells the next steps to keep (the step's record reads the field, never the text).
+  const kept = part.result.status === "failed" && part.result.noFreeCell === true ? { noFreeCell: true as const } : {};
+  if (stood.status === "stopped") {
+    // Done: something went in, or the chest part was done with nothing in it (a chest put down).
+    if (!part.moved && part.result.status !== "done") return { status: "stopped" };
+    // A stopped `sleep` may have put the bed down: the words say it is carried only when the bag shows it.
+    const held = await bedStillCarried(context.runtime) === true;
+    return { status: "done", partly: true, detail: held ? `${part.result.detail}; ${BED_STILL_IN_BAG}` : part.result.detail, ...kept };
+  }
+  const detail = `${part.result.detail}; ${stood.detail}`;
+  if (part.result.status === "done" && stood.status === "done") return { status: "done", detail };
+  if (part.result.status === "done" || stood.status === "done") return { status: "done", partly: true, detail, ...kept };
+  return { status: "failed", detail, ...kept };
+}
+
+/**
+ * A failed chests part adds the words of each carried item it was asked for that no step sets down (a furnace, a crafting table).
+ * A bed is left out (`standBedAtHome` says its own), and so is a chest: its words name this very step. The home is in this
+ * dimension here (`storeItems` checked it).
+ */
+function withSetDownWords(result: ChestResult, inventory: readonly CarriedStack[], target: ReadonlyMap<string, number>): ChestResult {
+  if (result.status !== "failed") return result;
+  const kept = inventory.filter((stack) => target.has(stack.name) && !(stack.families ?? []).some((family) => family === "bed" || family === STORAGE_FAMILY));
+  const words = setDownWordsFor(kept, true);
+  return words === null ? result : { ...result, detail: `${result.detail}; ${words}` };
+}
+
+/**
+ * The chests part of a store: walks home, deposits into the home's chests nearest the door first, and places a carried container
+ * when none has room. `bedWaits`: a bed is to be stood after this part, so a stop after something went in reads done, partly.
+ */
+async function storeInChests(context: SkillContext, home: HomeRecord, before: BotSnapshot, target: ReadonlyMap<string, number>, notes: readonly string[], bedWaits: boolean, why: string): Promise<ChestPart> {
   const chests = await homeChests(context, home);
   const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (chests.usable.length === 0 && container === undefined) {
-    return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
+    const refusal: ChestResult = { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
+    return { result: withSetDownWords(refusal, before.inventory, target), moved: false, tryBed: true, storedDetail: null };
   }
   const walk = await context.body.act("navigate", navigateInput(home.door, GO_TO_RANGE), why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${placeText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
+  if (context.signal.aborted) return { result: "stopped", moved: false, tryBed: false, storedDetail: null };
+  if (walk.status !== "succeeded") return { result: { status: "failed", detail: `could not walk to your home (door ${placeText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` }, moved: false, tryBed: false, storedDetail: null };
   const ledger: Ledger = { target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false };
+  const halted = (): ChestPart => ({ result: "stopped", moved: listItems(ledger.moved) !== "", tryBed: false, storedDetail: bedWaits && listItems(ledger.moved) !== "" ? storedWords(ledger) : null });
   for (const chest of chests.usable) {
-    if (await depositAt(context, ledger, chest, why) === "stopped") return { status: "stopped" };
+    if (await depositAt(context, ledger, chest, why) === "stopped") return halted();
     if (ledger.interrupted || listItems(remainingOf(ledger)) === "") break;
   }
   let placement: Placement = { at: null, error: null };
   const carried = ledger.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (!ledger.interrupted && listItems(remainingOf(ledger)) !== "" && carried !== undefined) {
     const placed = await placeContainer(context, home, carried, chests.all.map(({ x, y, z }) => ({ x, y, z })), ledger, why);
-    if (placed === "stopped") return { status: "stopped" };
+    if (placed === "stopped") return halted();
     placement = placed;
-    if (placed.at !== null && await depositAt(context, ledger, placed.at, why) === "stopped") return { status: "stopped" };
+    if (placed.at !== null && await depositAt(context, ledger, placed.at, why) === "stopped") return halted();
   }
-  return describeOutcome(ledger, placement, notes);
+  return { result: withSetDownWords(describeOutcome(ledger, placement, notes), ledger.inventory, target), moved: listItems(ledger.moved) !== "", tryBed: !ledger.interrupted, storedDetail: null };
 }

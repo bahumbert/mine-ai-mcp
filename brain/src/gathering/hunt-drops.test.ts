@@ -137,7 +137,7 @@ test("a combined refusal keeps the got lead and the refused mob inside the failu
 // Plan 2026-12-21-level6-c-review-fixes Task 9 (s10 S2): a source refusal is shared by its mob, except HUNT_DROP_NOT_GIVEN, the refusal of
 // one drop. Red on the old code: the DROP_NOT_GIVEN row (the old code shared every refusal by mob, so mutton was never hunted); the other rows are guards.
 for (const { code, error, calls, refused } of [
-  { code: "HUNT_DROP_NOT_GIVEN", error: "[HUNT_DROP_NOT_GIVEN] 2 sheep killed and none gave white_wool: a sheep always drops it, so the drops were not picked up (out of reach, despawned or taken). Look for them where the sheep died, or check the inventory is not full.", calls: ["white_wool", "mutton"], refused: ["white_wool"] },
+  { code: "HUNT_DROP_NOT_GIVEN", error: "[HUNT_DROP_NOT_GIVEN] 2 sheep killed and none gave white_wool: either these sheep were of another colour or kind (only some give white_wool), or the drops were not picked up: look where they died, then for other sheep, or use another item.", calls: ["white_wool", "mutton"], refused: ["white_wool"] },
   { code: "HUNT_TARGET_NOT_LOADED", error: "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
   { code: "HUNT_NO_SHIELD", error: "[HUNT_NO_SHIELD] Refused to go on: no shield remains after the hunt began; 0 of 4 carried.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
   { code: "HUNT_OUTMATCHED", error: "[HUNT_OUTMATCHED] Refused to go on: the selected sheep leaves a melee margin of unknown, under fight_margin 1; 0 of 4 carried.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },

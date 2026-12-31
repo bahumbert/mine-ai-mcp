@@ -1,6 +1,7 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
 import { describeMaterials } from "../building/blueprint.ts";
 import { chestNote, chestsHolding, planChestStops, takeFromChests, type ChestStop, type HeldStock } from "../gathering/chest-stock.ts";
+import { stalledRequest } from "../gathering/gather-action.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
@@ -84,10 +85,16 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
   const taking = await takeFromChests(context, stops, await ownStops(context, before, stops));
+  const took = taking.clauses.map((clause) => `${clause}; `).join("");
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
+  // A spent hold at a chest: the next leg or source would be refused the same way, so the fetch fails here, not as a refused source (plan 2026-12-28-fix-repeated-holds Task 2).
+  if (taking.held !== undefined && !await stillCarrying(context, targets)) {
+    const failed: SkillResult = { status: "failed", detail: `${took}${taking.held}` };
+    // A fetch for its own items wears what it gained, failed or not (as the gather's result below).
+    return purpose === undefined ? wearGained(context, before, failed) : failed;
+  }
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, stock, targets));
-  const took = taking.clauses.map((clause) => `${clause}; `).join("");
   // What was taken leads the detail and the chest left behind ends it, whatever else the step says between.
   const told = (result: SkillResult, away = ""): SkillResult => result.status === "stopped" ? result : { ...result, detail: `${took}${result.detail}${away}${note}` };
   // A fetch for a purpose leaves wearing to its caller; a fetch for its own items wears what it gained, done or failed (plan 2026-12-13-l6fix-armour T4).
@@ -255,14 +262,17 @@ async function fetchFrom(context: SkillContext, source: FoodSource, missing: num
   return fetchItems(context, items, { ...options, walksBack: false, foodLoop: true });
 }
 
-/** The walk to where the species was last seen (the open floor there, as a `go_to` of its place); null when it arrived. A walk that fails refuses that source. */
+/** The walk to where the species was last seen (the open floor there, as a `go_to` of its place); null when it arrived. A walk that fails refuses that source, except a spent hold (`stalledRequest`), which ends the fetch. */
 async function walkToKeptPlace(context: SkillContext, source: FoodSource): Promise<SkillResult | null> {
   const at = source.at!;
   context.heading?.({ x: at.x, z: at.z });
   try {
     const walked = await goTo(context, { skill: "go_to", x: Math.floor(at.x), z: Math.floor(at.z) }, `Walk to where the ${source.mob} was last seen.`, { startNote: false });
     if (walked.status === "stopped") return walked;
-    return walked.status === "failed" ? { status: "failed", sourceFailure: true, detail: `could not walk to where the ${source.mob} was last seen: ${walked.detail}` } : null;
+    if (walked.status !== "failed") return null;
+    const detail = `could not walk to where the ${source.mob} was last seen: ${walked.detail}`;
+    // A spent hold is no refusal of this place: the next source would be sent the same order (plan 2026-12-28-fix-repeated-holds Task 2).
+    return stalledRequest(walked.detail) ? { status: "failed", detail } : { status: "failed", sourceFailure: true, detail };
   } finally {
     context.heading?.(null);
   }

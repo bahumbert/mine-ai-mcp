@@ -15,7 +15,7 @@ const oneDecimal = (value: number) => Math.round(value * 10) / 10;
 
 /**
  * `{ armor: 0, toughness: 0 }` when every armour slot is empty, else the attributes' values to one decimal; null when a piece is worn and the server
- * told no armour attribute (a bot that joined wearing gear has none until its first armour change): unknown, not 0.
+ * told no armour attribute (the client shows an equipped piece before the attribute arrives; a rejoining bot was told its attribute, read 3 s after spawn, 2026-12-27; at the spawn instant unmeasured): unknown, not 0.
  */
 export function armourPoints(bot: Bot): { armor: number; toughness: number } | null {
   if (Object.values(wornArmour(bot)).every((item) => item === null)) return { armor: 0, toughness: 0 };

@@ -37,9 +37,9 @@ import { provenEndpoints } from "./endpoint-proof.js";
 import { PlanningStall } from "./planning-stall.js";
 import { searchFinishedEvent } from "./search-events.js";
 import { awaitLanding } from "./landing-wait.js";
+import { routeMayEndAt } from "../search/route-end.js";
 import {
-  blockKey,
-  blockLabel,
+  blockKey, blockLabel,
   blockPosition,
   samePosition,
   type BlockPosition,
@@ -57,6 +57,7 @@ import type {
   NavigationStatus,
   SearchReason,
 } from "./outcome.js";
+import { HurtingDrops } from "./hurting-drop.js";
 import { isHeld, type NavigationCalculationFailure, type NavigationSearchSettled } from "./process-events.js";
 import {
   type ActiveGoal,
@@ -138,9 +139,7 @@ export class NavigationRun {
    * taken here, where the scaffold count is read, and held for the search.
    */
   #policy: MovementPolicy;
-  #hurtingDropArmed = false;
-  readonly #hurtingSegments = new Set<string>();
-  readonly #hurtingDrops: { readonly blocks: number; readonly damage: number }[] = [];
+  readonly #drops: HurtingDrops;
   /** Whether the bot's own protected regions were opened to this run after a search found no route. */
   #ownRegionsOpened = false;
   readonly #farmland = new FarmlandLastResort();
@@ -151,6 +150,7 @@ export class NavigationRun {
   constructor(dependencies: NavigationRunDependencies) {
     this.context = dependencies.context;
     this.request = dependencies.request;
+    this.#drops = new HurtingDrops(dependencies.request);
     this.#policy = this.#snapshotPolicy(dependencies.request.policy);
     this.status = dependencies.status;
     this.release = dependencies.release;
@@ -429,6 +429,7 @@ export class NavigationRun {
         continue;
       }
       this.#farmland.planned(planning.plan, this.request.policy, this.context.world);
+      if (this.#drops.routeFound(planning.plan)) this.#policy = this.#snapshotPolicy(this.request.policy); // before the plan-ahead search reads it
       // Baritone plans its next segment while walking the current one, under a
       // budget several times the in-line one, precisely because a search that is
       // not holding up movement can afford to take longer. A partial segment is
@@ -598,7 +599,7 @@ export class NavigationRun {
   #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#drops.fingerprint}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
   }
   /**
    * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
@@ -666,7 +667,25 @@ export class NavigationRun {
               : { kind: "search_limit", search: update.evidence, limit: update.limit, ...after },
         };
       }
+      if (update.kind === "segment_ready" && this.#drops.owesLandingCheck(update.evidence.queued, update.plan)) {
+        const pit = await this.#landsInPit(goal, update.plan, observation, signal);
+        if (signal.aborted) return { kind: "stopped" }; // a cancel during the check: the drop is not walked
+        if (pit) return { kind: "calculation_failed", observation, failure: this.#drops.consentedFrom };
+      }
       return { kind: "plan", plan: update.plan, plannedGoal: goal, latestGoal: judged.latestGoal };
+    }
+  }
+  /** Whether a drop's landing is a pit: a search from it that admits no drop stays held there and sees no drop further down. */
+  async #landsInPit(goal: ActiveGoal, plan: RoutePlan, observation: NavigationObservation, signal: AbortSignal): Promise<boolean> {
+    const policy = this.#policy;
+    this.#policy = Object.freeze({ ...policy, hurtingDrop: { budget: 0, rule: policy.hurtingDrop!.rule } });
+    try {
+      const node: PlanningNode = { ...plan.endNode, hurtDrops: 0 }, ahead = { effects: plan.steps.flatMap((step) => step.effects) };
+      const started = this.#beginSearch(goal, node, "segment_continuation", this.context.stepField?.() ?? null, null, ahead, observation);
+      const answer = await this.#advanceSearch(started, goal, node, observation, signal, ahead);
+      return answer.kind === "calculation_failed" && isHeld(answer.failure) && !this.#drops.hasWayDown(plan, answer.failure.search.refusedDrop);
+    } finally {
+      this.#policy = policy;
     }
   }
   /** Give cancellation and fresh world observations a turn before asking an admission for an inline proof. */
@@ -841,8 +860,8 @@ export class NavigationRun {
       passages: this.#passages,
       allowDoors: this.#policy.allowDoors,
       allowSprinting: this.#policy.allowSprinting,
-      hurtingDropNow: this.request.policy.hurtingDropNow,
-      hurtingDropLanded: receipt => this.#noteHurtingLanding(receipt),
+      hurtingDropNow: this.#drops.reader,
+      hurtingDropLanded: receipt => { this.#drops.landed(receipt); this.#relaxedRulesUsed.noteExecutedHurtingDrop(); },
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
       plan,
       stepStarted: (step) => this.#onStepStarted(plan, step),
@@ -892,7 +911,7 @@ export class NavigationRun {
     this.#farmland.standsAt(arrival);
     const revised = this.#resolveGoal(this.context.bot.observe(), arrival);
     if (revised.kind === "invalid") return "goal_revised";
-    if (revised.goal.isSatisfied(revised.node, this.context.world)) return "goal_satisfied";
+    if (routeMayEndAt(revised.goal, revised.node, this.context.world, step.from)) return "goal_satisfied";
     if (goalRevisesRoute(goal, revised.goal, plan, revised.node, this.context.world)) return "goal_revised";
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);
@@ -1012,7 +1031,10 @@ export class NavigationRun {
       this.#relaxStyleRules();
       return { kind: "retry", reason: "calculation_failure" };
     }
-    if (!this.request.onCalculationFailure) return this.#retryHurtingDrop(failure, observation);
+    if (!this.request.onCalculationFailure) {
+      const drop = this.#drops.judge(failure, observation);
+      return drop.kind === "retry" ? { kind: "retry", reason: "calculation_failure" } : { kind: "outcome", outcome: this.#failed(drop.failure) };
+    }
     const result = await this.request.onCalculationFailure({
       failure,
       observation,
@@ -1036,37 +1058,15 @@ export class NavigationRun {
     this.#events.emit({ kind: "own_regions_opened", start: { x: at.x, y: at.y, z: at.z } });
     return true;
   }
-  /** Arm once from an unchanged physical segment, after ordinary policy and process alternatives have ended. */
-  #retryHurtingDrop(failure: NavigationCalculationFailure, observation: NavigationObservation): PlanningResult {
-    if (failure.kind !== "no_path") return { kind: "outcome", outcome: this.#failed(failure) };
-    const snapshot = this.request.policy.hurtingDropNow?.();
-    if (this.#hurtingDropArmed && snapshot) return { kind: "outcome", outcome: this.#failed({ ...failure,
-      ...(failure.search.refusedDrop && { refusedDrop: failure.search.refusedDrop }),
-      health: snapshot.health, criticalHealth: snapshot.criticalHealth }) };
-    const key = `${blockKey(navigationFeet(observation.position, true))}|${observation.worldRevision}|${observation.resourceRevision}`;
-    if (this.request.escape && snapshot?.budget != null && !this.#hurtingSegments.has(key) && (typeof this.request.hurtingDropRetry === "function" ? this.request.hurtingDropRetry({ held: isHeld(failure) }) : this.request.hurtingDropRetry !== false)) {
-      this.#hurtingSegments.add(key);
-      this.#hurtingDropArmed = true;
-      return { kind: "retry", reason: "calculation_failure" };
-    }
-    return { kind: "outcome", outcome: this.#failed(failure) };
-  }
-  /** A confirmed landing spends this segment's admission; every later search reads the new body. */
-  #noteHurtingLanding(receipt: { readonly blocks: number; readonly damage: number }): void {
-    this.#hurtingDrops.push(receipt);
-    this.#relaxedRulesUsed.noteExecutedHurtingDrop();
-    this.#hurtingDropArmed = false;
-  }
   /** The request's policy as one search reads it, with the escape's relaxations applied on top. */
   #snapshotPolicy(policy: MovementPolicy): MovementPolicy {
     const failedEdges = this.context.failedEdges;
     const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
     const guarded = this.request.supportedWalkGuard !== undefined;
-    const hurting = this.#hurtingDropArmed ? policy.hurtingDropNow?.() : undefined;
     const snapshot = Object.freeze<MovementPolicy>({
       ...base,
       ...(this.#farmland.open && { noLandingOn: new Set<number>() }),
-      hurtingDrop: hurting?.budget != null ? { budget: hurting.budget, rule: hurting.rule } : null,
+      hurtingDrop: this.#drops.forSearch(),
       ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
       ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
         if (guarded && kind !== "walk") return { kind: "prohibited", reason: "The guarded route requires a supported walk." };
@@ -1105,7 +1105,7 @@ export class NavigationRun {
       goalRevision: this.#goalRevision,
       escapeRelaxed: this.#relaxedRulesUsed.rules,
       ...this.#farmland.evidence(this.context.bot.observe()),
-      ...(this.#hurtingDrops.length > 0 && { hurtingDrops: [...this.#hurtingDrops] }),
+      ...(this.#drops.landings.length > 0 && { hurtingDrops: [...this.#drops.landings] }),
       ...this.#counters,
       movementAttempts: { ...this.#counters.movementAttempts },
       // Provisional: `execute` measures this again once cleanup has run.

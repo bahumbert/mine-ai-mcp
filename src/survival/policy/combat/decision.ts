@@ -84,6 +84,11 @@ export function shellBuildable(facts: CombatDecisionFacts): boolean {
   return facts.shelter === undefined || facts.shelter.closes;
 }
 
+/** A protective hold of this cell is spent (`answeredResponses` names it): a protective cover is no answer here again. */
+function spentHold(facts: CombatDecisionFacts): boolean {
+  return facts.answered.has("protective_hold");
+}
+
 /**
  * Why the estimate refused a hide the stance permits, else null: the words the model reads beside the old order's
  * answer (`; no shelter: <why>`). A stance with no hide permitted refused nothing, so it says nothing.
@@ -165,6 +170,12 @@ export function combatResponseExclusions(
   };
   const policy = facts.policy;
   const refusal = shellRefusal(facts);
+  // A spent hold refuses the hide only where nothing heals (`decideAutomaticCombat`), so its receipt names it only then.
+  const spent = spentHold(facts) && !facts.recoveryAvailable ? entries.get("protective_hold") : undefined;
+  // With no recovery source the default stance refuses the healing hide, yet cover stays permitted: a spent hold is what refuses it.
+  const spentCover: ResponseExclusion = spent !== undefined && facts.protectiveHideAllowed === true
+    ? answered("hide", { kind: "answered", entry: spent })
+    : { kind: "missing_equipment", item: "food or an observed source of regeneration" };
   const hide: ResponseExclusion =
     policy.hide === "never"
       ? { kind: "prohibited", field: "hide" }
@@ -173,8 +184,8 @@ export function combatResponseExclusions(
         : refusal !== null
           ? { kind: "missing_equipment", item: refusal }
         : !facts.hideAllowed
-          ? { kind: "missing_equipment", item: "food or an observed source of regeneration" }
-          : answered("hide", answered("recovery", unavailable));
+          ? answered("hide", spentCover)
+          : answered("hide", spent !== undefined ? { kind: "answered", entry: spent } : answered("recovery", unavailable));
   const fight: ResponseExclusion =
     !policy.melee && !policy.bow ? { kind: "prohibited", field: "melee,bow" } : answered("fight", unavailable);
   // A spent second flight vetoes withdrawal first (`withdraw`), so its entry names the physical `evade` exclusion.
@@ -387,11 +398,12 @@ function exposedToShooters(facts: CombatDecisionFacts, reachMatters: boolean): b
  * everything else, so the preserved order decides exactly as before P4-26: cover not permitted or already answered
  * withdraws as that order does, and a melee contact (a contact in reach, no shooter) is the rejected D4 class.
  * From combat a2 v2 a recovery source whose recovery is answered is no source either: the bot cannot heal in that cell
- * as one with no food, and an answered recovery is no protective guard.
+ * as one with no food, and an answered recovery is no protective guard. A spent protective hold in this cell (`spentHold`)
+ * is no cover either: the cell has been hidden in, and its hold answered, so the decision flees or fights there instead.
  */
 function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThreat[]): HostileDirective | null {
   const cannotHeal = !facts.recoveryAvailable || ((facts.a2DecisionVersion ?? 0) >= 2 && facts.answered.has("recovery"));
-  if (facts.p426DecisionVersion !== 1 || !cannotHeal || !shellBuildable(facts)) return null;
+  if (facts.p426DecisionVersion !== 1 || !cannotHeal || !shellBuildable(facts) || spentHold(facts)) return null;
   return shooterCoverClass(facts) && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
     ? { kind: "hide", threats, reason: "cover" }
     : null;
@@ -401,7 +413,9 @@ function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThr
 function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<CombatPurpose, { kind: "automatic" }>, threats: readonly HostileThreat[]): HostileDirective {
   const { policy, contacts, health, answered, assessment } = facts;
   const evade = (reason: EvadeReason) => withdraw(facts, purpose, threats, reason);
-  const hideAvailable = facts.hideAllowed && !answered.has("hide") && shellBuildable(facts);
+  // A spent protective hold with no recovery source leaves no hide here: the hide would be protective cover again.
+  const hideAvailable = facts.hideAllowed && !answered.has("hide") && shellBuildable(facts) &&
+    !(spentHold(facts) && !facts.recoveryAvailable);
   const hurtBadly = health < policy.critical_health;
   if (!(hurtBadly ? threats.length > 0 : contacts.some((threat) => threat.inContact))) return { kind: "none" };
   if (hurtBadly) {

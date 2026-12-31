@@ -201,4 +201,6 @@ test("discovery agrees with execution ownership and publishes the async inputs",
   ]) assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, true, lifetime.kind);
   for (const lifetime of [{ kind: "unknown" }, { kind: "standing", duration_ms: 1_000 }])
     assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, false);
+  const keep = [{ item: "bread", count: 2 }];
+  assert.equal(tool.inputSchema.safeParse({ ...input, changes: { food: { keep } }, lifetime: { kind: "session" } }).success, true);
 });

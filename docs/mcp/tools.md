@@ -57,38 +57,14 @@ restores every default. `expected_revision` comes from `survivalPolicy` in any
 reply, and every edit carries a `reason` in the model's own words, kept beside
 the override and in the policy's history. Lifetimes are the connected
 `session`, the named active `encounter`, an `until` health or carried-item
-condition, `for` a fixed duration, or `standing`. Standing overrides survive
-death and dimension changes until the model changes, clears or resets them,
-or the bot disconnects. Death and dimension change clear every other lifetime
-and end the encounter; normal actions never touch overrides.
+condition, or `for` a fixed duration. Death, dimension change and disconnect
+restore defaults; normal actions never touch overrides.
 
 Changing policy awaits affected physical cleanup. Prohibiting hiding releases
 its hold but leaves the shelter in place. Other permitted defence can continue;
 fire, breath, and footing reflexes remain independent. See the
 [policy contract](../../src/survival/policy/contract.ts) and the
 [survival policy guide](../survival/survival-policy.md).
-
-`combat.fight_margin` (default `1.5`, finite range `0`–`10`) is the minimum
-melee advantage for an automatic fight: effective health divided by the
-estimated health lost while clearing the contacts. Below it the bot evades
-as `outmatched`. A usable permitted bow bypasses this melee estimate while
-no contact is in melee reach. A hunt's quarry and immediate contact defence
-keep their own rules. After an answered evade, the bot hides if possible or
-defends in reach. Explosive contacts use measured explosion data: a weapon no
-stronger than bare hands, or multiple explosives without a permitted usable
-ranged weapon, trigger `explosive`. The interruption explains the estimate;
-completed combat notifications show the margin, threshold and carried weapon.
-
-`combat.prefer_ranged` defaults to `false`. In an admitted fight, `true` uses a
-permitted bow and arrows outside melee reach and seeks a clear standing firing
-line. Contact still uses melee; losing or reserving the arrows, or prohibiting
-`combat.bow`, restores the ordinary melee approach. `false` keeps the existing
-selection, including bows beyond six blocks and against ranged attackers.
-This preference does not change which threats admit an automatic response.
-
-`combat.guard_min_health` sets the health below which stationary projectile
-guard is refused. It accepts `0`–`20` or `null` (the default), which follows
-the policy's `combat.critical_health`. At `0` health alone never refuses guard.
 
 `navigation.hostile_avoidance_multiplier` scales capped hostile proximity
 costs during ordinary navigation and evasion: `1` is normal, `2` doubles the
@@ -97,28 +73,6 @@ nonnegative numbers. Species radii, critical-health exposure cost and engagement
 decisions stay unchanged; deliberate combat approaches remain exempt. Each
 route search reads the current value; an edit does not force an existing route
 to replan. Use the usual lifetimes to make caution temporary.
-
-`navigation.dig_straight_down` (default `true`) lets a route dig the block
-beneath the bot's own feet and descend in its own column. Set it to `false` and
-every route the bot plans (`navigate`, `collect_block`, `build_structure`,
-automatic responses) descends only by digging a staircase, so the bot never
-opens a shaft it could fall through into a cave. It does not change which
-target blocks an action breaks. Setting only this field leaves every other
-override in place:
-
-```json
-{
-  "operation": "set",
-  "expected_revision": "<current survivalPolicy.revision>",
-  "changes": { "navigation": { "dig_straight_down": false } },
-  "lifetime": { "kind": "session" },
-  "reason": "Never dig straight down"
-}
-```
-
-Like every override it ends on death, dimension change or disconnect; read it
-back from `survivalPolicy.effective.navigation` in any reply or from
-`view_status` `mobility.digStraightDown`.
 
 `navigation.scaffold_blocks` is an ordered list of at most 16 registered block
 item names used by automatic navigation, footing, fire escape, blast barriers,
@@ -136,47 +90,6 @@ health is below 10 while hunger is under the regeneration bar of 18. Set
 names the floor it is waiting for. Explicit `eat_food` requests are never
 affected.
 
-## Tools that fight another player
-
-### `fight_player`
-
-Fights one named player or bot through the same combat controller the reflexes
-use, and stops on an end condition the caller passes. The player must be loaded
-within 8 blocks (`[FIGHT_TARGET_FAR]` and `[FIGHT_TARGET_NOT_LOADED]` refuse
-without marking anyone; the tool never walks to them, so use `go_to_player`
-first). Starting a fight marks the player as a foe: from then on, if they hit the
-bot, the bot's own reflexes hit back, until `call_off_fight` drops the mark or
-the bot dies. A reflex never attacks a marked player who has not hit the bot, and
-never a player who is not marked.
-
-```json
-{ "player": "Rival", "stop_when": { "hits_landed": 3, "my_health_at_most": 8, "game_seconds": 60 } }
-```
-
-Every `stop_when` field is optional and the fight ends at the first that holds
-(`outcome: goal_met`, `met` names it): `target_farther_than` (blocks, 3 to 64; a gap the fight's own hits made does not
-count, nor does a player still in reach; a player who logs out or leaves ends the fight as `target_lost`), `my_health_at_most`, `target_health_at_most` (their health as the
-bot sees it), `hits_landed` (server-confirmed hits during this fight) and
-`game_seconds` (world time, 20 ticks a second at any server speed; it ends once at
-least that long has passed, up to one more second, the world clock's step). The health floor comes first:
-below `combat.engage_min_health` the controller recovers before it swings, so a
-`my_health_at_most` under the floor ends the fight as `too_hurt`.
-
-Outcomes: `goal_met`, `target_died`, `target_lost`, `called_off`, `bot_died`,
-`too_hurt`, `no_damage`, `no_hit`, `unreachable`, `interrupted`, `failed`. The
-result carries hits landed and taken, swings, both healths and whether the mark
-stays. A fight that ends any way except `called_off` or the bot's death keeps the mark.
-`no_damage` (swings, and no hit on them in the whole fight) is remembered for that player and
-a repeat is refused with `[FIGHT_NO_DAMAGE]` until a hit by a player is seen on
-them, they leave or die, or the bot reconnects.
-
-### `call_off_fight`
-
-Drops a player's foe mark and ends a running `fight_player` against them as
-`called_off`. It is a control action, so it runs while `fight_player` holds the
-body. The result has `wasMarked` and `fightEnded`; both false changes nothing.
-After it a hit from that player wakes only the brain.
-
 ## Tools that observe the bot and world
 
 ### `view_status`
@@ -184,60 +97,13 @@ After it a hit from that player wakes only the brain.
 Use `view_status` to obtain an instantaneous snapshot of the bot's live
 state before planning or after physical execution. It accepts no tool-specific
 arguments. Success proves the bot sampled its vitals, world time, exact
-position, compass heading, carried items (each carried food with the hunger points and saturation one
-restores, from game data, and the cooked form it smelts into with its hunger points; the raw-food rule of the
-survival policy in force), best tool/armour (item, rank in its family, durability), and nearby entities, while refreshing
+position, compass heading, carried items, best tool/armour tiers, and nearby entities, while refreshing
 the `bot_status`, `bot_inventory`, and `bot_tools` tables in SQLite. Nearby entities are the
 players online, the hostiles the combat policy counts within sixteen blocks, every
 loaded dropped item nearest first (up to sixteen), and a summary of every loaded mob
-species with its count, whether it is in the game's hostile category (the one `collect_mob_drop` refuses without
-a shield), and the nearest one's entity ID, distance and position, at any distance. A grown, not hostile animal species
-carries `breedable` (the food item, how many the bot carries, and how many grown ones are free to breed within sixteen blocks)
-when the bot holds two or more of its food and two or more such ones stand free. `protected` counts how many of a species stand inside another owner's region or one of the bot's own built boxes (its own plots do not count; leads and hunts without region_id leave them), and `free` gives the nearest one of that species outside those areas, set only when `protected` is set and some are not. Defined in
+species with its count and the nearest one's entity ID, distance and position, at any
+distance. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
-
-`situation.inCave` is a fresh observation at the bot's floored feet: `true` in a
-cave, `false` outside, or `null` when unloaded cells or the 512-block-read budget
-prevent classification. It does not wait for the runtime's five-second
-`cave_entered` / `cave_left` history sampler; every status call gets a fresh budget.
-
-`situation.foes` lists the players the bot has marked with `fight_player`, loaded or not; the text prints them as
-"Fighting (marked)" and leaves the line out when there are none.
-
-Each nearby hostile's `threat` gives estimated damage per hit, hits to kill the bot and hits the bot needs,
-and whether it explodes. `nearby.fight` is null with no nearby hostiles; otherwise it reports the best carried
-melee weapon, margin, estimated health lost and ticks to clear damaging contacts, ticks to die, current
-`fightMargin`, effective health including absorption, and the combat data source. A null margin or damage
-means it could not be priced, not that a threat is safe. `unknownMelee` marks varying melee damage with no observed hit;
-an unknown contact makes the combined margin unknown and refuses automatic melee engagement. The totals include damaging contacts within contact
-range or observed attacking, not explosives; observed hits override attribute damage when available.
-
-Every inventory stack carries `families` (sorted, empty when none): the item's
-kinds such as `sword`, `pickaxe`, `helmet`, `food` or `bed`, taken from the
-server's tags, else the tags shipped for the bot's version, plus the vanilla
-override of items no tag groups. The result's `item_families` says which:
-`{ source: "server" | "shipped" | "none", version, overrides }`, and the text
-prints it as "Item families: server tags (1.21.4) + override minecraft". The
-same data is in `bot_inventory.families` (JSON array) and
-`bot_status.item_families_json`.
-
-The condition facts (plan p4-03) are read in the game, never advice. `vitals.armour` and
-`vitals.armourToughness` are the server's armour points (0 with no piece worn, null when a piece is worn and
-the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, `feet`) with the item or null;
-`armourCarried` lists the armour pieces carried in the inventory and hotbar, not worn, summed per item with the
-slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
-the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
-now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
-`gearOutclassed` names the carried or worn tools, weapons and armour the bot has no use for one more of: a better piece of the same family is held, or two as good are. Wear is not read. `gearOutclassedHeld` gives the same kinds, each with `betterHeld` (a better piece is held) and `asGood` (the pieces of its family as good as it, itself counted).
-`gearCraftable` lists the best improvement per slot craftable from carried items, with `table` true when a crafting
-table is needed and none is carried. Slots are planned independently and may require the same ingredients. `toolUpgrade` adds `ready` (the next tier can be crafted now), `table` (a crafting table is needed and none is carried) and `missing` (the item and count the plan still lacks; `[]` when ready).
-`light` is the
-sky and block light at the feet and, when the feet are below full sky light, `openSkyAbove`, the blocks up to the first cell of
-full sky light; each is null where the client holds no light data (never 0 for unknown). `combat` is the fight
-reflex's gear: `melee` (null: bare hands), the best `bow` with or without arrows, the `arrows` carried and the
-`shield`, and `exposure`, the share of fight risk left by its gear (0.15–1; 1 means no gear). `rangedItems` names the first registry bow and arrow with a recipe consuming no item of its own family; either is null when none exists. `respawn` is the bed slept in this session, else where the bot last respawned after a death, else the world spawn,
-with its distance (null in another dimension). The last respawn after a death is an observation, not a promise of the next respawn.
-The text carries the other condition facts as one `Condition facts:` line under the best tools; exposure is in the structured result.
 
 The `mobility` section answers what the carried inventory unlocks, which the
 stack list alone does not say: a route falls at most three blocks unassisted,
@@ -250,9 +116,7 @@ The rendered section is deliberately two lines, because it renders on every
 status read: an available movement costs only its count, and the consequence
 is spelled out just where something is lost — `no_water_bucket`, or
 `water_evaporates_here` in the Nether, or `policy_disabled` when `bucket_drops`
-or `bucket_fall_save` is switched off in the survival policy. A third line
-appears only when `dig_straight_down` is switched off, saying routes descend by
-staircase. The structured
+or `bucket_fall_save` is switched off in the survival policy. The structured
 `mobility` field carries the full detail either way. These are the planner's
 standing limits, not a claim about the terrain: an available drop still needs
 a safe landing under it.
@@ -272,22 +136,13 @@ dragon or crystals have been killed.
 ### `view_blocks`
 
 Use `view_blocks` to read blocks without moving. `find` names up to
-eight block kinds (block names, or block tags: `logs` is the natural logs) and lists, for each, the nearest matches across every loaded
+eight block kinds and lists, for each, the nearest matches across every loaded
 chunk with their distance and the blocks above and below; the count found is
-reported whatever the `limit`, which defaults to twelve per name, up to a thousand (`more` says there are
-more: counting every stone loaded once stalled the runtime). `box` reads every cell
+reported whatever the `limit`, which defaults to twelve per name. `box` reads every cell
 of a small box around a point, drawn as one grid per layer with a legend, up to
-nine across and seven high, with `kinds`: for each block name in the box, the tool class it is mined with
-(its game-data `mineable/<tool>` material: pickaxe, shovel, axe, hoe, or none) and whether it is solid. `cells`
-reads exact cells. `kinds` describes named blocks from game data alone: tool class, solidity, the tools without
-which they drop nothing, and the game's block tags they belong to (`logs`, `crops`, `mineable/axe`...), extracted
-from the server jar per version (`src/world/data/block-tags/`). Every block is reported
+nine across and seven high. `cells` reads exact cells. Every block is reported
 with its name and whether it is solid, open, or liquid, and a liquid's source or
-flowing level; a gate, door or trapdoor also carries `open` (true or false; the key is
-absent for any other block, an unloaded cell or an older runtime); the text reply says `opened` or `shut` beside
-the shape (a gate is `solid` in the game data either way). `surface` reads, per column of an area up to 64 by 64,
-`[groundY, surfaceY, topY, flags]`: the feet levels of its ground and of its water or lava top, the top cell of the column,
-and its wet, lava and tree flags; `null` where the chunk is not loaded or has no height hint. Success proves the report came from the live loaded world; a
+flowing level. Success proves the report came from the live loaded world; a
 name Minecraft has no block for fails the read. Defined in
 [src/actions/view-blocks/contract.ts](../../src/actions/view-blocks/contract.ts).
 
@@ -325,118 +180,15 @@ returned event ID. It remains available during foreground execution; its event
 cursor is independent of foreground result retrieval. Defined in
 [src/actions/read-recent-events/contract.ts](../../src/actions/read-recent-events/contract.ts).
 
-### `place_sign`
-
-Place one carried sign at integer `x`, `y`, `z`, with its front toward `facing`
-(`north`, `south`, `east`, or `west`). `attach` defaults to `ground`; `wall`
-uses the full supporting block behind the text. `sign_item` selects a carried
-registry member of the sign family, otherwise the first carried member is used.
-Supply `lines` with one to four strings, each at most 45 characters without CR
-or LF; omitted lines become empty strings.
-
-The action waits for the server's editor permission before writing and confirms
-the four front lines from a new block entity answer. Its `sign` evidence gives
-the target, observed block and lines, requested facing and attachment, `placed`,
-and `confirmed`. A placed sign without confirmed text returns `partial`
-`PLACE_SIGN_TEXT_UNCONFIRMED`; read it before deciding what to do next. Missing
-items list the family's `members`. Occupied cells return `existing` (including
-front and back lines for a sign). With `fill_blank: true`, an existing sign known
-blank on both sides is opened with one click and filled without using a sign item;
-its evidence has `placed: false`. Text on either side refuses with `CELL_TAKEN`.
-Unknown text refuses with `PLACE_SIGN_TEXT_UNKNOWN`; no editor after the click
-returns `PLACE_SIGN_NO_EDITOR`. A cut preserves the one-click budget, and an
-unconfirmed edit is read back before another write is considered.
-Unloaded targets, missing support and foreign protected regions refuse placement.
-
-### `read_signs`
-
-Read one loaded cell with all of `x`, `y`, and `z`, or scan nearby loaded signs with `max_distance` (1–64, default 16) and `limit` (1–32, default 16). Each reading includes the block, position, four front and back lines, and `known`, which is false when the sign's text has not loaded. An unloaded cell is refused.
-
-### `view_protected_regions`
-
-List the protected regions this bot's digging and building respect, in its current dimension, near a point: all of `x`, `y` and `z`, or none for the bot's block. `radius` (1–1024, default 128) is the horizontal distance from the point to a region's nearest side; `peers_only: true` lists only other bots' regions. Each row gives `regionId`, `dimension`, `min`, `max`, `owner`, `label`, `heldBy` (the bot that stored it) and `peer`. An own region carries the id `unprotect_region` takes; another bot's region of this world has `peer: true` and `regionId: null`, since its id belongs to that bot's data. Rows come nearest first, own before peer at equal distance, at most 200; `truncated` is true when more were near. Read-only; it runs beside the foreground action and always succeeds.
-
-### `view_item_family`
-
-Use `view_item_family` with `family` (an item family such as `sign`) to list its `members` in registry order. The result includes the requested `family` and does not change the world.
-
-### `view_animals`
-
-Use `view_animals` with `min` and `max` (cell corners, inclusive) and an optional `margin` (0-16 cells) to count the farm animals in a box. The result is `loaded` (whether every chunk column of the box and its margin is loaded, and the box's farthest corner, margin included, is within 32 blocks of the bot) and `groups`: one entry per animal name and age (`adult`, `young` or `unknown`) with `inside` (inside the box grown by half a block on x and z, a fence's centre line, and within its height) and `near` (feet in the margin around it). A box wider than 32 cells on a side or more than 16384 cells in volume is refused with `VIEW_ANIMALS_TOO_LARGE`; reversed corners are refused with `VIEW_ANIMALS_REVERSED`. An animal whose age flag has not arrived yet reads as `adult`. The read does not change the world. Defined in
-[src/actions/view-animals/contract.ts](../../src/actions/view-animals/contract.ts).
-
 ### `view_crafting_requirements`
 
 Use `view_crafting_requirements` to evaluate a recipe tree before
 attempting to craft items. The argument is `items`, an array of requested item
 names and counts. Success proves the planner analyzed available inventory,
 determined required intermediary steps, identified missing leaf ingredients, and
-checked whether a crafting table is needed, without modifying inventory.
-The optional `avoid` array softly penalizes missing leaf units before seen evidence
-and `prefer`; it does not assert that a material is absent. Carried units remain
-usable, and when all alternatives need avoided leaves the best concrete unmet plan
-is still returned. A `planner_failed` or `uncraftable` plan names `ingredients`: the ingredients
-of the recipes it could not plan, in recipe order (absent when there are none). Defined in
+checked whether a crafting table is needed, without modifying inventory. Defined
+in
 [src/actions/view-crafting-requirements/contract.ts](../../src/actions/view-crafting-requirements/contract.ts).
-
-### `view_smelting_recipes`
-
-Use `view_smelting_recipes` to learn what a furnace makes before smelting with
-`smelt_item`. The argument is `items`, 1 to 16 item names looked up as furnace
-outputs. Success reports, per item, the recipes that make it (any one of their
-`inputs` cooks into `count` of the item, in `cookingTicks`; none when no furnace
-makes it) and every furnace fuel with how many items one of it smelts. Recipes
-come from the game's own data: `src/world/data/smelting/<version>.json`,
-generated from the vanilla server jar by `src/world/smelting-extract.ts` (tags
-resolved); a server newer than every shipped file uses the nearest older one
-(`dataVersion` says which). Fuel values are the game's hard-coded burn times.
-`[UNKNOWN_SMELT_ITEMS]` names items Minecraft does not have;
-`[SMELTING_DATA_UNAVAILABLE]` means no data ships for this version or any older
-one. Reads nothing in the world. Defined in
-[src/actions/view-smelting-recipes/contract.ts](../../src/actions/view-smelting-recipes/contract.ts).
-
-### `view_block_drops`
-
-Use `view_block_drops` to learn where an item comes from before gathering it,
-or what a block drops. The arguments are `items`, `blocks`, `mobs` and `names`,
-up to 16 names each, at least one name in all four, and `foods` (`true`, alone or with the others).
-`foods` lists every food the automatic eaters may choose (the `food` family, not `avoided_food`), best
-points first: per food its `points` (the registry's food points) and `cooksInto` (the cooked form smelting
-gives, with its points; null when none). The text names each food with its points and cooked form. Success reports, per item, the blocks an
-ordinary break by hand gathers it from, each with `chance` (how often one break
-yields it, at no fortune) and `planted` (the block is a crop the item grows
-into, such as wheat for wheat seeds, listed after the wild sources), and the
-`mobs` that drop it when killed, each with `chance` and `hostile` (the game's
-hostile category: a fight, not a hunt), from the entity loot tables
-(`src/world/data/mob-drops/<version>.json`, `src/world/mob-drops-extract.ts`;
-conditions on the kill, such as a player kill or a fire, are left out); and per
-block, every drop in loot order with the `tool` it needs (`silk_touch`,
-`shears`, `shears or silk_touch`, or an item) and the block `state` it needs
-(a crop's ripe `age`). Drops come from the game's own loot tables:
-`src/world/data/block-drops/<version>.json`, generated from the vanilla server
-jar by `src/world/block-drops-extract.ts`; a server newer than every shipped
-file uses the nearest older one, an older patch of the same minor version the
-nearest newer one (`dataVersion` says which). `collect_block`
-reads the same data for the item a break yields and how many breaks a request
-may take. `[UNKNOWN_DROP_NAMES]` names what Minecraft does not have;
-`[DROP_DATA_UNAVAILABLE]` means no data ships for this version or any older
-one. `mobs` gives, per mob, what it `eats` to breed (the items of its food tag in registry order; null when the game has no food tag), what it `tempts` (the items that make it follow when held: its `<kind>_tempt_items` tag in registry order when the game has one, else its food tag; null when neither), whether it spawns in the bot's dimension (`spawnsInDimension`,
-a boolean), how many are `loaded` now, and (when none are loaded) its kept `sightings`
-places, newest first; also `hostile`, `spawnData` (whether this version ships spawn data),
-`biomes` (the biome spawner lists it is in, in this dimension), `elsewhere` (the other
-dimensions it spawns in), `explored` (the nearest explored chunk of one of those
-biomes, from the frontier) and `fight` (the species melee margin, when priced). Each
-mob also lists its `drops`, in the data's order (by item name): `item`, `chance` and `food` (the food points the
-registry gives the item, null when it is no food); the mob's text line names food first, at
-most 5, then `and N more`. The `mobs` entries have no per-item `chance`. `names` tells, per word, whether it is a `block`, `item`,
-`mob`, `creature` (a mob whose game category ends in ` mobs`),
-or `biome` of this version, with the biome's `biomeDimension` and
-`biomeCategory`; a word that is none of them lists its `closest` Minecraft
-names. The blocks part reads only the game data; an item's `mobs` read what
-`mobs` reads (loaded entities, sightings, the frontier and the bot's gear); `names`
-reads the server's biome names and the game data (biome dimension, category, closest
-names). Defined in
-[src/actions/view-block-drops/contract.ts](../../src/actions/view-block-drops/contract.ts).
 
 ## Notes
 
@@ -446,8 +198,7 @@ Save one `note` with required `context` explaining the motivation and circumstan
 for remembering it. The host adds the bot identity, UTC `rememberedAt`, dimension,
 feet position, and `worldAgeTicks`. Each call appends a note to `main.notes` in the
 current world's bot data. Notes survive restarts when bot-data storage is persistent.
-Saving uses the foreground task slot. A save cancelled before the store answered
-returns `cancelled` with `note: null`: the note may have been saved. Defined in
+Saving uses the foreground task slot. Defined in
 [src/actions/note-save/contract.ts](../../src/actions/note-save/contract.ts).
 
 `worldAgeTicks` is the latest server-reported world age, not time of day or personal
@@ -464,66 +215,6 @@ no automatic expiry. For older notes or different filters, query `main.notes` wi
 `query_bot_data`. Defined in
 [src/actions/note-read/contract.ts](../../src/actions/note-read/contract.ts).
 
-### `note_delete`
-
-Delete this bot's own notes by id (`note_ids`, 1 to 500 positive integers, from
-`note_read` or `main.notes`). Another bot's notes are never deleted: ids that are not
-this bot's, or no longer exist, come back in `notDeleted`, the rest in `deleted`.
-Deleting cannot be undone and uses the foreground task slot. A delete cancelled before
-the store answered returns `cancelled` with both lists empty: the notes may have been
-deleted. Defined in
-[src/actions/note-delete/contract.ts](../../src/actions/note-delete/contract.ts).
-
-### `memory_save`
-
-Save one structured memory: `kind` (lowercase letters, digits and underscores, the caller's own word),
-optional `subject` (what it is about within its kind, up to 200 characters), `version` (the caller's version of its
-`data` shape, 1 or more), `data` (a JSON object, at most 16 KiB), `note` (one sentence for people, 1 to 2000
-characters) and `replace` (default false). The host adds the bot identity, UTC `savedAt`, dimension, feet position
-and `worldAgeTicks`. With `replace: true`, this bot's older memories of the same kind and subject are deleted in the
-same write and counted in `replaced`, so an update cannot lose the memory. The runtime knows no kinds: it stores what
-it is given in `main.memories`. Runs beside the foreground action. Defined in
-[src/actions/memory-save/contract.ts](../../src/actions/memory-save/contract.ts).
-
-### `memory_forget`
-
-Delete this bot's own memories by id (`memory_ids`, 1 to 500 positive integers, from `main.memories`). Another bot's
-memories are never deleted: ids that are not this bot's, or no longer exist, come back in `notForgotten`, the rest in
-`forgotten`. Forgetting cannot be undone. Runs beside the foreground action. Defined in
-[src/actions/memory-forget/contract.ts](../../src/actions/memory-forget/contract.ts).
-
-### `protect_region`
-
-Protect a box of blocks in the current dimension from this bot's own digging and
-scaffolding: every route refuses to break or place a block inside it, `collect_block`
-never takes a block inside it (the refusal reason names the region), and walking
-through and opening doors stay allowed. Give `corner_a` and `corner_b`, or `center`
-and `radius` (0-31), or a `plot`: `kind` home, farm or pen, and `center`; the plot's box
-follows from the kind, except that a home may add `small: true` for a 9 x 9 plot round its door instead of 21 x 21. A box may name a `land` (the region id of its plot): it is built
-on that land and must lie in its plot's columns. Each side is at most 64 blocks and at
-most 64 lands exist; a built box takes no land. `owner` is whose build it is (a player's
-name; omitted, the bot's own).
-`build_structure` still works inside regions its own bot owns and refuses a request
-with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). With the host option
-`--share-regions` (off by default) every bot of the same world
-also respects the regions the other bots stored (read from their bot-data files every
-5 s, named "<bot>'s protected area" with no id), whoever the `owner` is. The same box for the same
-owner returns the existing region with `created: false`. Errors: `[REGION_TOO_LARGE]`,
-`[LAND_LIMIT_REACHED]`, `[PLOT_OVERLAP]`, `[PLOT_NOT_TOUCHING]` (a farm or pen must touch
-a plot of its land along at least 4 blocks of a side), `[BUILT_BOX_OUTSIDE_PLOT]`.
-Regions persist in `main.protected_regions`. A call cancelled before the store answered
-returns `cancelled`: the region may have been stored. Runs beside the
-foreground action. Defined in
-[src/actions/protect-region/contract.ts](../../src/actions/protect-region/contract.ts).
-
-### `unprotect_region`
-
-Remove one protected region by `region_id`, so routes may dig and place there again.
-Errors: `[REGION_NOT_FOUND]`, and `[REGION_NOT_HELD]` for a region another bot stored
-(only that bot can remove it). A call cancelled before the store answered returns
-`cancelled`: the region may have been removed. Runs beside the foreground action. Defined in
-[src/actions/unprotect-region/contract.ts](../../src/actions/unprotect-region/contract.ts).
-
 ## Tools that move the bot across terrain
 
 ### `navigate`
@@ -531,48 +222,12 @@ Errors: `[REGION_NOT_FOUND]`, and `[REGION_NOT_HELD]` for a region another bot s
 Use `navigate` to walk, jump, bridge, or dig to an absolute world
 location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
-and `build` to deliberately scaffold into mid-air. `keep_items` lists item ids
-(at most 64) the route must not place as scaffold: blocks the caller keeps for
-later work. The fallback scaffold, which bridges with a common carried block
-when none of the policy's scaffold blocks is carried, skips them too. An id that
-names no carried block changes nothing. `reserve_items` lists up to 64
-`{item, count}` entries (count 1 to 2304) the route may place only while it
-carries more than `count` of that item: blocks kept for later work by count, so
-a spare above the need may still bridge. The fallback scaffold honours it too,
-and an item named in `keep_items` is never placed whatever its count here.
-A held walk (`navigation.held`) with no common block to bridge with may place one
-carried log as its last step; a log named in `keep_items` or reserved by count is
-spared as usual.
-Success proves the bot's
-feet arrived within the specified range of the destination. A walk that leaves a
-doorway or gate open still succeeds: `navigation.openDoorways` names each one and
-why it could not be shut yet (absent when none). `navigation.steppedOut` is set
-when the walk stepped on beyond a doorway it opened, from clear footing; then
-`openDoorways` says whether the close is still owed. `navigation.held` is set when
-the route was held: its search stayed within five blocks of its start, so the bot
-stood where it was. `navigation.afloat` is set when the bot ended on the water by
-the target's x and z, in its boat or swimming, where there is no ground to stand on.
-`open_own_plots` (default false) lets the route dig and place inside the bot's own plots from its first search, as the
-climb out of its own shelter needs; boxes built on those plots stay shut as on any route (opened only when no way out is
-found), and other owners' regions stay shut.
-When digging is enabled, the route continues after a selected tool's tier is lost (pickaxe, shovel, axe, hoe, sword). The result reports each loss and the remaining tool in
-`navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
-ends the route with `[NAVIGATION_SLOW]`.
-
-No route drops, jumps or digs down onto farmland, since the landing tramples the crop. Only when a search finds no
-route at all is it allowed: one more search, before the bot's own regions are opened, and one landing. A bot that
-carries only fallback building stock first tries to bridge with it. A walk that took that landing says
-`came down on farmland at x y z: a crop there may be lost` (`navigation.farmlandLandings`, the farmland blocks).
-
-Routes never set off across deep open water (water at least three deep, nine or more blocks across both ways: the
-sea, wide lakes; rivers and coasts are swum), for every action that moves the bot; a bot already out on it swims
-back. When a `navigate` route stops short and the straight way on crosses deep open water, it fails with
-`[NAVIGATION_DEEP_WATER]` naming where the water starts, or, with a boat carried, walks to the water's edge at the
-water's level, puts the boat in, rides it straight across, gets off at the far shore, takes the boat back and goes on
-(`boatBlocks` in the evidence; `[NAVIGATION_BOAT_FAILED]` when the crossing could not be made). With a boat carried and
-24 or more blocks of deep open water on the straight way, the boat is taken at once instead of a way round. At the far
-shore the boat goes along to a bank at most one block above the water, or a step is cut into the bank from the boat.
-Kelp, seagrass and waterlogged blocks count as water.
+and `build` to deliberately scaffold into mid-air. Success proves the bot's
+feet arrived within the specified range of the destination.
+When digging is enabled, loss of the starting best pickaxe, shovel, or axe
+harvest capability stops at Pathfinder's safe cancellation point and returns
+`partial` with `[TOOL_TIER_LOST]`. Reissue the same request to continue with the
+remaining tool; `navigate` has no continuation flag.
 
 Active portal cells are not navigation destinations. Use `enter_nether_portal`
 or `enter_end_portal` with the active portal block's explicit `x`, `y`, `z`.
@@ -589,7 +244,7 @@ the native portal cooldown indefinitely. Leave the opening, allow the cooldown
 to expire, then call the same portal action for the return.
 
 Entry to the Nether or End returns `PORTAL_LOW_SUPPLIES` before movement
-when fewer than **16 auto-edible food items** or **32 arrows** (regular, spectral or tipped) are
+when fewer than **16 auto-edible food items** or **32 regular arrows** are
 carried. Food uses the hunger reflex's allowed foods; counts are items, not
 stacks or hunger points. The response includes both observed counts. Retry
 with `allow_low_supplies: true` to proceed deliberately despite the warning.
@@ -624,7 +279,7 @@ may require a wider baseline and another bearing. It stops before the journey.
 The result includes straight-line distance and walking minutes at 4.3 blocks/s;
 this is a baseline, not a computed path or terrain-aware ETA.
 
-Prepare for the Ender Dragon: carved pumpkin, bow, 64 arrows (regular, spectral or tipped), 16
+Prepare for the Ender Dragon: carved pumpkin, bow, 64 regular arrows, 16
 auto-edible food items, iron-or-better helmet/chestplate/leggings/boots and
 sword or axe, and a shield. Equipped items count. `phase: "locate"` checks this
 same checklist and reports missing items before moving. Supply them or set
@@ -669,49 +324,19 @@ axis, which expands to 10 obsidian, four cobblestone corner supports, and six in
 cells that must be air. The supports remain in place and do not prevent activation.
 Use explicit `blocks` for custom designs, including different corner materials.
 A cell whose block is `air` is dug clear rather than placed, whatever
-`remove_wrong_blocks` says. A cell may add `facing` (`north`, `south`, `east`,
-`west`) for a block Minecraft orients by the player's facing, such as a door:
-the bot looks that way while placing it, and the same block facing elsewhere
-counts as a wrong block. A house door should face along its doorway, or its
-open panel lies across the way through. A cell may also add `half` (`top`,
-`bottom`, or `double` for a slab: two slabs in one cell) for stairs, slabs (their
-`type`) and trapdoors, `axis` (`x`, `y`, `z`) for logs and other blocks with an
-axis, `hinge` (`left`, `right`, with `facing`: the side the door's hinges are on)
-for a door, and `open` (`true`, `false`) for a door, trapdoor or gate, used by
-hand once placed. The bot gets them as a player
-would (ADR-013): an axis from the face it places against (a horizontal beam
-waits for a neighbour on its axis), a half from placing against the block above
-or below, or from clicking a side face above or below its middle. A block in
-another state counts as wrong, and the audit names its state. Stair corner
-shapes are left to Minecraft. `keep` lists up to
-2048 more cells routes may not dig while the call works: what earlier calls of
-the same structure built (a house built part by part passes its finished parts,
-so a route to the roof never digs through a wall), or its claim sign cells.
-`refill_route_digs: true` fills back, when the build ends, the ground cells its
-own routes dug near it, and adds a `holes` audit: the cells its routes dug
-outside its own cells, how many a refill put back (`filled`), and up to four of
-those left. The audit has no `holes` when no route dug a cell.
-`keep_region` names one of the bot's own protected regions, the box
-the structure stands in: the call's routes dig no block standing inside it except
-the call's own cells and the scaffold they placed, so a house built part by part
-names its region instead of listing its earlier parts. A region of another owner,
-another bot's or another dimension is refused before any block with
-`[BUILD_KEEP_REGION]`. The call's own correct cells are always kept. `reserve_items` lists up to 64 `{item, count}` entries (count
-1 to 2304): scaffold blocks the call's routes place only while they carry more
-than `count` of them, kept for a later stage of the structure. The action is
+`remove_wrong_blocks` says. The action is
 a thin contract over the navigation library's build process, which is
 Baritone's builder loop: it places and digs what is in reach from where the
 bot stands, lowest first, and otherwise routes under one goal of every
 workable cell that is re-evaluated as cells are placed, with the cells already
 right protected from the route and never spent as scaffold. It never places a
 block into its own cells or one that would seal it in; standing inside a
-structure it is asked to close, it steps out first. A wooden door or fence gate
-of the structure that stands, open or shut, counts as a way out.
-`remove_wrong_blocks` digs a cell holding the wrong block first. The result is
-an audit of cells placed, dug, and still wrong, with the wrong cells grouped by
-why they were left — holding another block, nothing to place against, block not
-carried, would seal the bot in, or refused — and the materials short. Sending
-the same structure again resumes or audits it. Defined in
+structure it is asked to close, it steps out first. `remove_wrong_blocks` digs
+a cell holding the wrong block first. The result is an audit of cells placed,
+dug, and still wrong, with the wrong cells grouped by why they were left —
+holding another block, nothing to place against, block not carried, would seal
+the bot in, or refused — and the materials short. Sending the same structure
+again resumes or audits it. Defined in
 [src/actions/build-structure/contract.ts](../../src/actions/build-structure/contract.ts).
 
 ### `activate_portal`
@@ -736,27 +361,15 @@ Defined in
 
 ### `pick_up_items`
 
-`pick_up_items` sweeps currently loaded dropped-item entities. Supply `item` to filter by exact registry name, or `x`, `y`, `z`, and `radius` (maximum 32) to choose an area. `recover_death_items: true` instead goes to the pile of the last death when it may still hold items, else to the newest earlier pile in the current dimension not yet looked for within 800 blocks, with radius 16; it is refused with `NOTHING_LOST` when there is none, and a recovery that reaches its pile marks the visit. The result reports net inventory gains and distinguishes unreachable items, full inventory, a confirmed take by another entity (`taken_by_other`, with its name in nullable `takenBy`), and disappearance without a confirmed gain.
+`pick_up_items` sweeps currently loaded dropped-item entities. Supply `item` to filter by exact registry name, or `x`, `y`, `z`, and `radius` (maximum 32) to choose an area. `recover_death_items: true` instead uses the retained last death in the current dimension with radius 16. The result reports net inventory gains and distinguishes unreachable items, full inventory, and disappearance without a confirmed gain.
 
 Recovery refuses after five minutes of wall time as a conservative boundary. Minecraft advances a dropped item's despawn age only while its chunk is loaded, so wall-clock age cannot establish that older drops have despawned.
 
 ### `collect_block`
 
 Use `collect_block` to mine blocks and pick up their dropped items.
-Important arguments are `block_name` (an exact block name, or a block tag such as `logs`, which means the
-natural logs of the trees; any other tag selects all its members, from the server jar's tags per version), the requested `count` of drops to gather,
+Important arguments are `block_name`, the requested `count` of drops to gather,
 optional specific coordinates `x`, `y`, and `z`, and `scaffold` permission.
-Set `drop` to an item id when that particular drop is the goal, for example
-`{block_name: "gravel", drop: "flint", count: 2}`. Only blocks whose ordinary
-loot contains that item match, and only gains of that item count toward `count`,
-progress, and completion. `collected.gainedByItem` also reports byproducts such
-as gravel. The named drop's chance sets the break budget, still capped by
-`max_breaks`; inventory capacity asks for room for that item. Same-need
-substitution is disabled with `drop`. Without it, counting is unchanged.
-An impossible drop is refused before work with `[COLLECT_UNKNOWN_DROP]`, naming
-the available drops so another drop or tool can be chosen.
-When every eligible source would yield itself with the policy's selected carried
-silk-touch tool, that refusal names the silk-touch tool and its actual drops.
 With exact coordinates, omit `count` or set it to `1`. Larger counts are rejected
 before the action starts; omit all three coordinates to collect multiple blocks.
 `on_tool_loss` defaults to `stop`, preserving the observed partial vein when the
@@ -764,72 +377,9 @@ best required harvest tier drops. `continue` lets the same request use its
 remaining tool; losing the last usable tool still reports the physical stop.
 Without coordinates it mines the closest matching blocks it can reach, wherever
 they are, including blocks the bot placed itself; navigate to the area first
-when a particular deposit matters. `max_distance` keeps the whole run within that
-many blocks (horizontally) of where it started: no farther target, no exploring;
-with none left in range it stops `[NO_TARGET_IN_RANGE]`, naming the nearest
-loaded one beyond the range and its distance. A `block_name` that is no block and no tag (an item such as
-`coal`, a misspelling, the singular `log`) fails at once with `[COLLECT_UNKNOWN_BLOCK]`, before any walking or digging:
-it lists the blocks that drop the item, or says to craft or smelt it, or lists the closest names. `max_breaks` caps the blocks the run may
-break (otherwise the drop chance sets the budget: a rare drop may break hundreds). Without coordinates a block inside a
-place claimed by another's sign (a claim sign beside a door, read by the sign watch) is passed over, its owner named in
-the rejection; a run left with only claimed blocks fails `[NO_REACHABLE_MATCHING_TARGETS]` and says to set
-`ignore_claims: true` to take them anyway, or look elsewhere. `ignore_claims` (default `false`) takes them; exact
-coordinates are never refused for a claim, and the bot's own claims are never passed over. The best carried tool for each block is
+when a particular deposit matters. The best carried tool for each block is
 equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
-
-Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
-(`timid`, `cautious`, `steady`, `bold`, `reckless`, or a number from 0 to 4) to draw a preference from the persona and current
-gear exposure. These inputs are mutually exclusive. With neither supplied,
-collection keeps its usual scan and result. A supplied policy classifies sources
-and ranks known cave targets by distance plus effective caution times 64 blocks.
-On a play-safe inherited draw, a cave target is admitted only within a radius of
-`max(16, 2 × (64 − 90 × gear exposure))` blocks from the bot, unrounded (gear exposure 1 gives 16);
-a cave target farther out is refused. When the last scan admits no target and refused at least one cave block, the call
-fails (or is partial) with `[CAVE_TARGETS_TOO_FAR]`, and its receipt gives the admitted radius and the refused count;
-a new call draws again. A route-guard end or a missing-tool seal keeps its own code. Numeric
-caution and an off draw still mine caves when those are the available targets.
-Numeric effective caution is the supplied caution times gear exposure. Inherited policy draws once
-per invocation from the shared caution curve: effective caution is 1 when the draw
-is below the chance, otherwise 0. It adds the whole 64-block cost or none, without
-multiplying by exposure or probability again. Cave chance uses danger 1 and factor
-1; surface night uses the same chance (factor 1, ADR-030) and does not affect collection.
-
-Weighing runs at any time and in any weather, with known time and weather, positive
-effective caution and non-peaceful difficulty. Exact coordinates, peaceful
-difficulty, zero caution, or unknown time/weather keep the usual target
-order and report why. An inherited draw that turns preference off reports
-`chance draw`; classification still runs. A cave is dry two-high air with at least four blocks over
-its head; a target is classified by cave cells within three blocks. The reader
-has a 512-read budget per scan. An unloaded or unread source stays unknown.
-
-`collected.caves` reports the policy, exposure, effective caution, observed cave,
-open and unknown breaks, candidate reach, and the maximum passed-over cave count
-with that scan's nearest witness. Known sources also carry `brokenAt[].cave`.
-These totals span resumes of the request; `caves.runs` retains one receipt per
-invocation, including zero breaks, early stops, failures and cancellation, using
-the gear observed at that invocation's start. Each inherited receipt adds `risk`
-with curve version, danger, factor, precise chance, draw and `playSafe`, and
-`eligibleScans`/`appliedScans` counting actual scan eligibility and evaluated
-weighting independently of the final skip reason. Its result line preserves the
-precise draw, even beside the chance boundary. A resumed request rebuilds its
-reader and gear and draws again. Physical cave counters credit each cell only
-once across resumes. Source labels are
-retained at the observed break, so later roof changes cannot relabel the result;
-unknown sources never count as open. A fresh request starts fresh totals.
-
-While weighing, if every admitted candidate of the requested kind is known to
-be in a cave, collection also searches for blocks whose ordinary drops serve
-the same recipe need. `for_item` limits that need to one recipe result; without
-it, a direct collect considers all interchangeable recipes. `allow_same_need`
-defaults to true; set it to false when the item itself is the goal. Unknown or
-empty candidate sets, an open requested-kind candidate, and disabled weighing
-do not expand the search. Alternatives obey the same range and mining safety
-checks. Their admitted drops count toward inventory gains and stay reserved
-from scaffold and liquid isolation across resumes. `collected.caves.sameNeed`
-names the asked drop, the alternative items actually gained, and `forItem`
-(null when omitted); candidate names alone never populate it. Replan crafting
-with the reported inventory when a substitute is gathered.
 
 Unless `allow_full_inventory` is true, capacity is checked both at admission
 and during collection. Admission asks whether any item the selector could yield
@@ -841,11 +391,7 @@ is reached, collection releases navigation and reports partial gains with
 drop the bot has stood in for three seconds without an inventory gain is given
 up rather than held until the server despawns it.
 
-A loaded group of matching targets walled in by blocks the collection policy cannot open is refused at admission. `[NO_REACHABLE_MATCHING_TARGETS]` names the surrounding blocks, their protection or other cause, and, for an unharvestable wall, the required tool class. The optional `sealed` receipt lists the boundary blocks, causes, tool classes and applicable tools; it combines boundaries when several groups are sealed. Carry an appropriate tool or choose another area. An exact-coordinate request is not refused by this group check.
-
-When the collection's own route searches keep ending with the same blocked answer (four in a row, or fewer once 80 s have passed since the first of them; nothing broken, gained or reached and no nearer approach), the call fails with `[NO_REACHABLE_MATCHING_TARGETS]`, the most-met block, the tool class it needs and how far the bot walked; `sealed` carries the same boundary and `collected.routingRefusal` holds `{ unproductiveSearches, limit }`. A confirmed break, a gain, an arrival or a nearer approach starts the count again. Carry the named tool and collect again, or choose another area.
-
-A target touching water needs a drainable face, dry working ground and enough carried building blocks before any walk; water directly above remains refused. `[TARGETS_UNDER_WATER]` means every match was refused in water and none was walked to; carry the named blocks or choose another area. A target with lava against it
+A target with water beside or above it is mined; a target with lava against it
 is mined once each lava face has been closed with a carried block, so
 collecting obsidian means carrying a stack of cobblestone. A target that cannot
 be taken says why in numbers — `3 lava faces, 1 block carried` — rather than
@@ -875,24 +421,13 @@ following observed mining and pickup. Defined in
 Use `collect_mob_drop` to find and kill loaded mobs of one type for their drops.
 Arguments are `mob_name`, the target `drop_name`, and the requested `count`.
 
-With no `drop_name` the goal is kills: `max_kills` (1-64, required then) ends the
-hunt, `region_id` (one of the bot's own protected areas, else `HUNT_REGION_NOT_OWN`
-before anything moves) makes the quarry only the grown animals of `mob_name`
-standing inside that area, and `keep_adults` (0-64, with `region_id`) ends the
-hunt when that many grown ones or fewer stand there, counted again before each
-engagement and each attack. Loose drops are picked up and listed as gained;
-the result counts `kills` (every hunt does) and `skippedInRegions`, the animals
-of that kind inside protected areas the hunt left alone. A full inventory ends it
-with `inventory full after <k> kills`. `drop_name` and these arguments are never
-given together, and a kills hunt takes no `observe_for_ms` or `camp_spawner`.
-
 A hostile `mob_name` is refused before the pursuit takes a step unless a shield
 is carried and `combat.shield` permits raising it. Hostility is the entity
 registry's own category, so it covers the species whose narrower `type` field
 misreads them - hoglins, phantoms, slimes, magma cubes, ghasts - alongside the
 obvious skeletons and creepers; passive quarry is never gated. The refusal is
 `HUNT_NO_SHIELD` with termination `shield_required`, and it is re-checked on
-every leg, so a shield that breaks mid-hunt stops the next one, and that refusal reads `Refused to go on: no shield remains after the hunt began` with the drops already carried. Passing
+every leg, so a shield that breaks mid-hunt stops the next one. Passing
 `allow_without_shield: true` admits the same request as a deliberate choice to
 take unblocked hits; it is not a fallback to retry the refusal with.
 The walk to the chosen mob is the hunt's own navigation process: it selects the
@@ -921,10 +456,7 @@ supplies or explore for unloaded mobs. By default it returns when no loaded
 quarry remains. Its evidence lists the quarry the client holds at return,
 nearest first, and the drops still lying loaded at return; drops picked up or
 gone are counted, not listed. `observe_for_ms` opts into a finite wait in the action, measured
-from the first absence; fights and reflex suspension do not renew that window. It is game
-time at 20 ticks a second (45 000 = 900 world ticks at any server speed), ending at the first
-server time packet after it; a wall-clock backstop of 3 x (ticks + 20) x 50 ms ends it on a
-stopped server; with no server time heard it is real milliseconds.
+from the first absence; fights and reflex suspension do not renew that window.
 
 `camp_spawner: true` additionally remembers the nearest loaded spawner at
 admission and requires a positive `observe_for_ms`. After an absence wait, it
@@ -940,8 +472,8 @@ lighting, space and spawn rules permit spawning. Missing/destroyed spawners and
 failed return routes produce `spawner_unavailable` or `spawner_unreachable`.
 
 For example, `{ "mob_name": "blaze", "drop_name": "blaze_rod", "count": 12,
-"camp_spawner": true, "observe_for_ms": 45000 }` waits at most 45 seconds of game
-time (900 world ticks) away before returning, then the same at the source without quarry.
+"camp_spawner": true, "observe_for_ms": 45000 }` waits at most 45 seconds away
+before returning, then at most 45 seconds at the source without quarry.
 
 The result separates `termination`, explaining collection's end, from `handoff`,
 which records observed safety or an unsafe/interrupted withdrawal under the same policy. Success proves
@@ -1020,15 +552,6 @@ the bot. Such a takeover returns `[HOSTILE_CONTACT]` cancellation to the caller;
 after defense releases the body, the caller may select its next action. A
 cancelled perch request does not silently start a new perch window.
 
-For resumable body requests, an exhausted automatic evade or an unreflected
-deflection keeps the request suspended through the hostile reflex's next
-decision. A further response decides resume or return. A decision with no
-response resumes on stand-down, no contact or no sensed hostile when no incoming
-projectile remains. Its receipt says the reflex stood down and names each live
-held target and its current distance, including targets beyond sensing range.
-Other non-response decisions return the request with its last receipt. The result's `interruptions` records
-the ordered response receipts and the final chain summary, also on resume.
-
 ### `attack_dragon_perch`
 
 Select one loaded dragon with `entity_id`. Call `prepare_dragon_perch` separately
@@ -1102,7 +625,7 @@ chests and barrels. Key arguments are `operation` (`"inspect"`, `"deposit"`,
 `"withdraw"`, or `"organize"`), block coordinates `x`, `y`, `z`, transfer list
 `items`, or target `item_order`. Success proves the container opened, the
 requested transfer or reorganization completed, and the resulting slot layout
-was committed to SQLite. A container with no clear line from a standing place within reach (a wall or a closed door between them) is not opened: `CONTAINER_NOT_IN_SIGHT`. Defined in
+was committed to SQLite. Defined in
 [src/actions/use-container/contract.ts](../../src/actions/use-container/contract.ts).
 
 ### `use_bucket`
@@ -1119,209 +642,25 @@ is checked before the walk rather than after it, so a wrong cell fails in a
 millisecond; a fill named at a flowing cell scoops the source feeding it when
 one is within a few cells. Success proves the bot navigated within reach, the
 bucket in its hand changed, and for a pour the cell holds the liquid; a pour
-also reports the blocks the liquid made within ten blocks of it, by name
-(`formed`: obsidian from lava sources, cobblestone from flowing lava, stone
-where lava met water), counting only cells that held liquid. A full bucket's ray stops at a solid face and the liquid
+also reports how many lava sources became obsidian and how much flowing lava
+became cobblestone. A full bucket's ray stops at a solid face and the liquid
 lands in the cell in front of it, so a pour needs a face the bot can actually
 see from where it stands. To obtain obsidian, ask `collect_block` for it while
 carrying a water bucket — casting is part of mining, not of the bucket.
 Defined in
 [src/actions/use-bucket/contract.ts](../../src/actions/use-bucket/contract.ts).
 
-### `use_gate`
-
-Use `use_gate` to open or shut one fence gate (any block of the game's
-`fence_gates` tag) at the cell `x`, `y`, `z`; `open` is the state to leave it
-in. The gate must be loaded and within 4.5 blocks of the bot's eyes (the
-distance to the cell's middle). A gate already in the asked state is left alone
-and nothing is sent. Otherwise the bot looks at it, reads the cell once more,
-sends one use and waits up to 40 world ticks for the server's block update at
-that cell (any update counts: another player's toggle too). A use toggles; it
-never asks for a state, so the call never sends a second one. The result is
-`open` (the state read after the update, `null` when unknown), `changed` (the
-update showed a different state than before) and `position`. A gate is shut
-whatever animal stands in its cell (the server does it); only the bot's own
-body in the cell stops it shutting. When the body only overlaps the gate's cell
-from its edge (a walk that ended off-centre) and the feet stand in another
-column, the bot first centres its body on that column at the gate's height, with
-no path and no dig, then shuts the gate. Errors carry a code: `GATE_NOT_A_GATE`,
-`GATE_NOT_LOADED`, `GATE_OUT_OF_REACH`, `GATE_DOORWAY_OCCUPIED`,
-`GATE_STATE_UNKNOWN` (the use was sent and no update came, or the call was
-cancelled after the send: read the gate again before using it),
-`GATE_STATE_DIFFERS` (an update came and the gate is not in the asked state) and
-`GATE_FAILED`. To walk to a gate first, use `navigate`. Defined in
-[src/actions/use-gate/contract.ts](../../src/actions/use-gate/contract.ts).
-
-### `use_on_animals`
-
-Use `use_on_animals` to use one carried item on grown animals of one kind near
-the bot: shears on sheep for wool, an empty bucket on cows for milk, with no
-kill. Arguments are `animal` and `item` (registry names), `within` (an optional
-box `min`/`max` of absolute coordinates: only animals standing inside it, the
-box grown by half a block on x and z, so an animal pressed on its fence counts)
-and `count` (1 to 16 animals, 4 by default). For each grown animal within 16 blocks
-of where the call started, nearest first, the bot walks to within 2 blocks,
-holds the item, aims, uses it, and waits 40 world ticks for the server's
-answer. No table says which item works on which animal: the answer is what was
-observed. The drops that spawned beside the animal are picked up; an item
-swapped for another (a bucket for a milk bucket) is a gain; wear on the item is
-`worn`. A food of the kind (wheat on a cow) is put away when the call ends, as
-`breed_animals` does, and `foodHeld` says whether it could not be (absent for other
-items). An animal that gave nothing is `unchanged` and is not tried again in
-the call. The result carries `used`, `gained` (confirmed in the inventory),
-`onGround` (dropped items still lying there, as with a full inventory),
-`unchanged`, `worn` and `unknown` (uses sent whose answer was not seen because
-the call was cancelled or the server stopped). Young animals, hostile mobs and
-animals inside another owner's region or one of the bot's own built boxes (its own
-plots do not count) are left alone. A `within` box lying inside one of the bot's own regions (the pen's inside
-box) opens the animals in the bot's own built boxes, never those in another owner's region. Errors carry a code:
-`USE_NOT_AN_ANIMAL`, `USE_NOT_CARRIED`, `USE_NONE_NEAR`, `USE_SKIPPED` (animals
-were near, but each died, moved off, could not be aimed at or lost the item from
-the hand before the use), `USE_UNREACHABLE`, `USE_ITEM_GONE` (the item broke or
-left the hands; the result says what was gained so far) and `USE_NO_ANSWER`. A cancel or a reflex returns the receipt so
-far and the call is not resumed. Feeding animals is `breed_animals`, killing
-them `collect_mob_drop`. Defined in
-[src/actions/use-on-animals/contract.ts](../../src/actions/use-on-animals/contract.ts).
-
-### `breed_animals`
-
-Use `breed_animals` to feed two grown animals of one kind the food the game says
-they eat, so they make a young. Arguments are `animal` (a registry name) and an
-optional `food` (a carried item: the kind's food tag items are used when it is
-left out, and a kind with no tag, such as the mooshroom, needs it). The bot picks
-the two nearest grown animals of that kind within 16 blocks that stand within 8
-blocks of each other and have not just bred, nor been refused or fed in the last
-30 seconds, walks to within 2 blocks of each,
-holds the food, aims, feeds it, and waits 40 world ticks for the server's answer:
-hearts and one food less. Both feeds must come inside the first one's 30 seconds
-of love. It then watches until that span ends for a new baby of the kind near
-the pair; a young seen is an observation, not proof of parentage. The result
-carries `fed`, `foodUnconfirmed` (a feed whose hearts or whose food count was
-not both seen), `young` (entity id and position, null when none was seen),
-`parents` (where each was fed), `dimension`, and `adultsNear` and `youngNear`
-(within 16 blocks of the first parent). Each fed parent rests about 5 minutes
-after a young is seen and is left out of the next call's pair. Errors carry a
-code: `BREED_NO_FOOD_TAG`, `BREED_NO_FOOD`, `BREED_NO_PAIR` (with the grown and
-young counts near), `BREED_UNREACHABLE`, `BREED_NOT_ACCEPTED` (the animal rests,
-is in love already or does not take the food), `BREED_LOVE_ENDED`,
-`BREED_NO_ANSWER` (the server gave no sign of an answer) and
-`BREED_NO_YOUNG_SEEN`. An optional `within` (a box of whole cells, `min` and
-`max` corners included, grown by half a block on x and z, as `use_on_animals` takes it) limits the call to a pen:
-the pair and the counts are the box's, the pair and the bot's dimension are read
-again before each feed (an animal that left the box ends the call with
-`BREED_UNREACHABLE`). Whatever the call's end, with or without `within`, the food
-leaves the hand (the selected slot from before the call if it holds no food, else an
-empty hotbar slot, else a hotbar item that is not food) so the herd does not
-follow the bot out. When every hotbar slot holds that food, it stays in the hand
-and the summary ends with `; food still held` (`foodHeld` in the result once the pair is chosen). A cancel or a reflex returns the receipt so far and the
-call is not resumed. Feeding is not killing: `collect_mob_drop` does that and
-spares young animals. Defined in
-[src/actions/breed-animals/contract.ts](../../src/actions/breed-animals/contract.ts).
-
-### `lead_animals`
-
-Use `lead_animals` to lead farm animals of one kind to a cell by the food they
-eat. Arguments are `animal` (a registry name), `to` (the cell, whole numbers) and
-an optional `food` (a carried item of the kind's food tag; the first carried one
-is used when it is left out). The bot holds the food and walks to `to` in legs of
-5 blocks with sprint off. Before the first leg and after each leg it waits until every
-follower is within 3.11 blocks of it or 60 world ticks pass (no wait when they are near). Followers are the loaded animals of that
-kind within 10.05 blocks of the bot at the start, except animals inside another
-owner's region or one of the bot's own built boxes (its own plots do not count). A follower that is gone, farther than 10.05 blocks after a
-wait, or has come less than 1 block nearer over two waits in a row (and is not
-within 3.11) is dropped and counted in `lost`; at the point, a follower that has not
-closed in over its last wait is counted lost too. The legs follow the route the
-navigation plans to `to` (a leg ends on a cell of it, about 5 blocks of route on, so
-a pen's wall or a rise never makes a leg's point a cell the bot cannot stand on). A
-whole route more than twice its straight way is refused (`LEAD_DETOUR`) before the bot
-moves: the animals cannot follow so far. The result carries `animal`, `food`, `followed` (still following at the end),
-`lost`, `at` (where the bot stands), and `inside` and `gateOpen`: they belong to
-leading into a pen (0 and null without one). Without a pen the call ends holding the
-food, so the animals keep coming until the bot holds something else.
-
-With `gates` (one gate, or two side by side on one side of the box's ring) and `box`
-(the pen's inside, inclusive corners; both or neither) the call leads the animals into
-the pen and leaves it: to the first gate's outside cell, opens the gates, walks in along
-the doorway axis and down the lane in legs with the animals following, shuts every gate
-from the lane cell, puts the food away (a free slot, else a hotbar item that is not the
-animals' food), waits 40 world ticks, walks alone to the doorway cell, opens the first gate,
-walks out until its body is clear of the gate's cell and shuts it. `to` is then a cell
-inside the box and is not walked to. The inside is 5 by 5 up to 9 by 9 (`LEAD_PEN_TOO_SMALL`,
-`LEAD_PEN_TOO_LARGE` otherwise; sizes 6 to 8 were not measured) with the gates in the middle of
-a side. The call ends outside the shut pen with the food away; `inside` counts the followers in
-the box, `gateOpen` what the gates read. A stop inside says what the gates read:
-`LEAD_PEN_BLOCKED` (a walk stopped), `LEAD_FOOD_HELD` (no slot to put the food in: the call
-ends inside with the gates shut), `LEAD_GATE_OPEN` (the body could not step clear of the first
-gate, which stays open: shut it with `use_gate` once outside). A cancel inside the shut pen
-says so, and says when the food is still in the hand (the animals follow until it is put away).
-The receipt also says `joined` (animals of the kind inside the pen's fence line at the end that were not
-followers and were not inside the fence line when the gates opened: they walked in on their own) and
-`others` (cells of animals of the kind outside the pen's fence line, not followers, not protected; null when
-none). A pen bring adds a count of the `others` within its reach (48 + 10.05 blocks from the
-gate) and says `N more walked in` when `joined` is above 0. Both are optional fields: a receipt
-without them reads as before.
-Errors carry
-a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance and cell, or none
-loaded; the receipt's `nearest` carries that cell; when two or more cows stand within the range of one another
-the text also names the cell where most of them stand together, and the count, so the walk can go there), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
-`LEAD_SERVER_STALLED` (the server's world age stopped). A cancel or a reflex
-returns the receipt so far and the call is not resumed. Defined in
-[src/actions/lead-animals/contract.ts](../../src/actions/lead-animals/contract.ts).
-
-### `tend_crops`
-
-Use `tend_crops` to farm a rectangle of soil the way a player does. The
-arguments are two corners `x1`, `z1`, `x2`, `z2` (at most 16 x 16 cells) and
-`y`, the soil level (the dirt or farmland; crops grow at `y + 1`); `plant` is
-the item to plant on empty farmland; `harvest` and `till` default to true.
-The bot first walks the plot breaking ripe crops (ripe in the state the game's
-loot tables drop the crop in: wheat at age 7, beetroots at age 3) and grass or
-flowers standing on the soil, picks up what they dropped, then tills each soil
-cell with the best carried hoe (right-click on the top face, confirmed by the
-cell changing; coarse dirt takes two) and plants it with `plant`, or, without
-`plant`, a cell harvested in this call with that crop's own seed (its unripe
-drop) when carried. Unripe crops are left growing. Water, leveling and fences
-are the caller's: a cell that is not soil is reported, not changed. Its routes
-never dig farmland or crops and place no scaffold. Success means no cell was
-left for a reason other than growing crops or water; the result counts what was
-harvested, cleared, tilled and planted, the items gained, the cells skipped by
-reason, the plot as it was found (`before.crops`, read once at the start of
-the call, by block and age) and the plot afterwards (`after`: crops by block and
-age, `ripeAge` — the age each standing crop block is ripe at, from its loot
-table or else its last age —, empty farmland, farmland not hydrated, water).
-`[TEND_NO_HOE]` and `[TEND_PLANT_MISSING]`
-refuse before any work; `[TEND_STALLED]` ends a run where no cell changed for
-3 600 world ticks (180 s at 20 tps), with a 180 s bound when the server clock stops
-and a 543 s wall backstop. The result names both real seconds and observed world ticks. Defined in
-[src/actions/tend-crops/contract.ts](../../src/actions/tend-crops/contract.ts).
-
 ## Tools that craft and smelt items
 
 ### `craft_item`
 
 Set `temporary_workstation: true` to place a carried crafting table, execute the
-whole batch at that table, and collect it before returning. While the bot stands in its
-home plot, a crafting table standing there is used where it stands (nothing is placed).
-Otherwise this mode requires a table already in inventory, even if one exists nearby;
-without one it returns `WORKSTATION_NOT_CARRIED`. The `workstation` receipt records the placed position
+whole batch at that table, and collect it before returning. This mode requires
+a table already in inventory, even if one exists nearby; otherwise it returns
+`WORKSTATION_NOT_CARRIED`. The `workstation` receipt records the placed position
 and whether pickup was observed. Failed crafting also attempts pickup. If
-pickup fails, the result reports `WORKSTATION_NOT_RECOVERED`.
+pickup fails, the call cannot succeed and reports `WORKSTATION_NOT_RECOVERED`.
 Cancellation releases control promptly and can leave the table behind.
-
-A table or furnace set down for the call is placed only against a face the bot
-can see, never through a wall or a shut door, at home and away from it, after a
-few steps to a spot that sees one when needed. Away from home, a bot walled in with no
-such cell is refused `[WORKSTATION_PLACEMENT_FAILED]` with `closed_in`, saying to
-dig a block beside it to open one, or to walk to open ground first: when its tools
-can collect no block beside it, or those they could collect are in a protected
-area.
-
-A table or furnace set down inside the bot's own home plot is the exception: it
-goes under the roof first, never by the door, is not picked up, and stays there
-for later use. The receipt then carries `keptAtHome: true`.
-
-A furnace placed for the call away from the home plot also requires a carried harvest tool; otherwise
-`WORKSTATION_NO_HARVEST_TOOL` refuses before placement. At home the furnace stays where it is set down, so no tool is needed.
 
 Use `craft_item` to craft finished goods through the recursive recipe
 planner. The argument is `items`, a list of target item names and counts. When
@@ -1339,18 +678,15 @@ Defined in
 
 ### `smelt_item`
 
-An input without a shipped furnace recipe is refused with `SMELT_NOT_SMELTABLE`;
-if it is a smelting output, the refusal lists its recipe inputs.
-
 Use `smelt_item` to smelt raw ores or cook food inside an empty furnace.
 Arguments are `item_name`, input `count`, `fuel_item_name`, and furnace
 coordinates `x`, `y`, `z`. Success proves the input and fuel were inserted into
 an empty furnace, cooking completed, residual fuel was recovered, and the
 finished product entered inventory. Alternatively, omit all coordinates and
-set `temporary_workstation: true` to use, while the bot stands in its home plot, a furnace standing there
-where it stands (nothing is placed), else to place and recover a carried furnace for the call. This has the same missing-workstation, cleanup, and cancellation
-outcomes as temporary crafting. Away from the home plot, recovery uses normal block collection, so a
-furnace needs a suitable carried pickaxe. A furnace with no clear line from a standing place within reach is not used: `FURNACE_NOT_IN_SIGHT`. A furnace whose slots could not be
+set `temporary_workstation: true` to place and recover a carried furnace for
+the call. This has the same missing-workstation, cleanup, and cancellation
+outcomes as temporary crafting. Recovery uses normal block collection, so a
+furnace needs a suitable carried pickaxe. A furnace whose slots could not be
 emptied is left intact and reported as unrecovered. Smelting accepts one input
 type per call, with `count` selecting the batch size.
 
@@ -1381,22 +717,9 @@ Defined in [src/actions/eat-food/contract.ts](../../src/actions/eat-food/contrac
 
 Drop named carried items, optionally walking to a named player before tossing
 them. Each entry accepts `item_name` and an optional `count`; omitting the count
-drops all carried stacks of that item; a count smaller than the copies of a tool gives up the most worn copy first. Worn armor and the off-hand are excluded,
-and the held item requires `allow_equipped`. A toss on the ground (no hole, no player) is refused with `[DROP_GROUND_UNAVAILABLE]` while the bot is in the air: it could not walk off and would pick the items up again. Results report the observed inventory
+drops all carried stacks of that item. Worn armor and the off-hand are excluded,
+and the held item requires `allow_equipped`. Results report the observed inventory
 decrease. Collection and hunting ignore the resulting item entities as targets.
-With `to_player`, the bot walks up to the player and tosses only once they have stood still within 2 blocks for
-10 ticks of world age (a tossed item can be taken only after its pickup delay, so a walking player is elsewhere by then);
-a player who walks beyond 2 blocks is walked up to again. The walks and the wait share 10 s of wall clock: a player who
-does not stand still in that time fails the call with `[DROP_RECIPIENT_MOVING]`, nothing tossed, and the next call can
-hand over again once they stop. A tossed item goes to whoever reaches it first, so the bot tosses from a side of the player
-where no other player can pick it up, short of them when that is needed; with no such side the call fails with
-`[DROP_RECIPIENT_CROWDED]`, naming who stands too close, nothing tossed. `recipient.takenByOthers` names other players who
-picked up some of a toss all the same. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
-and `[DROP_PLAYER_LEFT]`.
-After a toss on the ground or to a player, the bot walks a few blocks off so it does not pick the items back up: at most
-12 blocks of path or 5 s of wall clock for all its sides (the step back from a hole shares the same limit); a toss
-cut short may lie within reach and read `[DROP_PICKED_UP]`. A hand-over the server reports as fully taken by the
-named player counts as given whatever the bag shows after: the bag recount cannot lower it below what the player took.
 Set `in_a_hole: true` to create a dry, enclosed disposal pit below pickup height
 beside the bot. Underground, this can excavate an opening into a tunnel wall
 before digging the pit. Existing suitable pits can be reused. The bot stays on
@@ -1409,10 +732,7 @@ material first; never a falling block or a workstation) and walks a few blocks
 clear of the pit, so a following `collect_block` or other route does not lead
 straight back into it. The result's `holeClosure` reports the block used, how
 many were placed, the bot's final distance from the hole, and any reason the
-hole stayed open; neither step changes the drop's status. When a hole drop would bury every
-block that could plug it, up to 2 are kept carried for the plug; that item's
-entry reports them as `keptForPlug`; the plug uses them, and if it could not they stay carried
-for the next drop of that item to bury.
+hole stayed open; neither step changes the drop's status.
 Defined in [src/actions/drop-item/contract.ts](../../src/actions/drop-item/contract.ts).
 
 ### `equip`
@@ -1423,17 +743,6 @@ optional `destination`; armor goes to its own slot, a shield to the off-hand,
 and anything else to the hand unless told otherwise. The result reports what
 every equipment slot holds afterwards. Defined in
 [src/actions/equip/contract.ts](../../src/actions/equip/contract.ts).
-
-Instead of `items`, pass `{"best":true}` to wear the best carried armor in
-head, torso, legs, and feet order, then put the best shield in the off-hand and
-hold the best melee weapon. Ranking uses the game's measured armor points,
-toughness, and damage per second, with remaining durability breaking ties.
-Slots already holding their best are left alone. The selected list is resolved
-once on the first attempt, and its copies are followed through earlier swaps
-and reflex resumes. Finished entries remain in the report; the slot summary
-always shows current equipment, including after a death. With nothing better,
-the action succeeds with no entries and says `Nothing better is carried.`
-Give either `items` or `best: true`; giving both or neither is refused.
 
 To choose one copy, read the inventory slots and durability in `view_status`
 and pass `source_slot`, for example
@@ -1448,23 +757,7 @@ carried match is selected. Earlier entries can move items used by later entries.
 Use `sleep` to skip the night or set the player's respawn point. It
 takes no tool-specific arguments. Success proves the bot reached a bed within 32
 blocks or placed one from inventory, entered the bed without hostile
-interference, and woke when morning arrived or the respawn point was set (a day take-back, below, proves none of these).
-At night the call returns when you are out of bed: in the morning, or earlier
-with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
-`[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
-server ticks, so a slow server gets the same game time.
-A carried bed is placed only inside a
-safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground;
-elsewhere the call uses a free bed standing in a safe zone, else answers `[BED_NO_SAFE_ZONE]`. Inside the bot's own home
-plot the bed is placed only where the bot can see the floor under its foot, never through a wall or a shut door; it walks
-a few steps once when that is needed, and the refusal counts such ground `out of sight`. Before it sleeps in a bed it
-placed outside every safe zone, it
-closes a roof opened over its head with a carried building block, if it has one (only that one cell, and only when the
-rest of the pocket around the bed is closed). The answer then names that block and its cell in `roofClosed`, and says
-so in a sentence (a cancelled call carries no evidence, so it names neither). After a night slept to the morning, a bed that `sleep` itself placed
-outside every safe zone is broken and carried again (`bedTakeBack` says the outcome). A later `sleep` call by
-day that would use such a bed standing in reach takes it back instead where possible (`succeeded` whatever the outcome, which `bedTakeBack` says; `respawnSet` false). A bed inside a
-safe zone, or placed another way, stays.
+interference, and woke when morning arrived or the respawn point was set.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`
@@ -1498,10 +791,7 @@ coordinates `x`, `y`, `z` the bot navigates within reach of that exact cell,
 verifies an adjacent solid support face, places the block, and confirms the
 cell changed. With `block_name` alone it picks the nearest clear, supported
 cell within reach of where it stands, which is how to put down a crafting
-table, furnace, or chest without knowing the surroundings. Inside the bot's own
-home plot such a block goes under the roof first, never by the door, and only
-where the bot can see it, after a few steps to a spot that sees it when needed.
-No block that would shut a chest or cover a bed is put on top of one. A named cell holding
+table, furnace, or chest without knowing the surroundings. A named cell holding
 water or lava is filled rather than refused, because vanilla replaces a fluid
 cell with the block placed into it; a cell chosen for the bot is always dry.
 The result's
@@ -1525,26 +815,8 @@ defined in [src/server/async-tools.ts](../../src/server/async-tools.ts).
 
 Use `send_message` to communicate with other players via in-game public
 chat. The argument is `message`, containing the text string to broadcast.
-The optional `to` (a Minecraft username, 1 to 16 letters, digits or underscores)
-whispers the message to that one player instead, with at most 233 characters so
-it fits one `/tell` command. The player must be online (matched without regard
-to case); otherwise the call fails with `[PLAYER_NOT_ONLINE]`, nothing is sent,
-and the result's `to` repeats the name asked for (on success, the name as the
-server spells it). A message holding `§` or a control character (U+0000-U+001F, U+007F) is refused before anything is sent, because the
-server disconnects a client for it and the bot does not reconnect; the refusal tells the model to remove them and send again.
-The optional `shout: true` sends the message as `/shout <message>` (at most 249
-characters; not with `to`). On a server with localized chat, plain talk is heard
-only within a range and a shout reaches everyone, at a small hunger cost; a shout
-is confirmed by the same chat echo as public talk. On a server without `/shout`
-the server answers "Unknown or incomplete command" and the call fails at once
-with `[SHOUT_UNAVAILABLE]`, nothing sent. Talk heard from another player on a
-localized-chat server arrives as a system line `[From N blocks away] <Name>
-text`; it is recorded as an incoming `chat` event with `payload.distance` (blocks).
 Success proves the message was sent and the bot observed its own chat echo
-returned by the server (for a whisper, the server's
-`commands.message.display.outgoing` line carrying the same text). It does not use the body: it runs beside any foreground
-action without being refused or cancelling it, and is a direct call (no
-`submission_id` or `wait_timeout_ms`). Defined in
+returned by the server. Defined in
 [src/actions/send-message/contract.ts](../../src/actions/send-message/contract.ts).
 
 ## Diagnostic tools available only in debug mode

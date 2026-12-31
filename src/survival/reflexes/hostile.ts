@@ -18,7 +18,7 @@ import { responsePolicyChanged } from "../policy/combat/permissions.js";
 import type { HostileResponse } from "../policy/combat/response.js";
 import { messageOf, offHandItem, type HostileScene } from "./hostile-scene.js";
 import { prepareShield, respondToHostile, type ShieldPrepared } from "./hostile-respond.js";
-import { decideHostile, heldThreatEnded, hostileDecisionFacts, hostileScope, senseHostile, type ShieldPreparation } from "./hostile-sense.js";
+import { decideHostile, heldThreatEnded, hostileDecisionFacts, hostileScope, hostileStartScope, senseHostile, type ShieldPreparation } from "./hostile-sense.js";
 import { ThreatChains } from "../state/threat-chains.js";
 import { RequestStalls, stallReason } from "../state/request-stall.js";
 import { CoverObligations, type CoverObligation } from "../state/cover-obligation.js";
@@ -47,17 +47,18 @@ export interface HostileReflex extends AsyncDisposable {
 function watchHostilePolicy(scene: HostileScene): () => void {
   const { bot, policy, driver, encounterThreats, transition } = scene;
   let previousPolicy = policy.combat;
-  let previousFood = policy.food;
+  // Only the raw rule: the kept list changes with each trade and stops nothing.
+  let previousRaw = policy.food.raw;
   const unsubscribePolicy = policy.onChange(async (snapshot) => {
     const pending = driver.snapshot().find(reflex => reflex.name === HOSTILE_REFLEX)?.response?.name;
     const response = scene.activeResponse ??
       (pending === "fight" || pending === "hide" || pending === "evade" || pending === "deflect" ? pending : null);
     const changed = response && (
       responsePolicyChanged(previousPolicy, policy.combat, response) ||
-      (response === "hide" && !isDeepStrictEqual(previousFood, policy.food))
+      (response === "hide" && !isDeepStrictEqual(previousRaw, policy.food.raw))
     );
     previousPolicy = policy.combat;
-    previousFood = policy.food;
+    previousRaw = policy.food.raw;
     if (changed)
       await driver.cancel(
         HOSTILE_REFLEX,
@@ -164,7 +165,7 @@ export function attachHostileReflex(
     decisionFacts: hostileDecisionFacts,
     decide: decideHostile,
     heldEnded: (held, observed, decision) => heldHostileEnded(scene, held, observed, decision),
-    facts: (response) => hostileScope(scene, response),
+    facts: (response) => hostileScope(scene, response), startScope: (response) => hostileStartScope(scene, response),
     limits: (response) => (response.kind === "prepare_shield" ? SHIELD_LIMITS : COMBAT_LIMITS),
     bodyTravel: (response) => response.kind !== "fight",
     escalateStandDown: (response) => response.kind === "fight",

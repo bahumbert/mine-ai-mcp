@@ -1,0 +1,55 @@
+template: ../../templates/flat-single-action.yaml
+name: dig-over-ladder-end
+tags: [regression]
+description: >-
+  The ladder sibling of dig-canopy-from-vines (run vg5, 2026-12-27). A ladder on a stone wall is the only way up, and the leaf
+  to dig hangs over the ladder's upper end, in reach only from its top. A bare hand needs about 1.5 s for it from a ladder. A
+  body that slides down meanwhile is out of reach when the dig ends. The bot carries no block to pillar with. The build must
+  dig the leaf and the bot must keep its full health, five seconds of rest included.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -12 -61 -12 12 -38 12 air"
+  # A ladder that lost its wall lies here as an item, and a bot that picks it up does not start with empty hands.
+  - "kill @e[type=item,x=-12,y=-61,z=-12,dx=24,dy=24,dz=24]"
+
+geometry:
+  - fill: { block: stone, from: [-12, -61, -12], to: [12, -61, 12] }
+  # The wall, seventeen high.
+  - fill: { block: stone, from: [-2, -60, -3], to: [-1, -44, 3] }
+  # The ladder on its east face, ending eight blocks under the wall's top.
+  - fill: { block: "ladder[facing=east]", from: [0, -60, 0], to: [0, -52, 0] }
+  # The leaf: 13 blocks over the floor, five blocks over the ladder's last cell.
+  - setblock: { block: "oak_leaves[persistent=true]", at: [1, -47, 1] }
+
+players:
+  - name: Actor
+    pos: [3.5, -60, 0.5]
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+params:
+  steps:
+    - call: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: 1, y: -47, z: 1, block_name: air }
+      expect: { status: succeeded }
+    - waitServerTicks: 100
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: blocksAt, block: air, positions: [[1, -47, 1]] }

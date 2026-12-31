@@ -6,7 +6,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownHerd } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
 import { errorCode, type MobSource } from "../runtime-client.ts";
-import { act } from "./gather-action.ts";
+import { act, keptWalk, stalledRequest } from "./gather-action.ts";
+import { huntFarther, isNotLoaded, knowledgeScope, type HuntAttempt, type HuntFarther, type HuntScope, type HuntWalkContext } from "./hunt-walk.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import type { SkillContext } from "../skills.ts";
@@ -18,48 +19,136 @@ import { huntSources, type Knowledge } from "./how-to-get.ts";
  * Hunts each item from its mob (`collect_mob_drop`: it finds, fights and picks up), one after the other. A source refusal does not end
  * the round: the other items are hunted, and the answer names what was got and every refused item (`refused`, plan 2026-12-21-meat-asks Task 1).
  */
-export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>, purpose: string, knowledge: Knowledge): Promise<GatherResult> {
+export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>, purpose: string, knowledge: Knowledge, walks: (item: string) => boolean = () => false): Promise<GatherResult> {
   const done: Hunted[] = [];
-  const refusals: { readonly item: string; readonly failure: FailedGather }[] = [];
+  const refusals: Refused[] = [];
   // A mob that refused its source in this call is not hunted again for the next item: the same game fact (`isMobRefusal`).
   const refusedMobs = new Map<string, FailedGather>();
+  // A refusal a walk may answer (`walks`, and no food loop's `foodNearText: false`) waits for the second pass; the same mob's later items wait with it.
+  const held: Held[] = [];
+  const heldMobs = new Set<string>();
+  const assessedByMob = new Map<string, Assessed>();
+  const holdable = (item: string): boolean => context.foodNearText !== false && walks(item);
   // No hostile mob spawns on a peaceful server (run 12: rotten_flesh and bone hunts ended in HUNT_TARGET_NOT_LOADED): refuse before walking.
   const hostile = [...hunts].find(([item]) => knowledge.mob.get(item)?.hostile === true);
   if (hostile !== undefined && (await context.runtime.status()).difficulty === "peaceful") {
     return { status: "failed", detail: `no ${hostile[1].mob} spawns on this peaceful server: ${hostile[0]} cannot be hunted here` };
   }
+  let index = 0;
   for (const [item, { mob, count }] of hunts) {
+    const at = index++;
     if (context.signal.aborted) return { status: "stopped" };
     const sameMobRefusal = refusedMobs.get(mob);
     if (sameMobRefusal !== undefined) {
-      refusals.push({ item, failure: sameMobRefusal });
+      if (heldMobs.has(mob) && holdable(item)) {
+        held.push({ index: at, item, mob, count, refusal: sameMobRefusal });
+        continue;
+      }
+      // A held mob's refusal is still the raw one here (it waits for the second pass): this item is answered with the assessed text.
+      const failure = heldMobs.has(mob) ? await assessHuntFailure(context, item, mob, sameMobRefusal) : sameMobRefusal;
+      if (failure.status !== "failed") return failure;
+      if (heldMobs.has(mob)) assessedByMob.set(mob, { code: errorCode(sameMobRefusal.detail), failure });
+      refusals.push({ index: at, item, failure });
       continue;
     }
     const previous = knowledge.huntFailed.get(item);
     if (previous !== undefined) {
       if (previous.status !== "failed") return previous;
-      refusals.push({ item, failure: previous });
+      refusals.push({ index: at, item, failure: previous });
       continue;
     }
-    const failure = await huntOnce(context, item, mob, count, purpose);
-    if (failure !== null) {
-      if (failure.status !== "failed" || !isHuntSourceFailure(failure.detail)) return failure;
-      knowledge.huntFailed.set(item, failure);
-      if (isMobRefusal(failure.detail)) refusedMobs.set(mob, failure);
-      refusals.push({ item, failure });
+    const attempt = await huntAttempt(context, item, mob, count, purpose);
+    const raw = attempt.result;
+    if (raw === null) {
+      await recordSource(context, knowledge, item, mob);
+      done.push({ index: at, count, item, mob });
+      // A hunt that succeeded answers with its stop when it was the last one; a stop before the last hunt is stopped (plan 2026-12-20-goal-met-reads-done Task 6b).
+      if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: gotAnswer(inOrder(done)) } : { status: "stopped" };
       continue;
     }
-    const source = (await huntSources(context.runtime, item)).find((source) => source.mob === mob);
-    if (source !== undefined) knowledge.mob.set(item, source);
-    done.push({ count, item, mob });
-    // A hunt that succeeded answers with its stop when it was the last one; a stop before the last hunt is stopped (plan 2026-12-20-goal-met-reads-done Task 6b).
-    if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: gotAnswer(done) } : { status: "stopped" };
+    if (raw.status === "failed" && !attempt.part && isNotLoaded(raw) && holdable(item)) {
+      held.push({ index: at, item, mob, count, refusal: raw });
+      refusedMobs.set(mob, raw);
+      heldMobs.add(mob);
+      continue;
+    }
+    const failure = raw.status === "failed" ? await assessHuntFailure(context, item, mob, raw) : raw;
+    if (failure.status !== "failed" || !isHuntSourceFailure(failure.detail)) return failure;
+    knowledge.huntFailed.set(item, failure);
+    if (isMobRefusal(failure)) refusedMobs.set(mob, failure);
+    refusals.push({ index: at, item, failure });
   }
-  return refusals.length === 0 ? { status: "done", detail: gotAnswer(done) } : refusedAnswer(done, refusals);
+  const ended = await walkHeld(context, { held, total: hunts.size, purpose, knowledge, done, refusals, assessedByMob });
+  if (ended !== null) return ended;
+  return refusals.length === 0 ? { status: "done", detail: gotAnswer(inOrder(done)) } : refusedAnswer(inOrder(done), inOrder(refusals));
 }
 
-/** One item hunted in a round: its count, item and the mob it was hunted from. */
+/**
+ * The second pass of a round: each held hunt walks to where its animal was last seen (`huntFarther`), in the items' order. Fills `done` and
+ * `refusals` in place; returns the answer that ends the round (a stop, or a failure that is not a source refusal), else null.
+ */
+async function walkHeld(context: GatherContext, round: { readonly held: readonly Held[]; readonly total: number; readonly purpose: string; readonly knowledge: Knowledge; readonly done: Hunted[]; readonly refusals: Refused[]; readonly assessedByMob: Map<string, Assessed> }): Promise<GatherResult | null> {
+  const { held, total, purpose, knowledge, done, refusals, assessedByMob } = round;
+  const scope = knowledgeScope(knowledge);
+  let moved = false;
+  for (const entry of held) {
+    const farther = await huntHeld(context, entry, moved, purpose, scope);
+    if (farther.moved) moved = true;
+    if (farther.result === null) {
+      await recordSource(context, knowledge, entry.item, entry.mob);
+      done.push({ index: entry.index, count: entry.count, item: entry.item, mob: entry.mob });
+      if (context.signal.aborted) return done.length === total ? { status: "done", detail: gotAnswer(inOrder(done)) } : { status: "stopped" };
+      continue;
+    }
+    if (context.signal.aborted) return { status: "stopped" };
+    const raw = farther.result;
+    if (raw.status !== "failed" || !isHuntSourceFailure(raw.detail)) return raw;
+    // A refusal that moved the bot nowhere is the mob's own answer: the mob's other items reuse its assessed text (and its walk), as one answer does.
+    const code = errorCode(raw.detail);
+    const known = farther.moved ? undefined : assessedByMob.get(entry.mob);
+    let failure = known?.code === code ? known?.failure : undefined;
+    if (failure === undefined) {
+      const assessed = await assessHuntFailure(context, entry.item, entry.mob, raw);
+      if (assessed.status !== "failed") return assessed;
+      failure = { ...assessed, detail: `${farther.walked}${assessed.detail}` };
+      assessedByMob.set(entry.mob, { code, failure });
+    }
+    knowledge.huntFailed.set(entry.item, failure);
+    refusals.push({ index: entry.index, item: entry.item, failure });
+  }
+  return null;
+}
+
+/** A mob's assessed refusal, and the code of the raw one it was assessed from. */
+interface Assessed {
+  readonly code: string | null;
+  readonly failure: FailedGather;
+}
+
+/** The items of a round in their order, by `index`. */
+function inOrder<T extends { readonly index: number }>(list: readonly T[]): T[] {
+  return [...list].sort((a, b) => a.index - b.index);
+}
+
+/** A refusal a walk may answer, held to the second pass: its item's place in the round, its mob, count and refusal. */
+interface Held {
+  readonly index: number;
+  readonly item: string;
+  readonly mob: string;
+  readonly count: number;
+  readonly refusal: FailedGather;
+}
+
+/** A refused item of a round, in the items' order. */
+interface Refused {
+  readonly index: number;
+  readonly item: string;
+  readonly failure: FailedGather;
+}
+
+/** One item hunted in a round: its place, count, item and the mob it was hunted from. */
 interface Hunted {
+  readonly index: number;
   readonly count: number;
   readonly item: string;
   readonly mob: string;
@@ -84,23 +173,48 @@ function refusedAnswer(done: readonly Hunted[], refusals: readonly { readonly it
   return { ...first, refused, detail: `${got}${details.join("; ")}` };
 }
 
-/** Hunts only the chosen mob, preserving unrelated failures without another world read. */
-async function huntOnce(context: GatherContext, item: string, mob: string, count: number, purpose: string): Promise<GatherResult | null> {
+/** Sends one `collect_mob_drop` for the chosen mob: its raw result (null: the drop was got) and whether some of the drop was got (`part`). */
+async function huntAttempt(context: GatherContext, item: string, mob: string, count: number, purpose: string): Promise<HuntAttempt> {
   context.progress?.(`hunting ${mob} for ${count} ${item}, for ${purpose}`);
-  const failure = await act(context, "collect_mob_drop", { mob_name: mob, drop_name: item, count }, `Hunt ${mob} for ${count} ${item}, for ${purpose}.`);
-  return failure?.status === "failed" ? await assessHuntFailure(context, item, mob, failure) : failure;
+  let part = false;
+  const result = await act(context, "collect_mob_drop", { mob_name: mob, drop_name: item, count }, `Hunt ${mob} for ${count} ${item}, for ${purpose}.`, undefined, (outcome) => {
+    part = outcome.status === "partial";
+  });
+  return { result, part };
 }
 
-/** Source refusals can be answered by the model choosing another mob or exploring. */
+/** Records the mob the item was got from, so the next read of its sources knows it (`knowledge.mob`). */
+async function recordSource(context: GatherContext, knowledge: Knowledge, item: string, mob: string): Promise<void> {
+  const source = (await huntSources(context.runtime, item)).find((source) => source.mob === mob);
+  if (source !== undefined) knowledge.mob.set(item, source);
+}
+
+/**
+ * The second pass of one held hunt: it walks to the places its animal was last seen at (`keptWalk` to each). The first hunt sent is from
+ * the refused place, unless an earlier walk of this round moved the bot: then from where it stands.
+ */
+function huntHeld(context: GatherContext, entry: Held, moved: boolean, purpose: string, scope: HuntScope): Promise<HuntFarther> {
+  const walk: HuntWalkContext = {
+    runtime: context.runtime,
+    signal: context.signal,
+    progress: context.progress,
+    heading: context.heading,
+    walk: (place, rationale) => keptWalk(context, { x: place.x, z: place.z, near_y: Math.floor(place.y), range: 12 }, rationale),
+  };
+  return huntFarther(walk, { mob: entry.mob, drop: entry.item, purpose, scope, refusal: entry.refusal, resend: moved }, () => huntAttempt(context, entry.item, entry.mob, entry.count, purpose));
+}
+
+/** Source refusals can be answered by the model choosing another mob or exploring; a stalled hunt (`stalledRequest`) is about the fights around it. */
 export function isHuntSourceFailure(detail: string): boolean {
+  if (stalledRequest(detail)) return false;
   const code = errorCode(detail);
   return code === "HUNT_TARGET_NOT_LOADED" || code === "HUNT_NO_SHIELD" || code === "HUNT_OUTMATCHED"
     || code === "HUNT_DROP_NOT_GIVEN" || code === "HUNT_APPROACH_STOPPED";
 }
 
 /** A source refusal that is a fact of the mob, so it stands for the mob's other items too: every one but `HUNT_DROP_NOT_GIVEN`, which is about the one drop its kills did not give (plan 2026-12-21-level6-c-review-fixes Task 9). */
-function isMobRefusal(detail: string): boolean {
-  return isHuntSourceFailure(detail) && errorCode(detail) !== "HUNT_DROP_NOT_GIVEN";
+function isMobRefusal(failure: FailedGather): boolean {
+  return failure.sourceFailure === true && errorCode(failure.detail) !== "HUNT_DROP_NOT_GIVEN";
 }
 
 /**

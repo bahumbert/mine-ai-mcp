@@ -13,6 +13,7 @@ import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace } from "
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
+import { endedByGoodbye } from "./goodbye.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { placeSaid, withoutAnyPlaceSaid } from "../relations/places.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -318,6 +319,7 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   try {
     if (!hears(host, message, heard, named)) return null;
     toldPlaceOfLine(host, message);
+    if (endedByGoodbye(host, message)) return null;
     if (!(await conversationGate(host, message, heard, named))) return null;
     const chat = await decideChat(host, message, heard, heardAt, talkedTo, call);
     // Marked before the release below: the waiting hold must not end before the mark, or the request expires unheard.

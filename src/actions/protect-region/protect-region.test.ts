@@ -30,6 +30,17 @@ test("a region is given by two corners or by a centre and radius, never both or 
   assert.throws(() => parseUnprotectRegionRequest({ region_id: 0 }));
 });
 
+test("a label or an owner on two lines, or with a control character, is refused with the words that say how to send it; a plain name, or one with an apostrophe and quotes, is accepted", () => {
+  const box = { corner_a: { x: 0, y: 64, z: 0 }, corner_b: { x: 4, y: 68, z: 4 }, reason: "why" };
+  const labelWords = /label must be one line of text, with no control characters: send the name without line breaks/u;
+  const ownerWords = /owner must be one line of text, with no control characters: send the player's name as the game spells it/u;
+  assert.throws(() => parseProtectRegionRequest({ ...box, label: "a\nb" }), labelWords);
+  assert.throws(() => parseProtectRegionRequest({ ...box, label: "a\u2028b" }), labelWords);
+  assert.throws(() => parseProtectRegionRequest({ ...box, label: "Tom's house", owner: "a\nb" }), ownerWords);
+  assert.throws(() => parseProtectRegionRequest({ ...box, label: "Tom's house", owner: "a\u0007b" }), ownerWords);
+  assert.equal(parseProtectRegionRequest({ ...box, label: "Tom's \"big\" house" }).label, "Tom's \"big\" house", "an apostrophe and a quote are allowed");
+});
+
 test("a plot input computes the plot's box and names its kind and centre", () => {
   assert.deepEqual(parseProtectRegionRequest({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "home", reason: "mine" }), {
     min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 }, owner: null, label: "home", reason: "mine",

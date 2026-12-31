@@ -134,7 +134,7 @@ test("the public policy edit exposes every group and reconciles the consumers of
   assert.equal(policy.snapshot().effective.combat.recover_to_health, 15);
   assert.deepEqual(
     policy.snapshot().effective.food.raw,
-    { allow: "emergency_only", hunger_at_most: 9, health_below: 10 },
+    { allow: "emergency_only", hunger_at_most: 9, health_below: 18 },
     "a partial food change keeps the other floors at their defaults",
   );
   for (const response of ["fight", "hide", "evade"] as const)

@@ -18,7 +18,7 @@ import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-ke
 import { afloatWords, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
-import { EXPLORE_REACH, OPEN_SEA_NEAR, SHORE_LEG, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, overWater, unseenWayList, unseenWays } from "./explore-ways.ts";
+import { EXPLORE_REACH, OPEN_SEA_NEAR, SHORE_LEG, type BiomePlace, boatNote, boatNoteTo, type FreeBlocks, inReach, landAhead, nearestBiomeAt, nearestFree, onWater, openSeaWays, overWater, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
 
@@ -94,12 +94,12 @@ async function exploreFrom(context: SkillContext, step: ExploreStep, why: string
   }
   // The creatures' whereabouts are read once: a kept sighting not told yet is answered without a walk (spec D5), else the read leads a refusal.
   const whereabouts = creatures.size === 0 ? {} : await readWhereabouts(context, creatures);
-  const told = toldPlaceAnswer(whereabouts, context.toldPlaces);
+  const told = await toldPlaceAnswer(context.runtime, start, whereabouts, context.toldPlaces);
   if (told !== null) return told;
   // A biome within reach needs no walk; a farther one is named in a refusal made before any leg (spec D6).
   const biomeAhead = biome === undefined ? null : await nearestBiomeAt(context, biome, start);
   if (biome !== undefined && biomeAhead !== null && inReach(biomeAhead)) return { status: "done", detail: biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, true), explored: reachedOutcome(step, biome) };
-  const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false)}`;
+  const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false, await boatNoteTo(context.runtime, start, biomeAhead))}`;
   // A creature's whereabouts lead a refusal made before any leg, and a miss's report (spec D7, D10).
   const creatureNote = whereaboutsNote(whereabouts);
   // A block she already knows of is named in the result, with get_items to fetch it (live 2026-10-07: Ayla explored
@@ -333,9 +333,35 @@ async function waterAheadRefusal(context: SkillContext, start: Position, ahead: 
   return { status: "failed", detail: `${ahead}: explore another way, carry a boat to cross it, or say so${knownNote}` };
 }
 
+/** The next leg when the way ahead is water and there is no boat: a leg, a text that ends the walk, or a result. */
+type WaterLeg =
+  | { readonly kind: "walk"; readonly leg: number; readonly target: Position }
+  | { readonly kind: "stop"; readonly text: string }
+  | { readonly kind: "result"; readonly result: SkillResult };
+
+/**
+ * Land across the water is walked to when it lies within this walk's reach (the leg ends on it); farther land is named
+ * with its go_to, so she walks there herself (live 2026-12-25: a strait 96 blocks wide, no boat, was refused). Unseen
+ * land is the refusal, or the stop after a leg she already walked.
+ */
+async function waterLeg(context: SkillContext, step: ExploreStep, walk: ExploreWalk, here: Position, leg: number, walked: number, water: { readonly chunks: number; readonly share: number }): Promise<WaterLeg> {
+  const percent = `${Math.round(water.share * 100)}% of the next ${water.chunks} chunk${water.chunks === 1 ? "" : "s"}`;
+  const land = await landAhead(context.runtime, here, walk.dx, walk.dz, leg + 16);
+  if (context.signal.aborted) return { kind: "result", result: { status: "stopped" } };
+  if (land !== null && land.distance <= Math.min(EXPLORE_LEG, EXPLORE_MAX_WALK - walked)) {
+    return { kind: "walk", leg: land.distance, target: { x: land.x, y: here.y, z: land.z } };
+  }
+  const ahead = land !== null
+    ? `${step.toward} is water ahead (${percent}); land seen about ${land.distance} blocks ${step.toward}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z}${await boatNote(context.runtime)}`
+    : `${step.toward} is water as far as you have seen (${percent})`;
+  if (walked > 0) return { kind: "stop", text: ahead };
+  if (land !== null) return { kind: "result", result: { status: "failed", detail: `${ahead}${walk.knownNote}` } };
+  return { kind: "result", result: await waterAheadRefusal(context, walk.start, ahead, walk.knownNote) };
+}
+
 /** Walks the legs of an explore until the walk is done, a creature or the block is in reach, or a leg stops; a result when the walk itself is refused or stopped. */
 async function walkLegs(context: SkillContext, step: ExploreStep, why: string, walk: ExploreWalk): Promise<WalkedLegs | SkillResult> {
-  const { start, total, boat, creatures, block, biome, knownNote, houseKeep } = walk;
+  const { start, total, boat, creatures, block, biome, houseKeep } = walk;
   let here = start;
   let stop: string | null = null;
   const toolsLost: ReturnType<typeof lostTools>[number][] = [];
@@ -346,19 +372,24 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
   let afloat = "";
   let biomeIn: BiomePlace | undefined;
   for (let walked = 0; walked < total;) {
-    const { leg, target, water } = await nextLeg(context, walk, here, total - walked);
+    const next = await nextLeg(context, walk, here, total - walked);
+    const { water } = next;
+    let { leg, target } = next;
     if (!boat && water !== null && water.share > MOSTLY_WATER) {
-      const ahead = `${step.toward} is water as far as you have seen (${Math.round(water.share * 100)}% of the next ${water.chunks} chunk${water.chunks === 1 ? "" : "s"})`;
-      if (walked > 0) {
-        stop = ahead;
+      const across = await waterLeg(context, step, walk, here, leg, walked, water);
+      if (across.kind === "result") return across.result;
+      if (across.kind === "stop") {
+        stop = across.text;
         break;
       }
-      return waterAheadRefusal(context, start, ahead, knownNote);
+      ({ leg, target } = across);
     }
     // Caves under the ground and trees over it make the column ambiguous (live 2026-10-04: "observed standable feet
     // heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy): the walk is to the open floor of the column,
     // also from underground (owner 2026-12-12: exploring is on the overworld; `near_y` only picks among open floors).
-    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, houseKeep, opened, toolsLost);
+    // `any_height` (plan 2026-12-26-l7-find-words-a2 Task 11): the walk is to the column, at whatever height it is reached,
+    // so an explore leg ends on x and z and a sea column never means a cave.
+    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, any_height: true, range: 4 }, why, houseKeep, opened, toolsLost);
     if (context.signal.aborted) return { status: "stopped" };
     // The last leg's own words replace the earlier ones: a doorway an earlier leg left open is not said after a later leg.
     leftOpen = leftOpenWords(outcome);

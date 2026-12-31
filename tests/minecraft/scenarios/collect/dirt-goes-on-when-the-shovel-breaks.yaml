@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: dirt-goes-on-when-the-shovel-breaks
+tags: [regression]
+description: >-
+  Ask for eight dirt by default with a stone shovel of two uses left in the hand and a wooden shovel spare. The shovel
+  breaks during the run, dirt needs no tool, so the run goes on with the spare and carries eight dirt. Before the fix
+  the run stopped at the break with partial progress.
+geometry:
+  - fill: { block: stone, from: [-6, -60, -6], to: [8, -60, 6] }
+  - fill: { block: dirt, from: [2, -59, -1], to: [4, -59, 2] }
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+  - "execute as @a[name=Actor,tag=!shovelSet] run item replace entity @s weapon.mainhand with minecraft:stone_shovel[damage=129] 1"
+  - "execute as @a[name=Actor,tag=!shovelSet] run tag @s add shovelSet"
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    equipment: { mainhand: stone_shovel }
+    inventory:
+      - { item: wooden_shovel, count: 1 }
+params:
+  action: collect_block
+  input: { block_name: dirt, count: 8, scaffold: false }
+  expect: { status: succeeded }
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: hasItem, item: dirt, count: 8 }
+    - { kind: completion }

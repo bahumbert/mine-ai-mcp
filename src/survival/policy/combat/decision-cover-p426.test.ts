@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "./contract.js";
-import { decideCombatResponse, type CombatContact, type CombatDecisionFacts, type CombatPurpose } from "./decision.js";
+import { combatResponseExclusions, decideCombatResponse, type CombatContact, type CombatDecisionFacts, type CombatPurpose } from "./decision.js";
 import { decideHostileReflex } from "./reflex-decision.js";
 
 /** The brain's real parser; loaded by URL because `src`'s tsconfig `rootDir` excludes `brain/` from static imports. */
@@ -161,4 +161,53 @@ test("cover is a hide directive for the shooter, on a response the model reads a
   assert.deepEqual(parseHostileContact(reflex.reason), {
     response: "hide", mobs: [{ name: "skeleton", id: 7, cell: "12,64,0" }] });
   assert.deepEqual(reflex.identity, { kind: "hide", target: [7], reason: "cover" });
+});
+
+// Plan 2026-12-27-fix-hurt-no-food task 2: a spent protective hold (`combat.protective_hold`, answered in this cell) is
+// not chosen again as cover. Without recovery the hide is refused (evade or fight); with recovery the healing hide stays.
+const SPENT_HOLD = new Set(["protective_hold"]);
+
+test("a spent protective hold with no recovery source is no cover under critical and between critical and engage: fled or withdrawn from", () => {
+  for (const [health, reason] of [[4, "hurt"], [10, "outmatched"]] as const) {
+    assert.deepEqual(choice(facts({ health })), COVER, `health ${health} without the hold`);
+    assert.deepEqual(choice(facts({ health, answered: SPENT_HOLD })), { kind: "evade", reason }, `health ${health} spent`);
+  }
+});
+
+test("a spent protective hold with a recovery source keeps the healing hide", () => {
+  assert.deepEqual(choice(facts({ health: 4, recoveryAvailable: true, answered: SPENT_HOLD })), { kind: "hide", reason: "hurt" });
+});
+
+test("a spent protective hold is no cover for a bot whose recovery is answered either", () => {
+  const input = (answered: string[]) => facts({ health: 4, recoveryAvailable: true, a2DecisionVersion: 3, answered: new Set(answered) });
+  assert.deepEqual(choice(input(["recovery"])), COVER);
+  assert.deepEqual(choice(input(["recovery", "protective_hold"])), { kind: "evade", reason: "hurt" });
+});
+
+test("a spent protective hold keeps the handoff shelter as it is, with or without the entry", () => {
+  const handoff: CombatPurpose = { kind: "handoff" };
+  assert.deepEqual(choice(facts({ health: 4, answered: SPENT_HOLD }), handoff), { kind: "hide", reason: "hurt" });
+  assert.deepEqual(choice(facts({ health: 4 }), handoff), { kind: "hide", reason: "hurt" });
+});
+
+const hideRow = (input: CombatDecisionFacts, entries: Map<string, number>) =>
+  combatResponseExclusions(input, "reason", entries).find((row) => row.response === "hide")?.excluded;
+
+test("the refused hide's receipt names the spent hold, and a hide answered in the cell still names its own entry", () => {
+  const input = facts({ health: 4, answered: SPENT_HOLD });
+  assert.deepEqual(hideRow(input, new Map([["protective_hold", 7]])), { kind: "answered", entry: 7 });
+  assert.deepEqual(hideRow(input, new Map([["hide", 3], ["protective_hold", 7]])), { kind: "answered", entry: 3 });
+});
+
+test("under the default hide policy the refused cover's receipt names the spent hold, and not without it", () => {
+  const input = facts({ health: 4, hide: "when_recovery_possible", answered: SPENT_HOLD });
+  assert.deepEqual(hideRow(input, new Map([["protective_hold", 7]])), { kind: "answered", entry: 7 });
+  assert.deepEqual(hideRow(facts({ health: 4, hide: "when_recovery_possible" }), new Map()),
+    { kind: "missing_equipment", item: "food or an observed source of regeneration" });
+  assert.deepEqual(hideRow(input, new Map([["hide", 3], ["protective_hold", 7]])), { kind: "answered", entry: 3 });
+});
+
+test("with a recovery source the receipt does not name the spent hold: the healing hide's own refusal stands", () => {
+  const input = facts({ health: 4, recoveryAvailable: true, answered: SPENT_HOLD });
+  assert.deepEqual(hideRow(input, new Map([["protective_hold", 7]])), { kind: "infeasible_now", premise: "reason" });
 });

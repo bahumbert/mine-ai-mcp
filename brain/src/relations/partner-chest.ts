@@ -1,6 +1,8 @@
 // A trade's side left in the partner's own chest while the partner is out of sight (private ticket #27): the partner, a
 // character of this brain, names the chest itself (nobody reads its files), counts what was left, and fetches it.
-import { takeFromChests } from "../gathering/chest-stock.ts";
+import type { ActOutcome } from "../body.ts";
+import { atMost, countOf, seenContents, takeFromChests, transfersOf } from "../gathering/chest-stock.ts";
+import type { Stacks } from "../gathering/stacks.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { openHomeDoorway } from "../shelter/doorway.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -55,7 +57,8 @@ export interface DepositBounds {
 
 /**
  * Puts my side into the chest a partner out of sight names; null when it names none. The way there ends once the partner is
- * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. What went in is read from the bag
+ * in view: "in_view", with nothing left in the chest, so the give goes on to the hand-over. The chest is looked into first;
+ * what went in is counted from the deposit's answer, else from the contents this bot last saw of the chest before and after, else from the bag,
  * and credited; a rest leaves the give failed and due.
  */
 export async function leaveInChest(context: SkillContext, partner: string, items: readonly ItemCount[], chest: ChestOfPartner, { known, credit, closed }: DepositBounds): Promise<ChestResult | "in_view" | null> {
@@ -68,14 +71,50 @@ export async function leaveInChest(context: SkillContext, partner: string, items
   if (over()) return { status: "failed", detail: "the trade is over: nothing given" };
   if (at === null) return null;
   const signal = closed === undefined ? context.signal : AbortSignal.any([context.signal, closed]);
-  const outcome = await context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen: () => isInView(context.runtime, partner) });
-  const { inventory } = await context.runtime.status();
-  const left = items.map(({ item, count }) => ({ item, count: Math.min(count, carriedOf(before.inventory, item) - carriedOf(inventory, item)) })).filter(({ count }) => count > 0);
+  const interruptWhen = () => isInView(context.runtime, partner);
+  const look = await context.body.act("use_container", { operation: "inspect", ...at }, `Go to ${partner}'s chest and look into it before leaving my side.`, { signal, interruptWhen });
+  if (look.status !== "succeeded") return endOf(context, partner, at, items, [], look, over);
+  // Read after the look: a partner that came into view by its end is handed the items, not put in the chest.
+  if (context.signal.aborted || over()) return endOf(context, partner, at, items, [], look, over);
+  const now = await context.runtime.status();
+  if ((findPlayer(now, partner)?.position ?? null) !== null) return "in_view";
+  const held = await seenContents(context.runtime, at, before.dimension);
+  const outcome = await context.body.act("use_container", { operation: "deposit", ...at, items: items.map(({ item, count }) => ({ item_name: item, count })) }, `Leave ${partner} my side of our trade in their chest.`, { signal, interruptWhen });
+  const left = await deposited(context, outcome, { at, dimension: before.dimension, held, bag: now.inventory }, items);
   // Counted even when the step was stopped after the deposit: the items are in their chest.
   if (left.length > 0) {
     for (const entry of left) credit?.(entry);
     chest.left(at, left);
   }
+  return endOf(context, partner, at, items, left, outcome, over);
+}
+
+/** The chest and the bag as they were before a deposit. */
+interface BeforeDeposit {
+  readonly at: Position;
+  readonly dimension: string;
+  /** What this bot last saw in the chest; null when not known. */
+  readonly held: readonly ItemCount[] | null;
+  readonly bag: Stacks;
+}
+
+/**
+ * What a deposit put into the chest, never more than was asked: nothing when it never went out (refused, or unsent),
+ * whatever the bag shows; else the answer's transfers; else the chest's contents after less before, when both are known;
+ * else what the bag lost.
+ */
+async function deposited(context: SkillContext, outcome: ActOutcome, { at, dimension, held, bag }: BeforeDeposit, items: readonly ItemCount[]): Promise<readonly ItemCount[]> {
+  if (outcome.unsent === true || outcome.status === "refused") return [];
+  const transfers = transfersOf(outcome);
+  if (transfers !== null) return atMost(items, (item) => countOf(transfers, item));
+  const contents = await seenContents(context.runtime, at, dimension);
+  if (held !== null && contents !== null) return atMost(items, (item) => countOf(contents, item) - countOf(held, item));
+  const after = (await context.runtime.status()).inventory;
+  return atMost(items, (item) => carriedOf(bag, item) - carriedOf(after, item));
+}
+
+/** How a deposit, or the look before it, ended with `left` in the chest: done, stopped, the trade over, in view, cut, or failed. */
+function endOf(context: SkillContext, partner: string, at: Position, items: readonly ItemCount[], left: readonly ItemCount[], outcome: ActOutcome, over: () => boolean): ChestResult | "in_view" {
   const whole = items.every(({ item, count }) => left.some((entry) => entry.item === item && entry.count === count));
   if (whole) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest at ${cellText(at)}` };
   if (context.signal.aborted) return { status: "stopped" };

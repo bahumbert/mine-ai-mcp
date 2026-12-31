@@ -4,6 +4,7 @@ import type { ModelCall } from "./brain-log.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
+import { dangerClause, type Danger } from "./danger-places.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
@@ -24,7 +25,8 @@ const done = { done: "ok" };
 function mindOver(logged = true) {
   const models = { chat: new ScriptedModel("chat"), action: new ScriptedModel("action"), planner: new ScriptedModel("planner") };
   const calls: ModelCall[] = [];
-  return { ...models, calls, mind: new LlmMind(models, logged ? (call) => calls.push(call) : undefined) };
+  // The second look's check (`family-check`) is no chat call: it is left out of the records these tests count.
+  return { ...models, calls, mind: new LlmMind(models, logged ? (call) => { if (call.event !== "family-check") calls.push(call); } : undefined) };
 }
 
 /** Characters of the median work prompt as the first call sends it: system and user message. */
@@ -246,8 +248,10 @@ test("the answer to an ask at its longest fits the chat room whole (plan 2026-12
   chat.reply({ yes: false });
   const items = [0, 1, 2, 3].map((index) => ({ item: longItem(index), count: 576 }));
   const bag = Array.from({ length: 36 }, (_unused, index) => ({ name: `${longItem(index % 5)}_${index}`, count: 64 }));
+  // The near chests hold as many long lines again: the answer counts them as carried, so its worst reads them too.
+  const stored = Array.from({ length: 8 }, (_unused, index) => ({ x: 3, y: 64, z: 0, blockName: "chest", item: `${longItem(index % 5)}_${index}`, count: 576, distance: 4 }));
   const opinion = `You and ${"N".repeat(16)}: -100, you see them as an enemy. Lately: ${Array.from({ length: 3 }, () => filler(120)).join("; ")}. 99 trades done, 99 kept late, 99 broken.`;
-  await mind.answerAsk({ persona: chatWorst().persona, asker: "N".repeat(16), want: items.map(({ item }) => item), offer: items, bag, lacks: items.map(({ item }) => item), opinion, where: `${"N".repeat(16)} is 4000 blocks away.` }, signal);
+  await mind.answerAsk({ persona: chatWorst().persona, asker: "N".repeat(16), want: items.map(({ item }) => item), offer: items, bag, stored, lacks: items.map(({ item }) => item), opinion, where: `${"N".repeat(16)} is 4000 blocks away.` }, signal);
   const budget = calls[0]?.budget;
   assert.equal(budget?.overBudget, false);
   assert.ok((budget?.estimated ?? Number.POSITIVE_INFINITY) <= room("chat"), `${budget?.estimated} tokens against ${room("chat")}`);
@@ -517,7 +521,17 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
 // The `give_item` field `in_return` (ticket #27, 47 characters longer), joined with the relation-score track, moved the edge up 15 tokens, from 10523 to 10538 (a scan in steps of 1 from 9000 to 11000, 2026-12-26); the budget rises to the edge, 10538.
 // The join of the two tracks: 10704 (a scan in steps of 1 from 10000 to 12500, 2026-12-26: red up to 10703, green from 10704).
-const DEATH_TRIP_FACTS_EDGE = 10704;
+// The shorter `explore` usage line (level 7, "it stops at wide water") moved the edge down 7 tokens, from 10704 to 10697, and
+// the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3) 37 more, to 10660 (a scan in steps of 1 from 10000
+// to 11000, 2026-12-26: red up to 10659, green from 10660); the budget is unchanged.
+// The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2) moved the edge down 4 tokens, from 10660 to 10656 (checked at both sides, 10655 red and 10656 green, 2026-12-26).
+// The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10653 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10652, green from 10653).
+// The shorter get_items usage line (plan 2026-12-26-l7-find-words Task 5: "such blocks" for "some", "and gathers there" cut) moved it down 3 more, to 10650 (a scan in steps of 1 from 10600 to 10720, 2026-12-26: red up to 10649, green from 10650).
+// The shorter `sleep` usage line with its "home" option (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10642 (a scan in steps of 1 from 10000 on the merged base, 2026-12-27: red up to 10641, green from 10642).
+// The older `wait` and `sleep` usage lines back (both trials missed, 2026-12-27) moved it up 12, to 10654 (a scan in steps of 1 from 10000 to 11000: red up to 10653, green from 10654).
+// The get_items usage line's "or animals" and "knowing none" wording (plan 2026-12-27-fix-meat-hunts Task 2) moved it down 1, to 10653 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10652, green from 10653).
+// The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 2, to 10655 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10654, green from 10655).
+const DEATH_TRIP_FACTS_EDGE = 10655;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10704);
   const worst = workWorst();
@@ -532,8 +546,18 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 });
 
 // The hidden go-back trip (plan 2026-12-24-r64-words-and-measures Task 1, spec D1): its reason is printed under Not listed with
-// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget:
-// the raise fits whole, the asked-again form (edge 10596 with every clause, measured 2026-12-25) leaves its trip deaths out.
+// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget.
+// Both fit with every clause: the asked-again form keeps them from 10684 (a scan in steps of 1 from 10000 to 11000, 2026-12-26;
+// the shorter "steps so far" rule of plan 2026-12-26-l7-talk-cost Task 3 moved it under the budget, from 10721) and leaves
+// its trip deaths out one token under. The shorter `wait` usage line (plan 2026-12-26-l7-find-words Task 2): 10684 -> 10680.
+// The shorter build line and the steps header's count (plan 2026-12-26-l7-body-tools Task 5) together moved it down 3 more, to 10677 (a scan in steps of 1 from 10000 to 11000 on the merged base, 2026-12-26: red up to 10676, green from 10677).
+// The shorter get_items usage line (plan 2026-12-26-l7-find-words Task 5) moved it down 4 more, to 10673 (a scan in steps of 1 from 10600 to 10720, 2026-12-26: red up to 10672, green from 10673).
+// The shorter `sleep` usage line (plan 2026-12-26-l7-homes Task 3) moved it down 8 more, to 10665 (a scan in steps of 1 from 10500 on the merged base, 2026-12-27: red up to 10664, green from 10665).
+// The older `wait` and `sleep` usage lines back (both trials missed, 2026-12-27) moved it up 13, to 10678 (a scan in steps of 1 from 10000 to 11000: red up to 10677, green from 10678).
+// The get_items usage line's "or animals" and "knowing none" wording (plan 2026-12-27-fix-meat-hunts Task 2) moved it down 1, to 10677 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10676, green from 10677).
+// The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 1, to 10678 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10677, green from 10678).
+const ASKED_AGAIN_WHOLE_EDGE = 10678;
+const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
@@ -545,7 +569,12 @@ test("the respawn with the go-back trip hidden as tried, and its asked-again for
     const facts = whole.split("\n").find((line) => line.startsWith("- Facts: ")) ?? "no facts line";
     const { text: fitted, shrunk } = fitPrompt(system, parts, SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
     assert.ok(fitted.includes(facts), `the facts line is shed or shortened at ${PROMPT_BUDGET.work}: ${facts}`);
-    assert.equal(shrunk.includes("situation-event: trip deaths left out of Not listed"), situation.refused !== undefined, shrunk.join(", "));
+    assert.equal(shrunk.includes(TRIP_DEATHS_LEFT_OUT), false, shrunk.join(", "));
+    if (situation.refused !== undefined) {
+      const under = fitPrompt(system, parts, SHRINK_ORDER.work, ASKED_AGAIN_WHOLE_EDGE - 1, 3.4);
+      assert.ok(under.shrunk.includes(TRIP_DEATHS_LEFT_OUT) && under.text.includes(facts), under.shrunk.join(", "));
+      assert.equal(fitPrompt(system, parts, SHRINK_ORDER.work, ASKED_AGAIN_WHOLE_EDGE, 3.4).shrunk.includes(TRIP_DEATHS_LEFT_OUT), false);
+    }
     assert.match(fitted, /Not listed: go back for your things: already tried from here/u);
     if (situation.refused === undefined) assert.match(fitted, /since the death that left them you died 4 more times in this dimension in the last 20 game min, the nearest 21, 30 and 47 blocks from them/u);
     else assert.match(fitted, /Your last answer \{"skill":"recover_items"\} was not offered: see "Not listed" above\./u);
@@ -597,4 +626,28 @@ test("the worst respawn event keeps the fight reflex option at both shrink level
   for (let level = 0; level <= event.maxLevel; level++) {
     assert.match(event.render(level), /change how your fight reflex acts \(now /u, `level ${level}`);
   }
+});
+
+// The worst danger clause is the death with two hostile groups, 79 characters (about 23 tokens at 3.4 characters a token),
+// above the spec's 12-18 tokens a clause: measured 2026-12-28. The six worst clauses come to 326 characters, 96 tokens.
+// Prompt wiring (plan 2026-12-28-fix-hide-danger-recover Tasks 7a and 7b) counts these clauses before the work budget moves.
+test("the six worst danger clauses fit 108 tokens in all, the longest one 79 characters, at 3.4 characters a token (plan 2026-12-28-fix-hide-danger-recover Task 6)", () => {
+  const nowMs = Date.parse("2026-12-28T18:00:00.000Z");
+  const at = (minutesAgo: number): string => new Date(nowMs - minutesAgo * 60_000).toISOString();
+  const place = { x: 0, z: 0 };
+  const hurt = (threats: { name: string; count: number }[]): Danger => ({ dimension: null, position: { x: 0, y: 64, z: 0 }, at: at(9999), died: false, threats });
+  const death = (threats: { name: string; count: number }[]): Danger => ({ dimension: "minecraft:overworld", position: { x: 0, y: 64, z: 0 }, at: at(9999), died: true, threats });
+  // The longest names the game gives a hostile, with the largest count a clause shows, in each of the six forms.
+  const worst: Danger[][] = [
+    [hurt([{ name: "wither skeleton", count: 1 }])],
+    [hurt([{ name: "wither skeleton", count: 9 }])],
+    [hurt([{ name: "wither skeleton", count: 9 }, { name: "zombified piglin", count: 9 }])],
+    [death([])],
+    [death([{ name: "wither skeleton", count: 99 }])],
+    [death([{ name: "wither skeleton", count: 99 }, { name: "zombified piglin", count: 99 }])],
+  ];
+  const clauses = worst.map((dangers) => dangerClause(dangers, place, "overworld", nowMs));
+  for (const clause of clauses) assert.ok(clause.length <= 79, `${clause.length} characters: ${clause}`);
+  const tokens = clauses.reduce((sum, clause) => sum + clause.length / 3.4, 0);
+  assert.ok(tokens <= 108, `${tokens.toFixed(1)} tokens: ${clauses.join(" | ")}`);
 });

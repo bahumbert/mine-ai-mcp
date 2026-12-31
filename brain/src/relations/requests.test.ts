@@ -24,7 +24,7 @@ test("opens up to 3, oldest dropped", () => {
 test("refused scores request_refused and closes", () => {
   const r = answerRequest(asked(fresh(), "5 oak_log"), 1, "refused", t0 + MIN, scoring);
   assert.deepEqual(r.requests, []);
-  assert.deepEqual(r.ledger.map((e) => [e.kind, e.delta, e.why]), [["request_refused", -3, "refused your request for 5 oak_log"]]);
+  assert.deepEqual(r.ledger.map((e) => [e.kind, e.delta, e.why]), [["request_refused", -3, 'refused your request for "5 oak_log"']]);
 });
 
 test("done scores request_helped and closes", () => {
@@ -88,7 +88,7 @@ test("withExpiredRequests scores each ignored request once, in one change", () =
   const next = withExpiredRequests(r, t0 + 3 * MIN, scoring);
   assert.deepEqual(next.requests, []);
   assert.deepEqual(next.ledger.map((e) => [e.kind, e.why]), [
-    ["request_ignored", "did not answer when you asked for bread"], ["request_ignored", "did not answer when you asked for wool"],
+    ["request_ignored", 'did not answer when you asked for "bread"'], ["request_ignored", 'did not answer when you asked for "wool"'],
   ]);
   assert.equal(withExpiredRequests(next, t0 + 4 * MIN, scoring).ledger.length, 2, "nothing is scored twice");
 });
@@ -96,8 +96,8 @@ test("withExpiredRequests scores each ignored request once, in one change", () =
 test("requestLines numbers the open requests with their age", () => {
   const r = answerRequest(asked(asked(fresh(), "5 oak_log", t0), "help with a house", t0 + MIN), 2, "agreed", t0 + MIN, scoring);
   assert.deepEqual(requestLines(r, "Theo", t0 + 2 * MIN), [
-    "1. You asked Theo for 5 oak_log 2 min ago.",
-    "2. You asked Theo for help with a house 1 min ago; they agreed.",
+    '1. You asked Theo for "5 oak_log" 2 min ago.',
+    '2. You asked Theo for "help with a house" 1 min ago; they agreed.',
   ]);
   assert.deepEqual(requestLines(fresh(), "Theo", t0), []);
 });
@@ -150,7 +150,7 @@ const kinds = (r: Relation) => r.ledger.map((e) => e.kind);
 test("answerHeard answers the request whose line was heard, not the newest one", () => {
   const r = saying(saying(fresh(), "5 oak_log"), "3 bread", lineFor("3 bread"), t0 + 6_000);
   const out = answerHeard(r, lineFor("5 oak_log"), "refused", t0 + 20_000, scoring);
-  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => e.why)], [["3 bread"], ["refused your request for 5 oak_log"]]);
+  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => e.why)], [["3 bread"], ['refused your request for "5 oak_log"']]);
 });
 
 test("a heard line that asked nothing answers nothing, even a piece of the asking line: the record is the same", () => {
@@ -279,6 +279,13 @@ test("the cap of three keeps a request code agreed while its doer is on the boar
   assert.deepEqual(open(gone).map(([what]) => what), ["b", "c", "d"], "the doer is no character of this brain: the oldest goes");
 });
 
+test("a request's words are cut to 200 characters in its prompt line and its ignored-request reason", () => {
+  const loaded: Relation = { ...fresh(), requests: [{ what: "q".repeat(201), at: t0, inRange: true, agreed: false, heard: false }] };
+  assert.deepEqual(requestLines(loaded, "Theo", t0), [`1. You asked Theo for "${"q".repeat(200)}" 0 min ago.`]);
+  const expired = withExpiredRequests(loaded, t0 + 3 * MIN, testScoring());
+  assert.equal(expired.ledger[0]?.why, `did not answer when you asked for "${"q".repeat(200)}"`);
+});
+
 test("a byCode request, its line and its byAnswer mark survive a note round trip; a request saved without them loads", () => {
   const agreed = answerHeard(saying(fresh(), "bread"), lineFor("bread"), "agreed", t0 + MIN, scoring);
   const back = parseRelationNote(relationNote(agreed).note)?.requests[0];
@@ -329,7 +336,7 @@ test("the answer to a later ask goes to it, not to the request whose short line 
   let r = agreedUnmarked(fresh(), "Yes please");
   r = saying(r, "3 coal", later, t0 + 1_000, true);
   r = answerHeard(r, later, "refused", t0 + 2_000, scoring);
-  assert.deepEqual([r.requests.map((q) => q.what), r.ledger.map((e) => e.why)], [[HELP], ["refused your request for 3 coal"]]);
+  assert.deepEqual([r.requests.map((q) => q.what), r.ledger.map((e) => e.why)], [[HELP], ['refused your request for "3 coal"']]);
   assert.deepEqual(kinds(answerHeard(r, "Yes please", "done", t0 + 3_000, scoring)), ["request_refused", "request_helped"]);
 });
 

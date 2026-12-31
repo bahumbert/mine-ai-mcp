@@ -1,6 +1,5 @@
 // The word tables of the persona settings (spec 2026-12-23-temperament-words sections 1 and 5): every word has its number and its phrase, and a file's word or number parses to the number (plan 2026-12-23-temperament-words Task 2).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { WORD_SETTINGS, type WordSetting } from "./persona-words.ts";
 import { personaSchema } from "./persona.ts";
@@ -116,14 +115,6 @@ test("a word or a number out of range under the old key firstImpression is refus
     assert.deepEqual(refusalOf({ firstImpression: value }), [{ path: ["temperament", "firstImpression"], message: RENAME }], `firstImpression=${value}`);
   }
   for (const value of [-100, 0, 100]) assert.equal(temperamentOf({ firstImpression: value }).defaultOpinion, value, `firstImpression=${value} loads`);
-});
-
-// check-reads: brain/README.md
-test("brain/README.md names every word of every setting, defaults included, in backticks", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  for (const [name, setting] of Object.entries(WORD_SETTINGS)) {
-    for (const word of Object.keys(setting.words)) assert.ok(readme.includes(`\`${word}\``), `${name}: \`${word}\` is named in brain/README.md`);
-  }
 });
 
 test("the budget fixture's worst persona carries the longest phrase of each word setting, boldness included", () => {

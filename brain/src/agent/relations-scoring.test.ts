@@ -26,7 +26,7 @@ test("a line that asks for something opens a request, and the answer to it score
   assert.equal(savedRelations(runtime)[0]?.requests[0]?.what, "5 oak_log");
   await agent.handle(say("Theo", "Ayla, no, sorry"));
   await clockUntil(clock, () => runtime.said.length === 2);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /Your requests to Theo:\n1\. You asked Theo for 5 oak_log 0 min ago\./u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /Your requests to Theo:\n1\. You asked Theo for "5 oak_log" 0 min ago\./u);
   await clockUntil(clock, () => savedRelations(runtime)[0]?.ledger.length === 1);
   const theo = savedRelations(runtime)[0]!;
   assert.deepEqual([theo.requests, theo.ledger[0]?.kind, theo.score], [[], "request_refused", -3]);

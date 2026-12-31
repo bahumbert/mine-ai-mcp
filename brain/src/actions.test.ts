@@ -58,6 +58,11 @@ test("every place the room line writes passes the step schema as beside: the lon
   }
 });
 
+test("protect_area's step line quotes the label and names the player bare; a farm's beside prints on one line (plan 2026-12-27-fix-steering-text Task 2b)", () => {
+  assert.equal(describeStep({ skill: "protect_area", player: "Tom", label: "Tom's house" }), 'protect "Tom\'s house" (around Tom)');
+  assert.equal(describeStep({ skill: "farm", beside: "a\nb" }), "farm the crop it has beside a b");
+});
+
 test("a beside name is 1 to 96 characters (plan 2026-12-24-r64-houses-and-pens Task 6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(97) }).success, false);
@@ -117,7 +122,7 @@ test("list_houses takes a family; abandon_house takes nothing and names a house 
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {
-  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
+  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary, its parts swappable later; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
 });
 
 test("the build line of a family with no other family has no look-up sentence", () => {
@@ -164,16 +169,27 @@ test("dig_shelter takes home: true with minutes 1 to 15 or none, and its line sa
   assert.equal(describeStep({ skill: "dig_shelter", minutes: 5 }), "dig in and wait for the day (5 min if begun by day)");
 });
 
-test("a wait takes 5 to 60 whole seconds and the player it waits for", () => {
+test("a wait takes 5 to 60 whole seconds, and optionally the player it waits for", () => {
   const parses = (fields: object) => stepSchema.safeParse({ skill: "wait", ...fields }).success;
   assert.deepEqual(stepSchema.parse({ skill: "wait", seconds: 5, for: "Tester" }), { skill: "wait", seconds: 5, for: "Tester" });
   assert.equal(parses({ seconds: 60, for: "Tester" }), true);
   assert.equal(parses({ seconds: 4, for: "Tester" }), false);
   assert.equal(parses({ seconds: 61, for: "Tester" }), false);
   assert.equal(parses({ seconds: 5.5, for: "Tester" }), false);
-  assert.equal(parses({ seconds: 30 }), false, "for whom");
   assert.equal(parses({ for: "Tester" }), false, "how long");
   assert.equal(describeStep({ skill: "wait", seconds: 30, for: "Tester" }), "wait up to 30 s for Tester to move");
+  assert.equal(describeStep({ skill: "wait", seconds: 30 }), "wait up to 30 s");
+});
+
+test("\"none\" in for of a wait or an explore reads as not given (plan 2026-12-26-l7-find-words Task 2 step 1)", () => {
+  const wait = stepSchema.parse({ skill: "wait", seconds: 30, for: "none" });
+  assert.ok(wait.skill === "wait");
+  assert.equal(wait.for, undefined);
+  assert.deepEqual(stepSchema.parse({ skill: "wait", seconds: 30 }), { skill: "wait", seconds: 30 });
+  const explore = stepSchema.parse({ skill: "explore", toward: "east", for: "none" });
+  assert.ok(explore.skill === "explore");
+  assert.equal(explore.for, undefined);
+  assert.equal(describeStep(explore), "explore 4 chunks east");
 });
 
 test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; no usage line names it", () => {
@@ -268,6 +284,19 @@ test("recover_items accepts no arguments beyond the skill", () => {
   for (const extra of [{ x: 1, y: 64, z: 2 }, { item: "dirt" }, { recover_death_items: true }]) {
     assert.equal(stepSchema.safeParse({ skill: "recover_items", ...extra }).success, false);
   }
+});
+
+test("recover_items takes x and z together, or neither (Task 8b: the chosen pile)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "recover_items", x: 473, z: -1746 }), { skill: "recover_items", x: 473, z: -1746 });
+  for (const half of [{ x: 473 }, { z: -1746 }]) {
+    assert.equal(stepSchema.safeParse({ skill: "recover_items", ...half }).success, false, `only one of x, z: ${JSON.stringify(half)}`);
+  }
+  for (const value of [30_000_000, -30_000_000]) assert.ok(stepSchema.safeParse({ skill: "recover_items", x: value, z: value }).success, `coordinate ${value} is in range`);
+  for (const value of [30_000_001, 1.5]) assert.equal(stepSchema.safeParse({ skill: "recover_items", x: value, z: 0 }).success, false, `coordinate ${value} is out of range`);
+});
+
+test("describeStep names the chosen pile's x and z when the step gives them", () => {
+  assert.equal(describeStep(stepSchema.parse({ skill: "recover_items", x: 473, z: -1746 })), "recover your things at 473 -1746");
 });
 
 test("recover_items is a movement step offered only to personas who have it", () => {

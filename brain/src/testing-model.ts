@@ -24,7 +24,7 @@ export function testPersona(overrides: PersonaOverrides = {}): Persona {
     authority: ["Server"],
     // Tests never wait on pacing: 600 goal calls a minute is one every 100 ms. No progress lines unless a test asks.
     // Everybody is trusted (`trusted: ["*"]`, no consent check) unless a test of the guard sets its own list or none.
-    settings: { combatStance: "balanced", signLineChars: 15, goalCallsPerMinute: 600, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4, restAfterStopSeconds: 0, narrateEverySeconds: 3_600, chatBurstMs: 0, chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 }, safety: { trusted: ["*"], untrustedWindowMinutes: 30 }, digStraightDown: false, chatSafety: true, feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 }, conversation: { sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60, groupReplyJitterMs: [0, 0], openingDistance: 16, stayingDistance: 32, gistLines: 60 }, relations: { enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64, obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 }, temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 }, score: { amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5, orderFollowed: -2, stockGivenLeast: -1, stockGivenMost: -4 }, hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 }, repeat: { minutes: 30, share: 0.5 }, nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2 } }, light: { block: "torch" } },
+    settings: { combatStance: "balanced", signLineChars: 15, goalCallsPerMinute: 600, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4, restAfterStopSeconds: 0, narrateEverySeconds: 3_600, chatBurstMs: 0, chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 }, safety: { trusted: ["*"], untrustedWindowMinutes: 30 }, digStraightDown: false, chatSafety: true, feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 }, conversation: { sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, declineCooldownMinutes: 5, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60, groupReplyJitterMs: [0, 0], openingDistance: 16, stayingDistance: 32, gistLines: 60 }, relations: { enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64, obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 }, temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 }, score: { amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5, orderFollowed: -2, stockGivenLeast: -1, stockGivenMost: -4 }, hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 }, repeat: { minutes: 30, share: 0.5 }, nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2 } }, light: { block: "torch" } },
     models: {},
     ...overrides,
     preferences: personaPreferencesSchema.parse(overrides.preferences),
@@ -42,6 +42,16 @@ export function untrustingPersona(overrides: Partial<Persona> = {}): Persona {
 function asksForOrder(reply: object): boolean {
   const { route } = reply as { readonly route?: unknown };
   return route === "act" || route === "later";
+}
+
+/** `held`, rejected with the signal's reason as soon as it aborts, as the model client ends a call in flight. */
+function untilAborted(held: Promise<void>, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    void held.then(() => { signal?.removeEventListener("abort", abort); resolve(); });
+  });
 }
 
 /** A chat model replying from a script, recording what it was sent. */
@@ -107,10 +117,47 @@ export class ScriptedModel implements ChatModel {
     return this;
   }
 
-  async complete(turns: readonly ChatTurn[], _signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
+  /**
+   * The second-look checks of chat answers (`family-check`, spec 2026-12-27-fix-family-chat), told by their system text and
+   * kept apart: `requests` and the others stay those of the chat answers. Each is answered from {@link checkReply}, else "fit".
+   */
+  readonly checks: { readonly turns: readonly ChatTurn[]; readonly options: CompleteOptions | undefined }[] = [];
+  private readonly checkReplies: (string | null)[] = [];
+
+  /** Queue answers to the next checks, as objects (sent as JSON) or raw text. Past the queue a check says "fit". */
+  checkReply(...answers: (string | object)[]): this {
+    this.checkReplies.push(...answers.map((answer) => (typeof answer === "string" ? answer : JSON.stringify(answer))));
+    return this;
+  }
+
+  /** The next check finds the model server away, as the real client reports it. */
+  checkAway(): this {
+    this.checkReplies.push(null);
+    return this;
+  }
+
+  private readonly checkHolds: Promise<void>[] = [];
+
+  /** The next check waits (after it is recorded) until the returned function is called, or rejects once aborted: a slow check. */
+  holdCheck(): () => void {
+    let release!: () => void;
+    this.checkHolds.push(new Promise((resolve) => { release = resolve; }));
+    return release;
+  }
+
+  async complete(turns: readonly ChatTurn[], signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
     if (turns.at(-1)?.content.includes("\nBefore your answer goes out: ") === true) {
       this.giftAsks.push({ turns: [...turns], options });
       return { text: this.giftReplies.shift() ?? '{"gift":null}', ...NO_COUNTS };
+    }
+    if (turns[0]?.content.startsWith(CHECK_START) === true) {
+      this.checks.push({ turns: [...turns], options });
+      const checkHold = this.checkHolds.shift();
+      if (checkHold !== undefined) await untilAborted(checkHold, signal);
+      const queued = this.checkReplies.shift();
+      const answer = queued === undefined ? FIT_CHECK : queued;
+      if (answer === null) throw new ModelUnavailable(`[LLM_UNAVAILABLE] ${this.name}: the model server did not answer`);
+      return { text: answer, ...NO_COUNTS };
     }
     // A swap is judged in a call of its own before a yes to it counts: "fair", outside the script and the records, unless the test scripts a verdict next.
     if (turns[0]?.content.includes('"hand_over"') === true && this.replies[0]?.text.includes('"verdict"') !== true) return { text: FAIR_SWAP, ...NO_COUNTS };
@@ -140,6 +187,9 @@ export interface ReplyCounts {
 const NO_COUNTS: ReplyCounts = { promptTokens: null, contextTokens: null };
 const FAIR_SWAP = JSON.stringify({ hand_over: "", receive: "", verdict: "fair" });
 const SAFE_ORDER = JSON.stringify({ danger: "none", ready: "", verdict: "safe" });
+/** The first words of the second look's system text (`second-look.ts`): a check call is told by them. */
+const CHECK_START = "Children may play in this Minecraft world. You check";
+const FIT_CHECK = JSON.stringify({ job_unfit: false, say_unfit: false, why: "" });
 
 /** One scripted model per tier, plus the mind using them. */
 export function scriptedMind(localizedChat?: LocalizedChat) {

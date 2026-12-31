@@ -29,8 +29,12 @@ import { watchServerTags } from "../world/server-tags.js";
 import { watchAirHistory } from "../world/air-supply.js";
 import { watchPlacedLights } from "../world/placed-lights.js";
 import { watchSyncSections } from "../diagnostics/sync-sections.js";
+import { ConnectionFailed, finalRefusal, type ConnectionLoss } from "./lost-connection.js";
+import { watchSilence } from "./silence-watch.js";
 
 const DEBUG_CONNECTION_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
+/** The largest delay a timer takes: the client's keep-alive check set to it never fires in a run (`watchSilence` replaces it). */
+const KEEP_ALIVE_CHECK_NEVER_MS = 2 ** 31 - 1;
 /** `send_message` itself gives up on the echo after 5 s; this bounds a call that never settles at all. */
 const CHAT_COMMAND_WHISPER_TIMEOUT_MS = 10_000;
 
@@ -41,6 +45,16 @@ const CHAT_COMMAND_WHISPER_TIMEOUT_MS = 10_000;
 export function kickReason(reason: unknown): string {
   if (typeof reason === "string") return reason;
   return JSON.stringify(reason, (_key, value: unknown) => (typeof value === "bigint" ? String(value) : value));
+}
+
+/** The loss a kick is: its words, and the refusal it names if no retry can change it. */
+function kickLoss(reason: unknown): ConnectionLoss {
+  return { reason: kickReason(reason), final: finalRefusal(reason) };
+}
+
+/** A failed connection whose loss is its message, with no refusal a retry cannot change. */
+function plainLoss(failure: Error): ConnectionLoss {
+  return { reason: failure.message, final: null };
 }
 
 interface ConnectedBot extends Disposable {
@@ -117,6 +131,9 @@ function createWatchedBot(configuration: HostOptions): Bot {
     username: configuration.username,
     auth: configuration.auth,
     version: configuration.version,
+    // The client's own keep-alive check never fires: `watchSilence` ends a silent connection. `keepAlive: false` is not used,
+    // since it stops the answers to the server's keep-alive packets.
+    checkTimeoutInterval: KEEP_ALIVE_CHECK_NEVER_MS,
     ...BOT_PHYSICS_OPTIONS,
   });
   attachBotWatchers(bot);
@@ -132,6 +149,16 @@ export function attachBotWatchers(bot: Bot): void {
   watchHeightHints(bot);
 }
 
+/**
+ * Leaves the server. `quit` comes with Mineflayer's kick plugin, injected a timer after the client is made: a port that
+ * refuses answers before it (live 2026-12-31), so the client is then ended itself.
+ */
+function leaveServer(bot: Bot): void {
+  const reason = "Minecraft MCP server stopped.";
+  if (typeof bot.quit === "function") bot.quit(reason);
+  else bot._client.end(reason);
+}
+
 async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
   using resources = new DisposableStack();
   const neoforgeComponents =
@@ -143,7 +170,8 @@ async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
   // Node's default cap of ten, so raise it while keeping a finite ceiling
   // so a genuine listener leak still warns.
   bot.setMaxListeners(40);
-  resources.defer(() => bot.quit("Minecraft MCP server stopped."));
+  resources.defer(() => leaveServer(bot));
+  resources.use(watchSilence(bot._client));
   loadBotPlugins(bot);
 
   using listeners = new DisposableStack();
@@ -171,37 +199,32 @@ async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {
         finish({ kind: "failed", error: cause instanceof Error ? cause : new Error(String(cause)) });
       }
     };
-    const failed = (error: Error) => finish({ kind: "failed", error });
+    const failed = (error: Error) => finish({ kind: "failed", error: new ConnectionFailed(error.message, plainLoss(error)) });
     const kicked = (reason: unknown) =>
       finish({
         kind: "failed",
-        error: new Error(`Minecraft kicked ${configuration.username}: ${kickReason(reason)}`),
+        error: new ConnectionFailed(`Minecraft kicked ${configuration.username}: ${kickReason(reason)}`, kickLoss(reason)),
       });
-    const timer = setTimeout(
-      () =>
-        finish({
-          kind: "failed",
-          error: new Error(`Minecraft connection timed out after ${configuration.connectTimeoutMs} ms.`),
-        }),
-      configuration.connectTimeoutMs,
-    );
+    const timer = setTimeout(() => {
+      const message = `Minecraft connection timed out after ${configuration.connectTimeoutMs} ms.`;
+      finish({ kind: "failed", error: new ConnectionFailed(message, { reason: message, final: null }) });
+    }, configuration.connectTimeoutMs);
     listeners.defer(() => clearTimeout(timer));
     bot._client.once("login", loggedIn);
-    listeners.defer(() => {
-      bot._client.off("login", loggedIn);
-    });
+    listeners.defer(() => bot._client.off("login", loggedIn));
     bot.once("spawn", spawned);
-    listeners.defer(() => {
-      bot.off("spawn", spawned);
-    });
+    listeners.defer(() => bot.off("spawn", spawned));
     bot.once("error", failed);
-    listeners.defer(() => {
-      bot.off("error", failed);
-    });
+    listeners.defer(() => bot.off("error", failed));
     bot.once("kicked", kicked);
-    listeners.defer(() => {
-      bot.off("kicked", kicked);
-    });
+    listeners.defer(() => bot.off("kicked", kicked));
+    // A connection that ends before it spawns fails the start at once, not at the connect timeout.
+    const ended = (reason: string) => {
+      const message = `Minecraft connection ended: ${reason}`;
+      finish({ kind: "failed", error: new ConnectionFailed(message, { reason: message, final: null }) });
+    };
+    bot.once("end", ended);
+    listeners.defer(() => bot.off("end", ended));
   });
 
   const identity = deriveMinecraftBotDataIdentity({
@@ -221,6 +244,8 @@ export interface RuntimeHost extends AsyncDisposable {
   /** A new MCP server over this runtime for one more session: what HTTP creates per client, handed to the link. */
   createMcpSession(): McpSessionServer;
   close(): Promise<void>;
+  /** Closes the runtime alone (its bot and store), the HTTP server left as it is: a lost connection ends the process with it. */
+  closeRuntime(): Promise<void>;
 }
 
 /** What the runtime's incident recorder keeps, and which source, instance and Minecraft server its incidents name. */
@@ -289,23 +314,33 @@ function serveRuntimeHttp(resources: AsyncDisposableStack, parts: RuntimeHttpPar
 
 /**
  * What the host knows of its Minecraft connection, on listeners `resources` removes: lost during the start it fails the
- * start (`assertConnected`), lost while serving it is one line and the host goes on answering.
+ * start (`assertConnected`), lost while serving it is one line and `lost`, and the host goes on answering until its owner ends it.
  */
-function watchHostConnection(bot: Bot, username: string, stopping: () => boolean, resources: AsyncDisposableStack) {
+function watchHostConnection(
+  bot: Bot,
+  username: string,
+  stopping: () => boolean,
+  lost: (loss: ConnectionLoss) => void,
+  resources: AsyncDisposableStack,
+) {
   let connected = true;
   let running = false;
-  let connectionFailure: Error | null = null;
+  let connectionFailure: ConnectionFailed | null = null;
   let runtime: MinecraftRuntime | null = null;
+  // A kick reaches the runtime's disconnect as a string only, so its raw value is kept here for the loss.
+  let kickedLoss: ConnectionLoss | null = null;
 
   const connectionEnded = (failure: Error) => {
     connected = false;
+    const loss = kickedLoss ?? plainLoss(failure);
     if (!running) {
-      connectionFailure ??= failure;
+      connectionFailure ??= new ConnectionFailed(failure.message, loss);
     } else if (!stopping()) {
       // Leave HTTP available to deliver pending failures and report the lost
       // connection. Closing SSE first strands the caller in SDK reconnection.
-      // A new Minecraft connection requires an explicit service restart.
+      // The owner of the process decides what a lost connection ends (`lost`).
       process.stderr.write(`[mine-ai-mcp] ${failure.message}\n`);
+      lost(loss);
     }
   };
   const endedDuringStartup = (reason: string) => connectionEnded(new Error(`Minecraft connection ended: ${reason}`));
@@ -316,8 +351,10 @@ function watchHostConnection(bot: Bot, username: string, stopping: () => boolean
   const failedConnection = (failure: Error) =>
     runtime ? runtime.disconnect(failure.message) : connectionEnded(failure);
   bot.on("error", failedConnection);
-  const kicked = (reason: unknown) =>
+  const kicked = (reason: unknown) => {
+    kickedLoss = kickLoss(reason);
     failedConnection(new Error(`Minecraft kicked ${username}: ${kickReason(reason)}`));
+  };
   bot.on("kicked", kicked);
   resources.defer(() => {
     bot.off("error", failedConnection);
@@ -365,19 +402,56 @@ async function serveRuntime(
   return { server: httpServer, port: address.port };
 }
 
+/** The errors thrown, first one first, out of the `SuppressedError`s that `using` stacks wrap them in. */
+function thrownErrors(failure: unknown): unknown[] {
+  if (!(failure instanceof SuppressedError)) return [failure];
+  return [...thrownErrors(failure.suppressed), ...thrownErrors(failure.error)];
+}
+
 /**
- * Connects the bot and serves it. A lost Minecraft connection leaves the host answering; a bot-data store that stopped
- * for good is `onStoreStopped`'s, since only a new process can open it again.
+ * What a failed start throws. An error thrown while a `using` stack unwinds hides the join's own failure inside a
+ * `SuppressedError`: a `ConnectionFailed` found there is thrown as itself, each clean-up error written to stderr.
  */
-export async function startRuntimeHost(
+function startFailureOf(cause: unknown): unknown {
+  const [first, ...cleanUpFailures] = thrownErrors(cause);
+  if (!(first instanceof ConnectionFailed)) return cause;
+  for (const failure of cleanUpFailures) {
+    const text = failure instanceof Error ? failure.stack : String(failure);
+    process.stderr.write(`[mine-ai-mcp] cleaning up after the failed join failed too: ${text}\n`);
+  }
+  return first;
+}
+
+/**
+ * Connects the bot and serves it. A lost Minecraft connection leaves the host answering until `onConnectionLost` ends it
+ * (the process ends the runtime); a bot-data store that stopped for good is `onStoreStopped`'s, since only a new process
+ * can open it again. A join that failed rejects with its `ConnectionFailed`, whatever its clean-up did.
+ */
+export async function startRuntimeHost(...start: Parameters<typeof openRuntimeHost>): Promise<RuntimeHost> {
+  try {
+    return await openRuntimeHost(...start);
+  } catch (cause) {
+    throw startFailureOf(cause);
+  }
+}
+
+/** The start itself: each resource it opens is released when it fails, and kept for `close` when it succeeds. */
+async function openRuntimeHost(
   source: SourceIdentity,
   configuration: HostOptions,
   onStoreStopped?: (cause: string) => void,
+  onConnectionLost: (loss: ConnectionLoss) => void = () => {},
 ): Promise<RuntimeHost> {
   await using resources = new AsyncDisposableStack();
   const { bot, identity } = resources.use(await connectBot(configuration));
   let stopPromise: Promise<void> | null = null;
-  const connection = watchHostConnection(bot, configuration.username, () => stopPromise !== null, resources);
+  const connection = watchHostConnection(
+    bot,
+    configuration.username,
+    () => stopPromise !== null,
+    onConnectionLost,
+    resources,
+  );
 
   // Routes follow the bot from here on, and the highlighter owns the feed and
   // its audience. Every presentation decision stays at the highlight call.
@@ -418,5 +492,6 @@ export async function startRuntimeHost(
   );
   const lifetime = resources.move();
   const close = () => (stopPromise ??= lifetime.disposeAsync());
-  return { server: httpServer, links, createMcpSession, close, [Symbol.asyncDispose]: close };
+  const closeRuntime = () => activeRuntime.close();
+  return { server: httpServer, links, createMcpSession, close, closeRuntime, [Symbol.asyncDispose]: close };
 }

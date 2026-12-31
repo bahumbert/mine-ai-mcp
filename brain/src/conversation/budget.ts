@@ -1,8 +1,9 @@
 /** How many conversations this brain holds at once, which openings its bots have made on purpose, and what is remembered of a talk the model did not sum up. */
 import type { ChatLine } from "../mind.ts";
+import { cutText } from "../said-text.ts";
 
 /** The most of a member's last line the fallback gist quotes. */
-const FALLBACK_GIST_CHARS = 120;
+const FALLBACK_GIST_CHARS = 100;
 
 /**
  * Conversations this brain's characters have opened and still hold; at most `max` at a time (`--max-conversations`).
@@ -13,6 +14,8 @@ export class ConversationBudget {
   private seq = 0;
   /** The sequence number of the latest opening each (sender, recipient) pair noted, names lower case. */
   private readonly noted = new Map<string, number>();
+  /** The goodbye each (sender, recipient) pair noted last, as the text the sender said; read once by `takeGoodbye`. */
+  private readonly goodbyes = new Map<string, string>();
   constructor(readonly max: number) {}
 
   tryTake(): boolean {
@@ -37,7 +40,28 @@ export class ConversationBudget {
   /** `from` deliberately opened a talk to each of `to`: the brain's bots see it, whatever their own records hold. */
   noteOpening(from: string, to: readonly string[]): void {
     this.seq += 1;
-    for (const name of to) this.noted.set(pairKey(from, name), this.seq);
+    for (const name of to) {
+      this.noted.set(pairKey(from, name), this.seq);
+      this.goodbyes.delete(pairKey(from, name));
+    }
+  }
+
+  /** `from` said `text` as its goodbye to `to`: when `to` hears that same text from `from`, the talk ends unanswered (read by `takeGoodbye` on `to`'s side). */
+  noteGoodbye(from: string, to: string, text: string): void {
+    this.goodbyes.set(pairKey(from, to), text);
+  }
+
+  /** Drops the goodbye note of (`from`, `to`), if any. */
+  forgetGoodbye(from: string, to: string): void {
+    this.goodbyes.delete(pairKey(from, to));
+  }
+
+  /** True, and the note is removed, when the note of (`from`, `to`) holds exactly `text`; else false and the note stays. */
+  takeGoodbye(from: string, to: string, text: string): boolean {
+    const key = pairKey(from, to);
+    if (this.goodbyes.get(key) !== text) return false;
+    this.goodbyes.delete(key);
+    return true;
   }
 
   /** Whether `from` noted an opening to `to` after sequence number `seq`. */
@@ -55,7 +79,7 @@ function pairKey(from: string, to: string): string {
 export function fallbackGist(topic: string, othersLines: readonly ChatLine[], others: readonly string[]): string {
   if (topic !== "") return topic;
   const last = othersLines.at(-1);
-  if (last !== undefined) return `${last.speaker}: "${last.text}"`.slice(0, FALLBACK_GIST_CHARS);
+  if (last !== undefined) return `${last.speaker}'s last line was: ${cutText(last.text, FALLBACK_GIST_CHARS)}`;
   return `with ${others.join(", ")}`;
 }
 

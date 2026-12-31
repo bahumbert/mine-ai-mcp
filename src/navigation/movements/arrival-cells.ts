@@ -1,5 +1,5 @@
 /** The cells a movement that carries past its destination may end on. */
-import { hasUnstableFallingSupport, isHeadPassable, isPassable, isSafeSupport } from "../world/block-geometry.js";
+import { hasUnstableFallingSupport, holdsCentredBody, isHeadPassable, isPassable } from "../world/block-geometry.js";
 import type { BlockPosition } from "../world/world.js";
 import type { MovementGenerationContext } from "./catalogue.js";
 import { landsOnFarmland } from "./expansion-cells.js";
@@ -27,7 +27,7 @@ export function arrivals(
   const clear =
     isPassable(cells.look(x, y, z)) &&
     isHeadPassable(cells.look(x, y + 1, z)) &&
-    isSafeSupport(cells.look(x, y - 1, z)) &&
+    holdsCentredBody(cells.look(x, y - 1, z), cells.look(x, y, z)) &&
     !landsOnFarmland(context.policy, cells.look(x, y - 1, z)) &&
     !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z);
   return clear ? [destination, { x, y, z }] : [destination];

@@ -29,7 +29,7 @@ export interface OpenNeeds {
 export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodReserve: number | undefined, hungry = false): OpenNeeds {
   const caring = findCaringNeeds({ snapshot, ownHome: false, unfinished: false, ranged: null, foodReserve });
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  const food = hungry || caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} points)`) : null;
+  const food = hungry || caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} hunger)`) : null;
   const items = bed === null || !bedNeedFires(snapshot) ? [] : bed.mobs.flatMap(({ item, count }) => {
     const missing = count - carried(snapshot.inventory, item);
     return missing > 0 ? [{ item, missing, forWhat: "a bed" }] : [];

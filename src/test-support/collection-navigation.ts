@@ -1,6 +1,6 @@
 // Navigation stand-ins for collect_block tests that keep the real target scan and never route.
 import type { collectBlock } from "../actions/collect-block/collect-block.js";
-import type { NavigationRuntime } from "../navigation/index.js";
+import type { NavigateOptions, NavigationRuntime } from "../navigation/index.js";
 import { liveBlockReader } from "../navigation/mineflayer/world.js";
 import type { FakeHarness } from "./fake-bot/index.js";
 
@@ -19,5 +19,16 @@ export function shoreNavigation(harness: FakeHarness): NavigationRuntime {
       if (property === "world") return { blockAt: liveBlockReader(harness.bot), revision: 0, subscribe: () => () => {} };
       return Reflect.get(navigation, property);
     },
+  });
+}
+
+/** The shore navigation, but the route selects the named held tool at once and completes: a mine run that holds that tool. */
+export function holdingNavigation(harness: FakeHarness, item: string): NavigationRuntime {
+  return new Proxy(shoreNavigation(harness), {
+    get: (navigation, property) => property !== "navigate" ? Reflect.get(navigation, property)
+      : async (options: NavigateOptions) => {
+        options.onToolSelected?.(harness.bot.registry.itemsByName[item]!.id);
+        return { status: "completed", elapsedMs: 0 };
+      },
   });
 }

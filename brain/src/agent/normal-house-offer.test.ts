@@ -11,9 +11,9 @@ import { newWork } from "./work.ts";
 import { plotBox, plotGap, sharedSide } from "../../../src/world/plots.ts";
 import { Agent } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { billOfMaterials } from "../building/blueprint.ts";
+import { billOfMaterials, DIG_ROLE } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
-import { planTemplate } from "../building/plan.ts";
+import { planTemplate, siteAt } from "../building/plan.ts";
 import { stageCells } from "../building/stage-progress.ts";
 import { FixedGameData } from "../gathering/fixed-game-data.ts";
 import { housesOf, starterFor, templateFor, TEMPLATES } from "../building/templates.ts";
@@ -237,6 +237,20 @@ test("a build refused for its place holds that place as a whole: the next offer 
     const home = await homePlot(bot);
     assert.notEqual(sideOf(home, spotOf(await bot.offer())), sideOf(home, first), name);
   }
+});
+
+test("a rustic-medium build refused on a standing home holds that spot: the next offer does not name it, even within the kept 60 s", async () => {
+  const bot = await atSmallHome();
+  const first = spotOf(await bot.offer());
+  // The walls of a rustic-medium house stand at the offered spot (the walls at the door's two heights, as the build reads them).
+  const medium = templateFor("rustic-medium")!;
+  for (const cell of planTemplate(medium, siteAt(first, null, "north")).cells) {
+    if ((cell.y === first.y || cell.y === first.y + 1) && cell.role !== DIG_ROLE) bot.runtime.world.set(`${cell.x},${cell.y},${cell.z}`, "cobblestone");
+  }
+  const offered = stepOf(await bot.offer());
+  const refused = await buildOffered(bot, { ...offered, template: medium.id, x: first.x, y: first.y, z: first.z });
+  assert.match(refused.status === "failed" ? refused.detail : refused.status, /a house already stands at/u);
+  assert.notDeepEqual(spotOf(await bot.offer()), first);
 });
 
 test("a site that cannot be levelled without a platform in the air is held, whatever the y the step named", async () => {
@@ -649,4 +663,16 @@ test("with no dry spot beside the land the step carries no place; it runs as the
   assert.equal(built.status, "done", JSON.stringify(built));
   const door = bot.memory.places.at(-1)!.house!.door;
   assert.ok(Math.hypot(door.x - 100, door.z - 100) <= 4, JSON.stringify(door));
+});
+
+test("a homeless bot's work question carries the house step words: 25 dirt gives them, 24 none, a requester none", async () => {
+  const runtime = new FakeRuntime();
+  const agent = new Agent({ persona: testPersona(), runtime, mind: scriptedMind().mind, otherAgents: others(), random: () => 0, log: () => {} });
+  const workWith = async (count: number, requester: string | null = null) => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -2.5 }, inventory: [{ name: "dirt", count }] };
+    return agent["workExtras"](newWork({ text: "build a house", requester, purpose: null }), await runtime.status());
+  };
+  assert.match(String((await workWith(25)).houseStep), /\{"skill":"build"/u);
+  assert.equal((await workWith(24)).houseStep, undefined, "short: no words");
+  assert.equal((await workWith(25, "Alex")).houseStep, undefined, "a requester: no words");
 });

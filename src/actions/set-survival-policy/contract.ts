@@ -7,7 +7,7 @@ export const SET_SURVIVAL_POLICY_DESCRIPTION =
   "Groups: navigation (scaffold_blocks: preferred automatic building blocks; hostile_avoidance_multiplier: route caution, default 1; bucket_fall_save: emergency water rescue, default true; bucket_drops: planned water drops, default true; dig_straight_down: routes may dig the block beneath the bot, default true, false leaves only staircase descents), " +
   "navigation.report_open_sky: view_status reports where a foreground route first goes under the open sky (no solid block but leaves overhead); the route is not changed; default false. " +
   "combat (engagement, hiding, recovery, retreat, melee, bow, shield, terrain, health thresholds, tactical budgets) and " +
-  "food (raw: when uncooked food may be eaten automatically). " +
+  "food (raw: when uncooked food may be eaten automatically; keep: item counts automatic eating takes last). " +
   "set merges the named fields as overrides, each carrying the lifetime you give it, so an encounter tweak never disturbs a session setting; " +
   "standing lasts until changed, cleared, reset by the model or disconnect, and is kept across death and dimension change. " +
   "clear removes overrides by path such as combat.hide or food.raw.allow; reset restores every default. " +

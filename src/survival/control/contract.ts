@@ -58,6 +58,12 @@ export interface ReflexDefinition<Danger, Response, Outcome> {
   /** Captured only on a changed decision, so physics updates cannot flood receipts. */
   decisionFacts?(danger: Danger): Facts;
   facts(response: Response): AnsweredScope;
+  /**
+   * The scope the response starts in, read before `act`. A response that moves the body (an evade) settles in another
+   * cell; when that settled scope differs, the failure is remembered under this start scope too, so the cell it began
+   * in stays answered. Null (the default) remembers the settled scope alone.
+   */
+  startScope?(response: Response): AnsweredScope | null;
   /** What this response may hold the body for: the runner releases a claim that runs into either limit. */
   limits(response: Response): ReflexLimits;
   /** A fight measures travel toward its targets in its own probe instead of crediting shuttling. */

@@ -100,9 +100,6 @@ specifies its execution kind:
   whose retained executor can continue after an autonomous reflex.
 - `control`: Out-of-band tools such as `cancel_foreground_action` that
   bypass the foreground lock to stop or observe active tasks.
-- `concurrent`: Tools such as `send_message` that act without the body (public
-  chat). They run beside whatever foreground action is running, are never refused
-  with `[ACTION_BUSY]`, and never cancel it. They are direct calls, not submissions.
 
 MCP foreground submissions return an action ID immediately unless `wait_timeout_ms`
 requests an initial bounded wait for a full result or pending progress. The bot runtime owns
@@ -131,8 +128,8 @@ Bot data is a local SQLite database owned by
 durable storage for bot status, carried inventory, container slot layouts,
 discovered chunks, and action call logs.
 
-The host sends read-only queries to the store's worker thread, which runs them one
-at a time against SQLite and returns each answer to the host. A persistent store that gives no reply to a call for 60 s is stopped. Storage supports both persistent disk files and temporary
+The host runs synchronous, read-only queries against SQLite without blocking
+connection state. Storage supports both persistent disk files and temporary
 in-memory databases.
 
 ## What is the frontier?
@@ -143,8 +140,7 @@ loaded chunk columns and records biome samples, material palettes, and
 surface-water fractions.
 
 A chunk is flagged as a frontier chunk (`is_frontier = 1`) whenever at least one
-of its four cardinal neighbours is not seen by this bot (a sighting row in
-`frontier_seen`); the flag is computed by the `frontier_chunks` view, never stored.
+of its four cardinal neighbours has not yet been committed to SQLite.
 
 ## How do events produce notification summaries?
 

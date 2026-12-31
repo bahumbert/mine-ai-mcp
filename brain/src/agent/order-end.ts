@@ -1,5 +1,6 @@
 // The order check in the work loop: asked after an order's finished step, its "finished" ends the order (plan
-// 2026-12-10-order-completion-a8 T37). A turn of the loop holds the check or the work call, never both: after "goes on"
+// 2026-12-10-order-completion-a8 T37). An own goal is asked the same after a step that ended done whole (T3, plan
+// 2026-12-26-l7-goal-end), logged as a goal check. A turn of the loop holds the check or the work call, never both: after "goes on"
 // the loop turns and the work call decides on a fresh status.
 import { ModelUnavailable } from "../chat-model.ts";
 import type { Mind, WorkDecision } from "../mind.ts";
@@ -23,9 +24,10 @@ export interface OrderEndHost {
 }
 
 /**
- * Whether the check is asked now: a check model is set, the order's last step ended done and does not go on
- * (`orderCheckRuns`), no earlier step still says more of it is left (`workGoesOn`), and this step was not asked about yet.
- * `readOrderCheck` gives an empty summary when no step ended done whole, which this rules out: keep it the only entry.
+ * Whether the check is asked now: a check model is set, `orderCheckRuns` holds for the last step (an order's step that
+ * ended done and does not go on, or an own goal's step done whole), no earlier step still says more of it is left
+ * (`workGoesOn`), and this step was not asked about yet. `orderCheckRuns` makes the last step one that ended done, so the
+ * summary `readOrderCheck` gives is never empty here.
  */
 export function orderCheckDue(host: OrderEndHost, work: Work): boolean {
   const last = work.steps.at(-1);
@@ -55,6 +57,7 @@ export async function askOrderCheck(host: OrderEndHost, work: Work, signal: Abor
   const { persona, mind, log } = host.options;
   const last = work.steps.at(-1) ?? null;
   const text = JSON.stringify(work.objective.text);
+  const check = work.objective.requester === null ? "goal check" : "order check";
   let answer: OrderCheckAnswer;
   try {
     answer = await mind.checkOrder({ persona, objective: work.objective, steps: [...work.steps] }, signal);
@@ -67,7 +70,7 @@ export async function askOrderCheck(host: OrderEndHost, work: Work, signal: Abor
     }
     await host.settled();
     if (signal.aborted || host.stack.at(-1) !== work) return null;
-    log(`order check failed on ${text}: ${String(error)}`);
+    log(`${check} failed on ${text}: ${String(error)}`);
     work.checked = last;
     work.checkAway = 0;
     return null;
@@ -76,7 +79,7 @@ export async function askOrderCheck(host: OrderEndHost, work: Work, signal: Abor
   if (signal.aborted || host.stack.at(-1) !== work) return null;
   host.resetModelFailures();
   work.checkAway = 0;
-  log(`order check on ${text}: ${answer.finished ? "finished" : "goes on"}`);
+  log(`${check} on ${text}: ${answer.finished ? "finished" : "goes on"}`);
   if (answer.finished) return { kind: "done", summary: answer.summary };
   work.checked = last;
   work.saidLeft = last;

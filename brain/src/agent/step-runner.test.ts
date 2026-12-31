@@ -20,7 +20,7 @@ import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
-import { StepRunner } from "./step-runner.ts";
+import { recordOf, StepRunner } from "./step-runner.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
 import { neededWork, pushSituation } from "./stack.ts";
@@ -123,7 +123,23 @@ test("a step's record keeps what its result says of the job and the site, and a 
   assert.deepEqual(await kept({ result: { status: "stopped" } }), neither);
 });
 
-test("the step journal keeps the goesOn of a done result; a death, a stall or a failure journals none", async () => {
+// Plan 2026-12-28-fix-missing-words Task 2: a done `store_items` with `noFreeCell` (the bed stood after a chest with no free cell) keeps the mark like a failed one.
+test("a done store_items with noFreeCell keeps the no-free-cell mark; a plain done store keeps nothing", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, memory } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  const decision = { kind: "step" as const, thought: "", step: { skill: "store_items" as const, items: [{ item: "cobblestone" }] } };
+  let kept = 0;
+  memory.keepNoFreeCell = () => { kept += 1; };
+  const record = (result: Parameters<StepRunner["recordStep"]>[2]["result"]) => runner.recordStep(newWork({ text: "store the cobblestone", requester: null, purpose: "storing" }), decision,
+    { label: "store items", result, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null }, snapshot);
+  await record({ status: "done", detail: "stored 3 cobblestone; your bed is still in your bag", partly: true, noFreeCell: true });
+  assert.equal(kept, 1, "a done store with no free cell keeps the mark");
+  await record({ status: "done", detail: "stored 3 cobblestone" });
+  assert.equal(kept, 1, "a plain done store keeps nothing");
+});
+
+test("the step journal keeps the goesOn and whole of a done result; a death or a failure after a stall journals no goesOn, and a done result without them journals neither key", async () => {
   const entries: BrainEvent[] = [];
   const runtime = new FakeRuntime();
   const { runner } = stepRunnerFor(runtime, testPersona(), scriptedMind().mind, (entry) => entries.push(entry));
@@ -154,6 +170,23 @@ test("the step journal keeps the goesOn of a done result; a death, a stall or a 
   assert.equal("goesOn" in (await recorded({ result: { status: "failed", detail: "cancelled" }, stalled: "nothing gained" })).entry, false);
   assert.equal(plain.entry.purpose, "building");
   assert.equal(plain.entry.outcome, "done");
+  // A done whole result journals whole: true (plan 2026-12-26-l7-goal-end Task 1); a done result without it journals no whole key.
+  const whole = await recorded({ result: { status: "done", detail: "the house is finished", whole: true } });
+  assert.equal(whole.entry.whole, true);
+  assert.equal("whole" in plain.entry, false);
+});
+
+// A done result that says nothing of the job is left carries `whole` to its record (plan 2026-12-26-l7-goal-end Task 1): an own goal's end check reads it.
+test("recordOf copies whole from a done result; a died, failed or part-done record has none, and a whole result with leftOpen has none", () => {
+  const whole = { status: "done", detail: "the house is finished", whole: true } as const;
+  const runOf = (result: Parameters<typeof recordOf>[1]["result"], extra: Partial<Parameters<typeof recordOf>[1]> = {}) =>
+    recordOf("build a house", { after: null, label: "build a house", result, started: 0, actions: [], phases: [], stalled: null, died: null, ...extra });
+  assert.equal(runOf(whole).whole, true, "a done whole result keeps whole");
+  assert.equal(runOf(whole, { died: "you died" }).whole, undefined, "a death is interrupted: no whole");
+  // A failed result never carries whole (the type forbids it): the cast plants it, so only the record's own rule keeps it out.
+  assert.equal(runOf({ status: "failed", detail: "missing 1 oak_sign", whole: true } as Parameters<typeof recordOf>[1]["result"]).whole, undefined, "a failed record has no whole");
+  assert.equal(runOf({ status: "done", detail: "stages 1-1 are built", partly: true, whole: true }).whole, undefined, "a part-done record has no whole");
+  assert.equal(runOf(whole, { leftOpen: "a chest is left open" }).whole, undefined, "a gate left open: no whole");
 });
 
 test("a skill's context carries claims", async () => {

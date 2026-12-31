@@ -17,8 +17,8 @@ function admissionRun(rate: number) {
   installNativeDigClock(run.bot);
   const port = mineflayerBotSurface(run.bot);
   let releases = 0;
-  const hold = port.holdWaterStance;
-  port.holdWaterStance = (...args) => { const release = hold(...args); return () => { releases++; release(); }; };
+  const hold = port.holdDigStance;
+  port.holdDigStance = (...args) => { const release = hold(...args); return () => { releases++; release(); }; };
   const actuator = new MineflayerBot(port, { revision: 1 });
   const operation: Extract<PlannedOperation, { kind: "break" }> = { kind: "break", position: { x: 0, y: 64, z: 0 }, brings: [],
     expectedStateId: run.bot.registry.blocksByName.stone!.defaultState!,

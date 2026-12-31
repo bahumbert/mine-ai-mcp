@@ -50,6 +50,19 @@ test("with ignore_claims a far place inside an others' claim is offered; protect
   assert.deepEqual(await placesX(runtime, [claimAround(300, 8)], true), [300]);
 });
 
+/** The text a walk returns when its request stalled after evades (`stallReason`, joined to the last contact). */
+const STALLED_WALK = "[HOSTILE_CONTACT] evade response for zombie#1 at 2,64,0 (2 blocks). [HOSTILE_STALLED] 10 hostile responses (10 evades) from zombie#1 over 700 server ticks without progress on navigate; the reflex still protects the body; choose the next action.";
+
+test("a stalled walk to a far place ends the search: no farther place is walked to, the detail keeps [HOSTILE_STALLED]", async () => {
+  const runtime = new FakeRuntime();
+  oakAt(runtime, 300, 400, 500);
+  runtime.failures.navigate = STALLED_WALK;
+  const result = await fetchOak(runtime, []);
+  assert.deepEqual(navigateX(runtime), [300], "the stalled walk is the last one");
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /\[HOSTILE_STALLED\]/u);
+});
+
 // Own claims never block: they never reach `context.claims` (runtime-client.test.ts "signClaims: own computed in SQL").
 
 const navigateX = (runtime: FakeRuntime): unknown[] => runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input.x);

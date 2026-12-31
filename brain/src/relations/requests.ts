@@ -1,5 +1,6 @@
 // The requests I make of a partner: opened when my line asks, answered by their next lines, ignored when nobody answers in time.
 import { cutChatLines } from "../body.ts";
+import { saidText } from "../said-text.ts";
 import { withScoreEvent } from "./score.ts";
 import { MINUTE_MS, type OpenRequest, type Relation, type Scoring } from "./types.ts";
 
@@ -83,8 +84,8 @@ function openedByAnswer(r: Relation, heard: string, what: string, now: number): 
   return { ...r, requests: capped([...r.requests, request], true) };
 }
 
-/** How my prompt line and score reasons name a request: my words are a thing I asked for, the doer's (`byAnswer`) a sentence, so quoted. */
-const named = (q: OpenRequest): string => (q.byAnswer === true ? `(${JSON.stringify(q.what)})` : `for ${q.what}`);
+/** How my prompt line and score reasons name a request: its words are always quoted and cut at 200; the form is `for "…"`, or `("…")` when the partner's line made it (`byAnswer`). */
+const named = (q: OpenRequest): string => (q.byAnswer === true ? `(${saidText(q.what, 200)})` : `for ${saidText(q.what, 200)}`);
 
 /** The partner's line answered open request `n` (1-based, in `requestLines` order); a refusal or a done closes it and scores, "dropped" closes it with no score, an agreement keeps it open. No request `n`: unchanged. */
 export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now: number, s: Scoring): Relation {
@@ -174,10 +175,10 @@ export function expireRequests(r: Relation, now: number, answerMinutes: number, 
 /** The requests that ran out are closed and each ignored one scores, as one change. */
 export function withExpiredRequests(r: Relation, now: number, s: Scoring, o: ExpireOptions = {}): Relation {
   const { relation, ignored } = expireRequests(r, now, s.score.requestAnswerMinutes, o);
-  return ignored.reduce((acc, q) => withScoreEvent(acc, { kind: "request_ignored", why: `did not answer when you asked for ${q.what}` }, now, s), relation);
+  return ignored.reduce((acc, q) => withScoreEvent(acc, { kind: "request_ignored", why: `did not answer when you asked for ${saidText(q.what, 200)}` }, now, s), relation);
 }
 
-/** "1. You asked Theo for 5 oak_log 1 min ago." for each open request, numbered as `answerRequest` counts. */
+/** "1. You asked Theo for "5 oak_log" 1 min ago." for each open request, numbered as `answerRequest` counts. */
 export function requestLines(r: Relation, partner: string, now: number): string[] {
   return r.requests.map((q, i) => `${i + 1}. You asked ${partner} ${named(q)} ${Math.max(0, Math.floor((now - q.at) / MINUTE_MS))} min ago${q.agreed ? "; they agreed" : ""}.`);
 }

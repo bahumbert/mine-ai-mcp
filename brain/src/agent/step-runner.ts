@@ -14,6 +14,7 @@ import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../g
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
+import { forgetFarmNotice } from "../land/plot-step-notice.ts";
 import { stepDetailWithHint, type StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
@@ -126,7 +127,7 @@ export function recordOf(label: string, run: StepRun): StepRecord {
       : result.status === "stopped"
         ? { step: label, outcome: "interrupted", detail: SET_ASIDE }
         : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
-          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
+          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.whole === true && result.partly !== true && run.leftOpen === undefined && { whole: true as const }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
 }
 
@@ -510,12 +511,14 @@ export class StepRunner {
     const hint = this.tradeHintWords.get(result);
     if (hint !== undefined) record = { ...record, hint };
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
-    if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
+    if ((result.status === "done" || result.status === "failed") && result.noFreeCell === true) memory.keepNoFreeCell();
     // A step that only told (`told`: a place, or items already carried) is an answer: it is no step done, no step tried at this stay, no search and no miss.
     const told = record.outcome === "done" && result.status === "done" && result.told === true;
     if (told) record = { ...record, told: true };
     if (record.outcome === "done") learnFromStep(memory, result, endedAt, options.log);
     work.steps.push(record);
+    // A farm step not done forgets its "asks for a new farm" notice, so the next new farm asked is told again.
+    if (decision.step.skill === "farm" && record.outcome !== "done") forgetFarmNotice(work.sentBackSteps);
     if (!told) memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),
       life: this.starts.get(run)?.life ?? memory.stay.life });
@@ -537,7 +540,7 @@ export class StepRunner {
     }
     // A step done in full takes its remembered failure back; a part-done or a told answer keeps it.
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.hint !== undefined && { hint: record.hint }), ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.hint !== undefined && { hint: record.hint }), ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ...(record.whole === true && { whole: true as const }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     this.noteGives(work, decision.step, record.outcome, record.detail, result);
     trimSteps(work);

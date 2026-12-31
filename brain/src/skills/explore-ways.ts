@@ -1,8 +1,11 @@
 // What explore knows about the ways around her: unseen land each way, seas already sailed, whether she is on water, and the nearest place of a block or a biome.
 import { COMPASS_HEADINGS } from "../actions.ts";
+import { isBoatName } from "../boats.ts";
 import { isAir, isLiquid } from "../../../src/world/block-classification.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
+import { boatToMake } from "../gathering/boat-wood.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
+import { carriesFamily } from "../inventory-room.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import { areaKey, type BotRuntime, type FoundBlock, type Position, type ProtectedArea, type SeenBlock } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -64,10 +67,43 @@ export function openSeaWays(runtime: object): OpenSeaWay[] {
   return ways;
 }
 
-/** "north 180 blocks, east 40 blocks; seen as far as 512 blocks: south, west": how far unseen land is each way. */
+/** "north 180 blocks, east 40 blocks; all seen: south, west": how far unseen land is each way, and the ways seen all the way out to {@link EXPLORE_REACH}. */
 export async function unseenWays(context: SkillContext, from: Position, markWater = false): Promise<string> {
   const { near, none } = await unseenWayList(context, from, markWater);
-  return [near.join(", "), none.length === 0 ? "" : `seen as far as ${EXPLORE_REACH} blocks: ${none.join(", ")}`].filter((part) => part !== "").join("; ");
+  return [near.join(", "), none.length === 0 ? "" : `all seen: ${none.join(", ")}`].filter((part) => part !== "").join("; ");
+}
+
+/**
+ * Land ahead along a way from `from` (dx, dz: its unit step): the first point `first` blocks out, then every 16 blocks,
+ * out to {@link EXPLORE_REACH}, whose chunk is not mostly water. A failed or unknown read is no land; null when none.
+ */
+export async function landAhead(runtime: BotRuntime, from: Position, dx: number, dz: number, first: number): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null> {
+  for (let distance = first; distance <= EXPLORE_REACH; distance += 16) {
+    const x = Math.floor(from.x) + Math.round(dx * distance);
+    const z = Math.floor(from.z) + Math.round(dz * distance);
+    const share = await runtime.chunkWater({ x, y: from.y, z }).catch(() => null);
+    if (share !== null && share <= MOSTLY_WATER) return { x, z, distance };
+  }
+  return null;
+}
+
+/** The point `blocks` out from `from` along a compass way (0 north, 90 east). */
+function pointAlong(from: Position, degrees: number, blocks: number): Position {
+  const radians = (degrees * Math.PI) / 180;
+  return { x: from.x + Math.sin(radians) * blocks, y: from.y, z: from.z - Math.cos(radians) * blocks };
+}
+
+/** Whether the first {@link SHORE_LEG} blocks of a way from `from` are mostly water; a failed read is no. */
+async function startsOnWater(runtime: BotRuntime, from: Position, degrees: number): Promise<boolean> {
+  const shore = await runtime.waterAlong(from, pointAlong(from, degrees, SHORE_LEG)).catch(() => null);
+  return shore !== null && shore.share > MOSTLY_WATER;
+}
+
+/** The ways whose first {@link SHORE_LEG} blocks are mostly water, in compass order: the report names them after the unseen land. */
+export async function waterFirstWays(context: SkillContext, from: Position): Promise<string[]> {
+  const ways = await Promise.all(Object.entries(COMPASS_HEADINGS).map(async ([way, degrees]) =>
+    (await startsOnWater(context.runtime, from, degrees)) ? way : null));
+  return ways.filter((way): way is string => way !== null);
 }
 
 /**
@@ -79,11 +115,8 @@ export async function unseenWayList(context: SkillContext, from: Position, markW
   const near: string[] = [];
   const none: string[] = [];
   const ways = await Promise.all(Object.entries(COMPASS_HEADINGS).map(async ([way, degrees]) => {
-    const radians = (degrees * Math.PI) / 180;
-    const along = (blocks: number) => ({ x: from.x + Math.sin(radians) * blocks, y: from.y, z: from.z - Math.cos(radians) * blocks });
-    const distance = await context.runtime.unseenAlong(from, along(EXPLORE_REACH)).catch(() => null);
-    const shore = markWater ? await context.runtime.waterAlong(from, along(SHORE_LEG)).catch(() => null) : null;
-    const mark = shore !== null && shore.share > MOSTLY_WATER ? " (water first)" : "";
+    const distance = await context.runtime.unseenAlong(from, pointAlong(from, degrees, EXPLORE_REACH)).catch(() => null);
+    const mark = markWater && await startsOnWater(context.runtime, from, degrees) ? " (water first)" : "";
     return { way, distance, mark } as const;
   }));
   for (const { way, distance, mark } of [...ways].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity))) {
@@ -135,4 +168,29 @@ export async function nearestFree(context: SkillContext, name: string, from: Pos
   const areas = await withPeerAreas(own, context.runtime, from, radius);
   const found = left.filter((block) => !inside(areas, block));
   return { nearest: found[0], open: found.find((block) => block.situation === undefined) };
+}
+
+/**
+ * The words a `go_to` across deep water needs, appended to the `go_to` they belong to: the boat to get, by the name
+ * `boatToMake` gives. "" when she carries a boat or rides one (live 2026-12-27, vg5 Anselm and Brea: the go_to was
+ * named with no word of the boat its crossing needed, and refused). "" too when a read of her status or of the boat's
+ * ingredients fails: the words are an extra, and the explore's own answer or report must not be lost with them.
+ */
+export async function boatNote(runtime: BotRuntime): Promise<string> {
+  try {
+    const { inventory, vehicle } = await runtime.status();
+    if (carriesFamily(inventory, "boat") || (vehicle != null && isBoatName(vehicle.name))) return "";
+    return ` (deep water on the way needs a boat: get_items ${await boatToMake(runtime)})`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * {@link boatNote} for the way from `from` to `place`, when that way straight across is mostly water (`waterAlong`); "" when
+ * the read fails or the way is not mostly water.
+ */
+export async function boatNoteTo(runtime: BotRuntime, from: Position, place: { readonly x: number; readonly z: number }): Promise<string> {
+  const water = await runtime.waterAlong(from, { x: place.x, y: from.y, z: place.z }).catch(() => null);
+  return water === null || water.share <= MOSTLY_WATER ? "" : await boatNote(runtime);
 }

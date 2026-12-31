@@ -1,0 +1,45 @@
+template: ../../templates/flat-single-action.yaml
+name: column-over-pit
+tags: [regression]
+description: >-
+  Plan 2026-12-26-l7-find-words-a2 Task 11, day. A plateau of stone (x -10..30, z -10..10, top at y -44) with a 1 wide
+  pit at x 20, z 0: 17 air cells from feet y -43 down to y -59, a stone floor at -60 (the world's floor is -64). The
+  Actor stands on the plateau at x 0. navigate to the column x 20, z 0 with any_height (no y: arrived on x and z, at any
+  height) must end on the open ground beside the pit at feet y -43, not walk into the pit. Red: the same walk without
+  any_height goes for the pit's floor (the destination is a column, not a place): the scene's green run is the code with
+  the field, its red run is this file with the key removed (a throwaway copy). Asserted first (S6): the hour, the
+  Actor's cell, the pit empty, the plateau solid.
+reset:
+  - "fill -16 -60 -16 40 -30 16 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [-10, -60, -10], to: [30, -44, 10] }
+  - fill: { block: air, from: [20, -59, 0], to: [20, -43, 0] }
+players:
+  - name: Actor
+    pos: [0.5, -43, 0.5]
+    inventory:
+      - { item: iron_pickaxe, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/column-over-pit.ts]
+params:
+  hour: day
+  start: [0, -43, 0]
+  air: [[0, -43, 0], [0, -42, 0], [19, -43, 0], [20, -43, 0], [20, -42, 0]]
+  solid: [[0, -44, 0], [20, -60, 0]]
+  settleTicks: 200
+  legs:
+    - name: onto-the-ground-beside-the-pit
+      call: { action: navigate, input: { x: 20, z: 0, near_y: -43, range: 1, any_height: true } }
+      openFloor: true
+      expect:
+        endY: -43
+        endWithin: { at: [20, -43, 0], radius: 2 }
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion, who: Actor }

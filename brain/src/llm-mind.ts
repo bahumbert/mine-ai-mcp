@@ -16,6 +16,7 @@ import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activi
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
+import { FAMILY_CHECK_PROMPT, mayBeSaid, readVerdict, secondLook, type Verdict } from "./second-look.ts";
 import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
@@ -72,7 +73,7 @@ export class LlmMind implements Mind {
     const { check } = this.models;
     if (check === undefined) throw new Error("no check model");
     // The check writes no chat line: its persona text has no family-safe clause, as the work prompt's (the check's budget was measured without it).
-    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
+    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false), input.objective.requester === null), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
   }
 
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> { return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line }); }
@@ -98,8 +99,8 @@ export class LlmMind implements Mind {
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
    * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean; /** An opening the bot's work waits for. */ readonly need?: boolean; readonly notices?: Pick<CompleteOptions, "queued" | "granted">; /** Hears the user message as fitted. */ readonly fittedText?: (text: string) => void; /** No repair round; the result is recorded in these words. */ readonly oneReply?: (result: T) => string } = {}): Promise<T> {
-    const { line, badReplyFallback, event, decidesSituation, need = false, notices, fittedText, oneReply } = extras;
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean; /** An opening the bot's work waits for. */ readonly need?: boolean; /** The summary of an ended talk. */ readonly memory?: true; readonly notices?: Pick<CompleteOptions, "queued" | "granted">; /** Hears the user message as fitted. */ readonly fittedText?: (text: string) => void; /** No repair round; the result is recorded in these words. */ readonly oneReply?: (result: T) => string; /** Checks each read answer (the second look). */ readonly review?: (result: T) => Promise<T>; /** Not a sample of the model's window: the calibration does not hear it (the check's prompt is not the chat's). */ readonly uncalibrated?: true } = {}): Promise<T> {
+    const { line, badReplyFallback, event, decidesSituation, need = false, memory, notices, fittedText, oneReply, review, uncalibrated } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     fittedText?.(fitted.text);
@@ -107,9 +108,16 @@ export class LlmMind implements Mind {
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
     // The lane and the order of this call go with every round of it (`model-ask.ts` knows none), as does "never taken back" for the call that decides a situation.
-    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line, { need }), ...(decidesSituation === true ? { keep: true } : {}), ...notices }) };
-    return ask(oneReply ? answeringOnce(laned) : laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...(oneReply ? asOneRound(call, oneReply) : call), budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
+    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line, { need, ...(memory === true && { memory }) }), ...(decidesSituation === true ? { keep: true } : {}), ...notices }) };
+    return ask(oneReply ? answeringOnce(laned) : laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...(oneReply ? asOneRound(call, oneReply) : call), budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn: uncalibrated === true ? undefined : learn, badReplyFallback, review });
   }
+
+  /** One call of the family check (`second-look.ts`): the chat tier, no calibration sample. */
+  private familyCheck(signal: AbortSignal, line?: LineFacts): (parts: PromptPart[]) => Promise<Verdict> {
+    return (parts) => this.ask<Verdict>("chat", this.models.chat, FAMILY_CHECK_PROMPT, parts, signal, readVerdict, { line, event: "family-check", uncalibrated: true });
+  }
+
+  mayBeSaid(persona: Persona, say: string, signal: AbortSignal): Promise<boolean> { return mayBeSaid(persona, say, this.familyCheck(signal), signal, this.log); }
 
   async chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
     const { message } = input;
@@ -141,6 +149,8 @@ export class LlmMind implements Mind {
     const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true);
     const line = lineFactsOf(input);
     let sent = "";
+    // The second look (spec 2026-12-27-fix-family-chat): each answer is checked by the chat model once more before it goes out.
+    const look = secondLook(input, this.familyCheck(signal, line), signal, this.log);
     const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json) => {
       let reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
@@ -183,7 +193,8 @@ export class LlmMind implements Mind {
       }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
       return decision;
-    }, { line, fittedText: (text) => { sent = text; } });
+    }, { line, fittedText: (text) => { sent = text; }, review: look?.review }).catch((error: unknown) => look?.fallback(error) ?? Promise.reject(error));
+    if (decision.secondLook === "held") return decision;
     return withGiftAsked(input, decision, { sent, signal, log: this.log, ask: (asked, read) => this.ask("chat", this.models.chat, system, asked, signal, read, { line, event: "gift-question", oneReply: giftWords }) });
   }
 
@@ -334,12 +345,12 @@ export class LlmMind implements Mind {
     }, { need: input.intent !== undefined, notices: { queued: input.queued, granted: input.granted } });
   }
 
-  async sumUpConversation(input: GistInput, signal: AbortSignal): Promise<Gist> {
+  async sumUpConversation(input: GistInput & Pick<CompleteOptions, "granted">, signal: AbortSignal): Promise<Gist> {
     const withPartners = input.relations !== undefined;
     return this.ask("conversation", this.models.chat, gistSystemPrompt(input.persona, withPartners), requestParts(describeGist(input)), signal, (json) => {
       const reply = gistReplySchema.parse(json);
       return { gist: reply.gist.trim(), partners: withPartners ? parseGistPartners(reply.partners) : [] };
-    });
+    }, { memory: true, notices: { granted: input.granted } });
   }
 }
 
@@ -524,10 +535,8 @@ Rules:
   A step that failed twice is refused ("refused now"): never send it again until ${REFUSAL_LIFTS}. When nothing works for an objective,
   give it up: giving up is better than trying again.
 ${MINECRAFT_FACTS}
-- Read the steps so far: never repeat a step that changed nothing (same place, same
-  inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
-  something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
-  to look for things first.
+- Read the steps so far: never repeat a step that changed nothing, or a drop that succeeded: try another way,
+  drop something else, or give up. Skills find their own blocks and mobs: do not walk to look first.
 - When the last result shows the objective reached, answer done now. Send a step that just succeeded again only if the
   objective needs it done once more. Done needs the steps so far to have done every part of it: making something for
   someone is not giving it to them (a give step must have succeeded); never claim what no step did. "Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed. When it is impossible, unclear, or you do not know how, give up and

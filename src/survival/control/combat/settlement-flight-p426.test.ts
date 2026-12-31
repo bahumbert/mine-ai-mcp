@@ -109,3 +109,32 @@ for (const { name, ticksPerSecond, navigate, kind } of [
   assert.equal(answeredResponses(shell.bot, contextPolicy(shell.context), shell.context.survival).has("evade"), true,
     "the answered flight is read as spent by its presence, whatever its kind");
 });
+
+// B1: the shelter follow-up's start answer ends with its threat, as the reflex's does. The follow-up moves the bot 8 cells
+// on (the blaze stays where it is, out of reach, so it lives) and runs out of clock at B; back at A the answer stays while
+// the blaze lives and ends once it is gone.
+for (const ticksPerSecond of [20, 10]) test(`an occupied shell's follow-up that moved on leaves its start cell answered only while the threat lives (${ticksPerSecond} tps)`, async () => {
+  let shell!: ReturnType<typeof occupiedShell>;
+  let calls = 0;
+  const movesOn: NavigationRuntime["navigate"] = async ({ stopSignal }) => {
+    if (calls++ === 0) {
+      shell.bot.entity.position.x += 8;
+      return { status: "completed", elapsedMs: 0 };
+    }
+    await abortedOrStopped(stopSignal);
+    return { status: "stopped", reason: String(stopSignal?.reason), elapsedMs: 0 };
+  };
+  shell = occupiedShell(ticksPerSecond, movesOn);
+  using _perception = shell.perception;
+  using _timers = shell.clock.install();
+  const physical = await shell.run();
+  assert.equal(physical.response === "hide" ? physical.followUp?.response : null, "evade");
+  assert.equal(shell.bot.entity.position.floored().x, 8, "the follow-up moved the bot to B");
+  const held = (...contacts: number[]) =>
+    answeredResponses(shell.bot, contextPolicy(shell.context), shell.context.survival, contacts).has("evade");
+  shell.bot.entity.position.x = 0.5;
+  assert.equal(held(61), true, "A stays answered while the blaze lives");
+  assert.equal(held(61, 62), false, "one more attacker: the start answer says nothing about it");
+  shell.entities.remove(61);
+  assert.equal(held(), false, "the blaze gone: A is an ordinary cell again");
+});

@@ -35,7 +35,7 @@ test("levelTiles cuts a zone into near-equal tiles of at most 32 a side, z-major
 test("level_area takes a zone up to 64 by 64 and refuses a wider one", async () => {
   const runtime = levelingWorld();
   const widest = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 63, z2: 63, y: 64 }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(widest, { status: "done", detail: "the whole 64x64 (x 0..63, z 0..63) at y 64 zone is level" });
+  assert.deepEqual(widest, { status: "done", detail:"the whole 64x64 (x 0..63, z 0..63) at y 64 zone is level" });
   // The width side is level-zone.test.ts's "65 by 4".
   const deeper = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 63, z2: 64, y: 64 }), contextFor(runtime, { areas: [] }));
   assert.deepEqual(deeper, { status: "failed", detail: "the zone is 64 by 65: at most 64 by 64 at a time" });
@@ -57,7 +57,7 @@ test("level_area names a one-tile zone by its corners in its result", async () =
   runtime.snapshot = { ...runtime.snapshot, position: { x: 21.5, y: 73, z: -49.5 } };
   runtime.world.set("21,74,-50", "dirt");
   const oneTile = await runStep(stepSchema.parse({ skill: "level_area", x1: 20, z1: -50, x2: 22, z2: -49, y: 73 }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(oneTile, { status: "done", detail: "leveled 3x2 (x 20..22, z -50..-49) at y 73: dug 1, filled 0" });
+  assert.deepEqual(oneTile, { status: "done", detail:"leveled 3x2 (x 20..22, z -50..-49) at y 73: dug 1, filled 0" });
 });
 
 test("level_area refuses markers that are not only the corners: five of the kind within reach, and no block moves", async () => {
@@ -106,9 +106,9 @@ test("level_area refuses a zone another owner's area reaches into before any til
   runtime.world.set("-10,64,-10", "dirt");
   runtime.areas = [{ regionId: 9, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } }];
   const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it" });
+  assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 \"Steve's garden\" (owned by Steve): choose another zone clear of it" });
   const asked = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], requester: "Tom" }));
-  assert.deepEqual(asked, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it, or give the order up saying why: Tom hears your reason" }, "the asker is named when there is one (plan 2026-12-10-order-completion T5a)");
+  assert.deepEqual(asked, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 \"Steve's garden\" (owned by Steve): choose another zone clear of it, or give the order up saying why: Tom hears your reason" }, "the asker is named when there is one (plan 2026-12-10-order-completion T5a)");
   assert.deepEqual(builds(runtime), []);
 });
 
@@ -218,6 +218,7 @@ test("level_area whose part holds only cells it may not dig sets them aside and 
   const refused = new Set(["5,64,0"]);
   refuseCells(runtime, refused);
   const result = await runStep(corners(31, 1), contextFor(runtime, { areas: [] }));
+  // Real work, the refused cell said in the text: the model judges. Then a step that moves nothing is not whole.
   assert.deepEqual(result, { status: "done", detail: "leveled 32x2 (x 0..31, z 0..1) at y 64: dug 256, filled 0 (left 1 cell it may not dig, leveled around)" });
   applyBuilds(runtime, refused);
   assert.deepEqual(await runStep(corners(31, 1), contextFor(runtime, { areas: [] })), { status: "done", detail: "leveled 32x2 (x 0..31, z 0..1) at y 64: dug 0, filled 0 (left 1 cell it may not dig, leveled around)" });
@@ -530,12 +531,52 @@ test("level_area's refusal keeps another owner's overlap free of words", async (
   const others = levelingWorld();
   others.seedLand({ home: DOOR, owner: OWN });
   others.areas.push({ regionId: 900, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } });
-  assert.deepEqual(await runStep(AROUND_TOM, ownContext(others, { areas: [] })), { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #900 'Steve's garden' (owned by Steve): choose another zone clear of it" });
+  assert.deepEqual(await runStep(AROUND_TOM, ownContext(others, { areas: [] })), { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #900 \"Steve's garden\" (owned by Steve): choose another zone clear of it" });
 });
 
-test("a one-tile zone over an own house names the kinds too", async () => {
-  const one = stepSchema.parse({ skill: "level_area", x1: -8, z1: -8, x2: 8, z2: 8, y: 64 });
-  const result = await runStep(one, ownContext(ownGround(), { areas: [] }));
-  assert.equal(result.status, "failed");
-  assert.ok(detailOf(result)?.endsWith(BOTH_WORDS), detailOf(result) ?? "");
+/** The words a zone over the bot's own build gets (plan 2026-12-28-fix-shared-homes T6, spec D5). */
+const OWN_BUILD = "your own build stays as it is, and any zone over it is refused, a bigger one too; level only ground clear of it";
+
+for (const [why, zone] of [
+  ["an 11 by 11 zone", { x1: -5, z1: -5, x2: 5, z2: 5 }],
+  ["a 51 by 51 zone, tiled", { x1: -25, z1: -25, x2: 25, z2: 25 }],
+] as const) test(`levelling over the own house says it stays: ${why} (plan 2026-12-28-fix-shared-homes T6)`, async () => {
+  const detail = detailOf(await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), ownContext(ownGround(), { areas: [] }))) ?? "";
+  assert.match(detail, /overlaps protected area #\d+ "your house" \(yours: leveling would dig it up\): /u);
+  assert.ok(detail.includes(`: ${OWN_BUILD}`), detail);
+  assert.ok(detail.endsWith(BOTH_WORDS), detail);
+  assert.doesNotMatch(detail, /choose another zone/u);
+});
+
+test("levelling over the bot's own farm box, with no house, says it stays (plan 2026-12-28-fix-shared-homes T6)", async () => {
+  const runtime = levelingWorld();
+  runtime.seedLand({ home: DOOR, owner: OWN });
+  runtime.areas.push({ regionId: 902, label: "your farm", owner: OWN, min: { x: -20, y: 60, z: -20 }, max: { x: -14, y: 70, z: -14 } });
+  const detail = detailOf(await runStep(stepSchema.parse({ skill: "level_area", x1: -18, z1: -18, x2: -16, z2: -16, y: 64 }), ownContext(runtime, { areas: [], ownHouses: () => [] }))) ?? "";
+  assert.match(detail, /overlaps protected area #902 "your farm" \(yours: leveling would dig it up\): /u);
+  assert.ok(detail.endsWith(OWN_BUILD), detail);
+});
+
+test("levelling over the own house and another's area keeps today's words (plan 2026-12-28-fix-shared-homes T6)", async () => {
+  const runtime = ownGround();
+  runtime.areas.push({ regionId: 901, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } });
+  const detail = detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] }))) ?? "";
+  assert.match(detail, /: choose another zone clear of them/u);
+  assert.doesNotMatch(detail, /stays as it is/u);
+});
+
+test("levelling over the own house with a requester keeps the asker clause after the own words (plan 2026-12-28-fix-shared-homes T6)", async () => {
+  const context = ownContext(ownGround(), { areas: [], requester: "Steve" });
+  const zone = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
+  const blocked = await levelBlockers(context, zone, 64, "the zone", { ownWay: async () => "" });
+  assert.equal(blocked?.status, "failed");
+  assert.ok(detailOf(blocked)?.endsWith(`${OWN_BUILD}, or give the order up saying why: Steve hears your reason`), detailOf(blocked) ?? "");
+});
+
+test("a caller without ownWay keeps today's words over the own house (plan 2026-12-28-fix-shared-homes T6)", async () => {
+  const zone = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
+  const blocked = await levelBlockers(ownContext(ownGround(), { areas: [] }), zone, 64, "the zone", {});
+  assert.equal(blocked?.status, "failed");
+  assert.match(detailOf(blocked) ?? "", /: choose another zone clear of it$/u);
+  assert.doesNotMatch(detailOf(blocked) ?? "", /stays as it is/u);
 });

@@ -15,6 +15,7 @@ import type { SupportedWalkGuard } from "./execution/movement-controller.js";
 import type { MovementPolicy } from "./movements/policy.js";
 import type { Navigator } from "./orchestration/navigator.js";
 import type { MovementFailure, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
+import type { HeldDrop, HurtingDropOption } from "./orchestration/hurting-drop.js";
 import type { RouteCarry } from "./orchestration/route-carry.js";
 import type { BlockPosition } from "./world/world.js";
 import {
@@ -64,6 +65,8 @@ export type NavigationResult =
       readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"];
       /** The armed search's least-damage refused dry landing and terminal body snapshot. */
       readonly refusedDrop?: Extract<NavigationFailure, { kind: "no_path" }>["refusedDrop"];
+      /** The least harmful drop below a held walk, not taken; only for a call with `hurtingDrop`. */
+      readonly heldDrop?: HeldDrop;
       readonly health?: number;
       readonly criticalHealth?: number;
       /** Set when a dive gave up: its breathing stops kept to one place, so the goal lies farther under water than one breath reaches. */
@@ -130,6 +133,8 @@ export interface NavigateOptions {
    * `false` or a function returning `false` refuses them.
    */
   readonly hurtingDropRetry?: boolean | HurtingDropRetry;
+  /** Look for the drop below a held walk, and with a consent take one (see `NavigationRequest.hurtingDrop`). */
+  readonly hurtingDrop?: HurtingDropOption;
   /**
    * Opts this route out of the runtime's registered step field.
    *
@@ -234,6 +239,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(options.closeLeftOpen === false && { closeLeftOpen: false as const }),
     ...(options.routeCarry && { routeCarry: options.routeCarry }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
+    ...(options.hurtingDrop && { hurtingDrop: options.hurtingDrop }),
     signal,
     // Commit a useful partial route instead of retaining an ever-growing A*
     // frontier. Without this qualified boundary cavern-ore-return expanded
@@ -272,6 +278,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...escapeEvidence,
     ...(outcome.kind === "failed" && outcome.failure.kind === "no_path" && {
       ...(outcome.failure.refusedDrop && { refusedDrop: outcome.failure.refusedDrop }),
+      ...(outcome.failure.heldDrop && { heldDrop: outcome.failure.heldDrop }),
       ...(outcome.failure.health !== undefined && { health: outcome.failure.health }),
       ...(outcome.failure.criticalHealth !== undefined && { criticalHealth: outcome.failure.criticalHealth }),
     }),

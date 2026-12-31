@@ -37,7 +37,7 @@ const LISTED_NAMES = 3;
  * The block a route would bridge with, if one is carried (the logs last: a held walk steps on them), then what
  * `collect_block` could take for that from here.
  */
-function buildingBlockFacts(bot: Bot): string {
+export function buildingBlockFacts(bot: Bot): string {
   const carried = preferredScaffoldItem(bot) ?? fallbackScaffoldItem(bot) ?? logScaffoldItem(bot);
   const holding = carried
     ? `Carried to build with: ${inventoryCounts(bot)[carried.name]} ${carried.name}.`

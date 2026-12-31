@@ -3,6 +3,7 @@ import { targetItems, type Step } from "../actions.ts";
 import { carriesFood, FOOD, foodSources, type FoodSource } from "../gathering/food-source.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
+import { REGENERATION_HUNGER } from "../../../src/world/food.ts";
 import { sleepMs } from "../wall-timers.ts";
 import type { SituationInfo } from "./situations.ts";
 
@@ -14,7 +15,7 @@ export const hungryAtOf = (persona: Pick<Persona, "settings">): number => person
 export const HUNGER_ASK_STEP = 3;
 /** How many of an item the menu's get_items options ask for (an estimate: a meal's worth, as the options of the night menu are round numbers). */
 export const HUNGRY_FETCH_COUNT = 5;
-/** The reading of the food sources is cut here, its answer then none (an estimate; a slow read holds no other event: it only delays this question). */
+/** The reading of the food sources is cut here, its answer then none (an estimate; a slow read holds no other event: it only delays the question that asks for food, `asksFood`). */
 export const HUNGRY_READ_MS = 5_000;
 /** The details the watch ends its question with: food carried again, and no more hunger. */
 export const HUNGER_ENDS = { carried: "food carried again", fed: "no longer hungry" } as const;
@@ -28,8 +29,17 @@ export const hungerCause = ({ food }: HungerState): string => `You are hungry ($
 export const hungerObjective = ({ food }: HungerState): string => `you are hungry (${food}/20) with no food: decide what to do now`;
 
 /** Whether the status says what each stack is: an older runtime sends no families, and then nothing says that no food is carried. */
-function carriedKnown(snapshot: Pick<BotSnapshot, "inventory">): boolean {
+export function carriedKnown(snapshot: Pick<BotSnapshot, "inventory">): boolean {
   return snapshot.inventory.every((stack) => stack.families !== undefined);
+}
+
+/**
+ * Whether the question asks for food (plan 2026-12-27-fix-hurt-no-food Task 10): a hungry bot, or a hurt one under the healing
+ * bar with no food carried and an inventory that says what each stack is (without families nothing new is asked).
+ */
+export function asksFood(info: SituationInfo, snapshot: BotSnapshot): boolean {
+  if (info.kind === "hungry") return true;
+  return info.kind === "low_health" && snapshot.food < REGENERATION_HUNGER && carriedKnown(snapshot) && !carriesFood(snapshot);
 }
 
 /** Why an open question ends with no cut of the step it chose, or null while the bot is still hungry with no food. */
@@ -79,7 +89,7 @@ export class HungerWatch {
 }
 
 /**
- * The food the hungry menu names and the words that say a step already gets food. The foods of the game are read once for the
+ * The food the question that asks for food (`asksFood`: hungry, or hurt under the healing bar with no food) names, and the words that say a step already gets food. The foods of the game are read once for the
  * session (the runtime keeps them); the sources are read before each model request of a question, with its signal, and kept per
  * question: a menu built again (a retry, a later call) shows the last read.
  */
@@ -113,7 +123,7 @@ export class HungerFoods {
    * decision is waiting behind this one, which must not wait for a read) gives none. An abort of `signal` leaves what was kept.
    */
   async read(info: SituationInfo, snapshot: BotSnapshot, signal: AbortSignal, yieldTo: AbortSignal): Promise<void> {
-    if (info.kind !== "hungry") return;
+    if (!asksFood(info, snapshot)) return;
     const done = new AbortController();
     const bound = AbortSignal.any([signal, done.signal, yieldTo]);
     const none = sleepMs(HUNGRY_READ_MS, bound).then((): readonly FoodSource[] => [], (): readonly FoodSource[] => []);

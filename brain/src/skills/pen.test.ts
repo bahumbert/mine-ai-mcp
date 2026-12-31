@@ -231,7 +231,7 @@ for (const row of FRESH_BUILD_ROWS) {
     const rigged = row.position === undefined ? rig([FENCES(30), GATE(2)]) : rig([FENCES(30), GATE(2)], { position: row.position });
     if (row.gatesRead !== "unread") for (const gate of NEW_PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), row.gatesRead);
     if (row.walkOpensGate0) rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(NEW_PAIR.gates[0]!), true);
-    assert.deepEqual(await rigged.run(penStep(5)), { status: "done", ...(row.partly === true && { partly: true as const }), built: true, detail: row.detail });
+    assert.deepEqual(await rigged.run(penStep(5)), { status: "done", ...(row.partly === true ? { partly: true as const } : { whole: true as const }), built: true, detail: row.detail });
     assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), row.tools);
   });
 }
@@ -243,7 +243,7 @@ test("a new pen whose use_gate is refused is failed with the built detail and th
   rigged.runtime.failNext.use_gate = { error: refusal };
   assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${NEW_BUILT}; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(lastSave(rigged)?.state, "ready");
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole(NEW_GATE)}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole(NEW_GATE)}; gate shut${NO_OTHER_PEN}` });
 });
 
 test("a new pen built with the bot inside its box, both gates shut, whose walk out is refused: done, the gates shut and the bot still inside, with the walk's error", async () => {
@@ -260,7 +260,7 @@ test("a new pen whose gate walk is stopped is stopped with its ready note, and t
   rigged.runtime.succeedEffects.navigate = () => rigged.controller.abort();
   assert.deepEqual(await rigged.run(penStep(5)), { status: "stopped" });
   assert.equal(lastSave(rigged)?.state, "ready");
-  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `${penWhole(NEW_GATE)}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", whole: true, detail: `${penWhole(NEW_GATE)}; gate shut${NO_OTHER_PEN}` });
 });
 
 test("the bill is one fence kind (the larger stack) and both gates, counted before anything is protected, written or built", async () => {
@@ -577,7 +577,7 @@ test("a whole open ready pen only shuts its gate: no build, the note stays ready
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
   assert.deepEqual(rigged.saves, []);
   assert.equal(rigged.kept.pen?.state, "ready");
@@ -616,7 +616,7 @@ test("pen again at a half pen mends it: the six gone cells are built, then the g
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: ${gone.length} fences put back; gate shut` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `pen mended: ${gone.length} fences put back; gate shut` });
   assert.deepEqual(builtCells(rigged.runtime).map(keyOf).sort(), gone.map(keyOf).sort());
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["build_structure", "navigate", "use_gate"]);
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: 0, y: 64, z: -1, open: false }]);
@@ -641,7 +641,7 @@ test("a closed gate on a whole ready pen is said shut, with nothing done", async
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(rigged.runtime.submitted, []);
 });
 
@@ -721,7 +721,7 @@ test("the bot in the gate's cell steps out first: the walk to the cell behind th
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);
   assert.deepEqual(calls(rigged.runtime, "navigate")[0], { x: 0, y: 64, z: 0, range: 0 }, "the cell behind the gate, facing north");
 });
@@ -741,6 +741,7 @@ test("a build of another size on a ready pen says the size the pen keeps: a whol
   rigged.runtime.openCells.set(keyOf(SIZE_3_KEPT.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
+  // The size asked does not stand and the clause names the step to it: not whole (the pen's own size is, below).
   assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}${KEPT_SIZE_CLAUSE_3}` });
   assert.equal(rigged.kept.pen?.size, 3, "the note keeps its size 3");
 });
@@ -751,7 +752,7 @@ test("a build of the pen's own size on a ready pen keeps the old answer: no clau
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
 });
 
 test("a build of another size on a ready pen whose ring is gone says the size the pen keeps, after the mend, and the note keeps its size", async () => {
@@ -950,7 +951,7 @@ test("a whole open two-gate pen shuts both gates, each from the cell outside it"
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   const [first] = PAIR.gates;
   assert.deepEqual(calls(rigged.runtime, "navigate"), [{ x: first!.x, y: first!.y, z: first!.z + 1, range: 0 }], "one walk, to the cell behind the first gate");
   assert.deepEqual(calls(rigged.runtime, "use_gate"), PAIR.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false })));
@@ -963,7 +964,7 @@ test("a whole two-gate pen with one gate shut shuts only the open gate", async (
   rigged.kept.pen = pairOf("ready", 7);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), false);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[1]!.x, y: PAIR.gates[1]!.y, z: PAIR.gates[1]!.z, open: false }]);
 });
 
@@ -977,7 +978,7 @@ test("a gate the walk out left open (read shut before the walk) is read again af
   rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), true);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), false);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), PAIR.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false })));
 });
 
@@ -987,7 +988,7 @@ test("a pen whose gates all read shut walks nowhere and reads the gates once", a
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), []);
   assert.equal(gateReads(rigged.runtime), 1, "the second read is for after a walk only");
 });
@@ -1022,7 +1023,7 @@ test("a gate that reads shut after the walk (shut meanwhile) is not used again",
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[1]!.x, y: PAIR.gates[1]!.y, z: PAIR.gates[1]!.z, open: false }]);
 });
 
@@ -1048,7 +1049,7 @@ test("a pen half shut by a refused second shut is shut by the next pen step", as
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
   rigged.runtime.failNext.use_gate = { error: useGateOutcomes.outOfReach(PAIR.gates[1]!, 7) };
   assert.equal((await rigged.run(penStep(5))).status, "failed", "the half-shut state");
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` }, "the next step finishes the shut");
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` }, "the next step finishes the shut");
 });
 
 test("a building two-gate note resumed: the build finishes, then both gates are shut from outside", async () => {
@@ -1056,7 +1057,7 @@ test("a building two-gate note resumed: the build finishes, then both gates are 
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("building", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", built: true, detail: `pen of size 5 built at gate x=0 y=64 z=-1; gate shut` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", whole: true, built: true, detail: `pen of size 5 built at gate x=0 y=64 z=-1; gate shut` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["build_structure", "navigate", "use_gate", "use_gate"]);
   assert.equal(builtCells(rigged.runtime).length, 24);
 });
@@ -1424,7 +1425,7 @@ test("cull: a stop between the two use_gate calls is stopped with one gate open"
 
 test("next action: pen build after a cull stopped between the gates shuts the open gate", async () => {
   const rigged = await cullStoppedBetweenGates();
-  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", whole: true, detail: `${penWhole()}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate").slice(1), gateInputs([PAIR.gates[1]!]), "only the gate still open is shut");
   assert.deepEqual(PAIR.gates.map((gate) => rigged.runtime.openCells.get(keyOf(gate))), [false, false]);
 });

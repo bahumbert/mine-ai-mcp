@@ -13,7 +13,7 @@ import { setProtectedRegionsProvider } from "./protected-regions.js";
  * x -1..1, z 1..3, a roof at y=65 over x -3..3, z -1..5 when `eaves` (a block past the walls), else over the walls only.
  * `gap` takes the one wall block at (2, 62, 2). The door is shut (its cells (0, 62..63, 0) are the oak door) or `open`.
  */
-function house({ wall = "stone", eaves = true, gap = false, door = "shut" }: { wall?: string; eaves?: boolean; gap?: boolean; door?: "open" | "shut" } = {}) {
+function house({ wall = "stone", eaves = true, gap = false, door = "shut", doorAir = false }: { wall?: string; eaves?: boolean; gap?: boolean; door?: "open" | "shut"; doorAir?: boolean } = {}) {
   const cells: Record<string, FakeCell> = {};
   fill(cells, "stone", [-8, 50, -8], [8, 61, 8]);
   fill(cells, wall, [-2, 62, 0], [2, 64, 4]);
@@ -21,7 +21,8 @@ function house({ wall = "stone", eaves = true, gap = false, door = "shut" }: { w
   if (eaves) fill(cells, "stone", [-3, 65, -1], [3, 65, 5]);
   else fill(cells, "stone", [-2, 65, 0], [2, 65, 4]);
   if (gap) fill(cells, "air", [2, 62, 2], [2, 62, 2]);
-  setDoor(cells, "shut");
+  // H1: an empty doorway (no door hung, both cells air) counts as wall, so the room is enclosed.
+  setDoor(cells, doorAir ? "open" : "shut");
   if (door === "open") {
     for (const [y, half] of [[62, "lower"], [63, "upper"]] as const) {
       cells[cellKey(new Vec3(0, y, 0))] = { name: "oak_door", properties: { half, open: true, facing: "south" } };
@@ -41,7 +42,7 @@ function botAt(cells: Record<string, FakeCell>, feet: Vec3) {
 }
 
 // Each row: a house, two cells, and their home ranks (the room's cell first, then the cell under the eaves or in the open).
-const ROWS: { name: string; house: Parameters<typeof house>[0]; cells: [Vec3, Vec3]; ranks: [number, number] }[] = [
+const ROWS: { name: string; house: Parameters<typeof house>[0]; cells: Vec3[]; ranks: number[] }[] = [
   {
     name: "a cell under the eaves outside the walls is roofed but not enclosed (rank 1); the sealed room's cell is rank 0",
     house: {}, cells: [new Vec3(0, 62, 2), new Vec3(3, 62, 2)], ranks: [0, 1],
@@ -58,6 +59,15 @@ const ROWS: { name: string; house: Parameters<typeof house>[0]; cells: [Vec3, Ve
     name: "a room whose door is left open is still walled: the door is no way out, so its cell is rank 0, the eaves cell rank 1",
     house: { door: "open" }, cells: [new Vec3(0, 62, 2), new Vec3(3, 62, 2)], ranks: [0, 1],
   },
+  {
+    name: "a room whose door cells are air (H1): the door's cells count as wall, so the room is enclosed at both heights: rank 0, the eaves cell rank 1",
+    house: { doorAir: true }, cells: [new Vec3(0, 62, 2), new Vec3(0, 63, 2), new Vec3(3, 62, 2)], ranks: [0, 0, 1],
+  },
+  // Control (H1 mutant: the door cell seals the plot).
+  {
+    name: "a roof with no walls and air door cells: the cell under it is open to the plot, rank 1",
+    house: { wall: "air", doorAir: true }, cells: [new Vec3(0, 62, 2)], ranks: [1],
+  },
 ];
 
 for (const row of ROWS) {
@@ -68,6 +78,16 @@ for (const row of ROWS) {
     assert.deepEqual(ranks, row.ranks);
   });
 }
+
+// H1's bounds: only door height and the cell above are the doorway's. `enclosed` is read, not the rank: at y 64 the roof
+// is too low over the cell to count.
+test("an empty doorway is two cells high: air above it lets the room out, air below it is no wall", () => {
+  const cells = { ...house({ doorAir: true }), [cellKey(new Vec3(0, 64, 0))]: "air", [cellKey(new Vec3(0, 61, 0))]: "air" };
+  const { bot } = botAt(cells, new Vec3(0, 62, -2));
+  const ground = homeGround(bot, new Vec3(0, 62, -2))!;
+  assert.equal(ground.enclosed(new Vec3(0, 64, 2)), false, "the lintel's cell is open");
+  assert.equal(ground.enclosed(new Vec3(0, 61, 0)), true, "the cell under the door, stone all round, is no door cell");
+});
 
 test("a table at home goes into the sealed room, not on the nearer cell under the eaves outside its wall", async () => {
   const { bot, clock } = botAt(house(), new Vec3(4, 62, 3));

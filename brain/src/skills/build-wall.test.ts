@@ -34,7 +34,7 @@ test("a wall with its blocks is built from its start, facing east", async () => 
   const runtime = withWallBlocks();
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const result = await runStep(STEP, contextFor(runtime, { building, requester: "Steve" }));
-  assert.deepEqual(result, { status: "done", detail: DONE, site: "10,64,3" });
+  assert.deepEqual(result, { status: "done", whole: true, detail: DONE, site: "10,64,3" });
   const first = builds(runtime)[0]!.blocks;
   assert.deepEqual(first.filter((cell) => cell.y === 63).map((cell) => `${cell.x},${cell.y},${cell.z}`).sort(), Array.from({ length: 9 }, (_, index) => `10,63,${3 + index}`).sort());
   assert.ok(builds(runtime).flatMap((call) => call.blocks).every((cell) => cell.x === 10 && !cell.block_name.endsWith("_sign")), "one row, no sign block");
@@ -82,7 +82,7 @@ test("a wall stopped part-way is recorded as a wall, and the recalled record goe
   const after = { unfinished: recalled };
   const second = await runStep(STEP, contextFor(runtime, { building: after }));
   // Level 6's resumed clause ends every resumed build's result (main's result ended at DONE).
-  assert.deepEqual(second, { status: "done", detail: `${DONE}; resumed your unfinished stone wall`, site: "10,64,3" });
+  assert.deepEqual(second, { status: "done", whole: true, detail: `${DONE}; resumed your unfinished stone wall`, site: "10,64,3" });
   assert.equal(leveled(runtime), false, "its site is not leveled again");
   assert.deepEqual(builds(runtime)[0]!.blocks, refused, "the first call sent is part 1's");
   assert.equal(after.unfinished, null);

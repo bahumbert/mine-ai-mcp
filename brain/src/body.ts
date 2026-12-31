@@ -2,6 +2,7 @@ import { sleepMs } from "./wall-timers.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { withPlaceSaid } from "./relations/places.ts";
 import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool, type Position } from "./runtime-client.ts";
+import { restartedError } from "./runtime-errors.ts";
 
 /** How long one MCP wait may block; also the reaction time to stop, speech, and re-plan checks. */
 export const WAIT_SLICE_MS = 1_000;
@@ -20,6 +21,16 @@ export const STOP_GIVE_UP_MS = 30_000;
 export interface StopPace {
   readonly recancelMs: number;
   readonly giveUpMs: number;
+}
+
+/**
+ * What a lost Minecraft connection or a runtime whose bot connection has ended answers: the call was not done and the body
+ * restarted under it, so the step is a restart (thrown), not a failed step.
+ */
+const RESTART_CODES: ReadonlySet<string> = new Set(["MINECRAFT_DISCONNECTED", "RUNTIME_UNAVAILABLE"]);
+
+function throwIfRestart(tool: ForegroundTool, code: string | null): void {
+  if (code !== null && RESTART_CODES.has(code)) throw restartedError(tool);
 }
 
 const GAVE_UP = Symbol("gave up");
@@ -174,8 +185,13 @@ export class Body {
       }
       state = slice;
     }
-    if (state.state === "refused") return { status: "refused", error: `${state.code}: ${state.error}`, code: state.code, preempted: false };
-    return { status: state.status, error: state.error, code: errorCode(state.error), preempted, ...(state.result !== undefined && { result: state.result }), ...(state.checkpoint !== undefined && { checkpoint: state.checkpoint }) };
+    if (state.state === "refused") {
+      throwIfRestart(tool, state.code);
+      return { status: "refused", error: `${state.code}: ${state.error}`, code: state.code, preempted: false };
+    }
+    const code = errorCode(state.error);
+    throwIfRestart(tool, code);
+    return { status: state.status, error: state.error, code, preempted, ...(state.result !== undefined && { result: state.result }), ...(state.checkpoint !== undefined && { checkpoint: state.checkpoint }) };
   }
 
   /**

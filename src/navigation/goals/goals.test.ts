@@ -357,6 +357,15 @@ test("a resolved goal names the entities it can still see, and one that needs a 
   assert.equal(nearEntityGoal({ id: 7 }, 1.5).resolve(observation()).kind, "invalid");
 });
 
+test("an any-goal revision is the same whatever order its branches are listed in", () => {
+  const first = exactBlockGoal({ x: 5, y: 64, z: 5 });
+  const second = exactBlockGoal({ x: 1, y: 64, z: 1 });
+  const inListOrder = active(anyGoal([first, second]).resolve(observation()));
+  const reversed = active(anyGoal([second, first]).resolve(observation()));
+  assert.equal(inListOrder.revision, "any(block:1,64,1|block:5,64,5)");
+  assert.equal(reversed.revision, inListOrder.revision, "a reorder of the same branches is not a new goal");
+});
+
 /** A stance like a hand-over's: within 2 blocks in the plane, the target's feet at most half a block above the stander's, 2 below. */
 const handOverLike = { reach: 2, targetAbove: 0.5, targetBelow: 2 };
 
@@ -398,6 +407,27 @@ test("a stance with a condition is only the cells that meet it, the others estim
   const second = active(goal.resolve(beside));
   assert.equal(second.isSatisfied(west, goalTestWorld), true);
   assert.notEqual(second.revision, first.revision);
+});
+
+test("a stance's test against the world is asked of a cell in the stance with that world, and by no estimate", () => {
+  const beside = watching({ x: 0.5, y: 63, z: 0.5 }, { position: { x: 2.5, y: 63, z: 0.5 }, width: 0.6, height: 1.8 });
+  const asked: unknown[] = [];
+  const goal = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    holds: () => true,
+    holdsInWorld: (feet, _target, world) => {
+      asked.push(world);
+      return feet.x > 2;
+    },
+    revision: "",
+  })).resolve(beside));
+  const west = node({ x: 1, y: 63, z: 0 });
+  const east = node({ x: 3, y: 63, z: 0 });
+  assert.equal(goal.heuristic(west), 0, "the estimate keeps the cylinder alone");
+  assert.equal(goal.isSatisfied(node({ x: 9, y: 63, z: 0 }), goalTestWorld), false);
+  assert.deepEqual(asked, [], "a cell outside the stance, and the estimate, ask nothing of the world");
+  assert.equal(goal.isSatisfied(west, goalTestWorld), false);
+  assert.equal(goal.isSatisfied(east, goalTestWorld), true);
+  assert.deepEqual(asked, [goalTestWorld, goalTestWorld]);
 });
 
 test("a stance goal on an entity that is not observed is invalid, like near", () => {

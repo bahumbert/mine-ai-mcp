@@ -1,0 +1,50 @@
+template: ../../templates/flat-single-action.yaml
+name: pond-over-cave
+tags: [regression]
+description: >-
+  Plan 2026-12-26-l7-find-words-a2 Task 11, day. A pond of water (x -12..12, z -12..12, the water at feet y -45 and -44)
+  is sunk into a stone plateau (top at y -44), so the stone around it holds it and it cannot spread onto the start. Under
+  the pond, two dry caves (x -3..3, z -3..3: y -53..-50 and y -59..-56) are cut into the stone, with rock between them at
+  y -55..-54 and 4 blocks of roof under the top one. The column x 0, z 0 has the pond as its top, and no land is within
+  the shore search radius (8) of it. navigate to it with open_floor and near_y -51 (in the upper cave) must be refused as
+  water (NAVIGATION_TARGET_WATER), not dig down into a cave. With one cave the column reads as a plain water surface, which
+  the code before the change already refused; the second cave makes it an ambiguous column whose open floor the old code
+  took. The Actor starts on the plateau at x -17, outside the pond. Red: the code before the change walks to the upper
+  cave's floor and does not return that refusal. Asserted first (S6): the hour, the Actor's cell, the plateau solid, the
+  caves empty.
+reset:
+  - "fill -32 -60 -32 32 -30 32 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [-30, -60, -30], to: [30, -44, 30] }
+  - fill: { block: water, from: [-12, -45, -12], to: [12, -44, 12] }
+  - fill: { block: air, from: [-3, -53, -3], to: [3, -50, 3] }
+  - fill: { block: air, from: [-3, -59, -3], to: [3, -56, 3] }
+players:
+  - name: Actor
+    pos: [-16.5, -43, 0.5]
+    inventory:
+      - { item: iron_pickaxe, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pond-over-cave.ts]
+params:
+  hour: day
+  start: [-17, -43, 0]
+  air: [[-17, -43, 0], [-17, -42, 0], [0, -51, 0], [0, -57, 0]]
+  solid: [[-17, -44, 0], [0, -46, 0], [0, -55, 0]]
+  settleTicks: 200
+  legs:
+    - name: refused-as-water-not-cave
+      call: { action: navigate, input: { x: 0, z: 0, near_y: -51, range: 1 } }
+      openFloor: true
+      expect:
+        status: failed
+        error: "NAVIGATION_TARGET_WATER"
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion, who: Actor }

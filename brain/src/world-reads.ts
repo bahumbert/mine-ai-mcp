@@ -1,9 +1,12 @@
 // Reads of the world the brain asks for: the view_block_drops replies (drop sources, where mobs are, what words are) and the nearest explored biome.
 import { z } from "zod";
-import { mobSourceSchema, mobWhereaboutsSchema, nameFactsSchema, type MobWhereabouts, type NameFacts } from "./gathering/mob-source.ts";
+import { MAX_DROP_NAMES } from "#src/actions/view-block-drops/contract.ts";
+import { MAX_SMELTING_ITEMS } from "#src/actions/view-smelting-recipes/contract.ts";
+import { mobSourceSchema, mobWhereaboutsSchema, nameFactsSchema, type MobSource, type MobWhereabouts, type NameFacts } from "./gathering/mob-source.ts";
 import { biomesSeenSql, nearestBiomeSql } from "./bot-data-sql.ts";
 import type { KnowledgeRead } from "./runtime-query.ts";
-import type { Position } from "./runtime-client.ts";
+import { smeltingRecipesSchema } from "./runtime-schemas.ts";
+import type { DropSource, Position, SmeltingKnowledge } from "./runtime-types.ts";
 
 /** A tool call of the runtime: the tool, its arguments and the rationale the call log keeps; the reply is the tool's `response.data`. */
 export type ToolCall = (name: string, args: Readonly<Record<string, unknown>>, rationale: string) => Promise<unknown>;
@@ -91,16 +94,68 @@ export function parseNameFacts(result: unknown): Record<string, NameFacts> {
   return Object.fromEntries(namesReplySchema.parse(result).drops.names.map((fact) => [fact.name, fact]));
 }
 
+/**
+ * `names` in lists of at most `size`, each list read by `read` at once: the view tools refuse a longer list. An empty list is
+ * read as one (an empty list, as before). The answers come back in the order of the lists.
+ */
+export async function inGroups<T>(names: readonly string[], size: number, read: (group: string[]) => Promise<T>): Promise<T[]> {
+  const count = Math.max(1, Math.ceil(names.length / size));
+  return await Promise.all(Array.from({ length: count }, (_, at) => read(names.slice(at * size, (at + 1) * size))));
+}
+
 /** Where each named mob is (`view_block_drops` `mobs`), keyed by mob. */
 export async function readMobWhereabouts(call: ToolCall, mobs: readonly string[]): Promise<Record<string, MobWhereabouts>> {
-  const { result } = replyEnvelopeSchema.parse(await call("view_block_drops", { mobs: [...mobs] }, "Work out where those mobs are."));
-  return parseMobWhereabouts(result);
+  const groups = await inGroups(mobs, MAX_DROP_NAMES, async (group) => {
+    const { result } = replyEnvelopeSchema.parse(await call("view_block_drops", { mobs: group }, "Work out where those mobs are."));
+    return parseMobWhereabouts(result);
+  });
+  return Object.fromEntries(groups.flatMap((group) => Object.entries(group)));
 }
 
 /** What the registries say each word is (`view_block_drops` `names`), keyed by word. */
 export async function readNameFacts(call: ToolCall, names: readonly string[]): Promise<Record<string, NameFacts>> {
-  const { result } = replyEnvelopeSchema.parse(await call("view_block_drops", { names: [...names] }, "Work out what those words are."));
-  return parseNameFacts(result);
+  const groups = await inGroups(names, MAX_DROP_NAMES, async (group) => {
+    const { result } = replyEnvelopeSchema.parse(await call("view_block_drops", { names: group }, "Work out what those words are."));
+    return parseNameFacts(result);
+  });
+  return Object.fromEntries(groups.flatMap((group) => Object.entries(group)));
+}
+
+/**
+ * What a furnace makes of `items` (`view_smelting_recipes`). A group is known by the tool's rule on its own length: "succeeded",
+ * or fewer items answered than asked; the whole is known only when every group is.
+ */
+export async function readSmelting(call: ToolCall, items: readonly string[]): Promise<SmeltingKnowledge> {
+  const groups = await inGroups(items, MAX_SMELTING_ITEMS, async (group) => {
+    const { result } = smeltingRecipesSchema.parse(await call("view_smelting_recipes", { items: group }, "Work out what a furnace can make."));
+    const smelting = result.smelting;
+    const known = smelting !== undefined && (result.status === "succeeded" || smelting.items.length < group.length); // an item the server does not know is left out of a "failed" answer: no failed read
+    return { known, smelting };
+  });
+  return {
+    status: groups.every(({ known }) => known) ? "known" : "unknown",
+    recipes: Object.fromEntries(groups.flatMap(({ smelting }) => (smelting?.items ?? []).map(({ item, recipes }) => [item, recipes]))),
+    fuels: Object.fromEntries(groups.flatMap(({ smelting }) => (smelting?.fuels ?? []).map(({ item, itemsSmelted }) => [item, itemsSmelted]))),
+  };
+}
+
+/** The drop sources of each item (`view_block_drops` `items`), keyed by item. */
+export async function readBlockSources(call: ToolCall, names: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
+  const groups = await inGroups(names, MAX_DROP_NAMES, async (group) => answeredDrops(await call("view_block_drops", { items: group }, "Work out which blocks drop what I need.")).items);
+  return Object.fromEntries(groups.flat().map(({ item, sources }) => [item, sources]));
+}
+
+/** The animals each item drops from (`view_block_drops` `items`), keyed by item. */
+export async function readMobSources(call: ToolCall, names: readonly string[]): Promise<Readonly<Record<string, readonly MobSource[]>>> {
+  const groups = await inGroups(names, MAX_DROP_NAMES, async (group) => answeredDrops(await call("view_block_drops", { items: group }, "Work out which animals drop what I need.")).items);
+  return Object.fromEntries(groups.flat().map(({ item, mobs }) => [item, mobs]));
+}
+
+/** The items each block drops by a plain break (`view_block_drops` `blocks`), keyed by block; a drop that needs a tool is left out. */
+export async function readBlockDrops(call: ToolCall, names: readonly string[]): Promise<Readonly<Record<string, readonly string[]>>> {
+  const groups = await inGroups(names, MAX_DROP_NAMES, async (group) => answeredDrops(await call("view_block_drops", { blocks: group }, "Work out what breaking a block gives.")).blocks);
+  // A drop that needs a tool (silk touch, shears) is not what an ordinary break gives.
+  return Object.fromEntries(groups.flat().map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
 }
 
 type QueryRows = readonly (readonly (string | number | null)[])[];

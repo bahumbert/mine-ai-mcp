@@ -2,19 +2,11 @@ import { z } from "zod";
 import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.ts";
 import { isIncomingBlazeProjectile } from "../../../src/survival/perception/combat/blaze-projectiles.ts";
 import type { MineAiScenario } from "../../src/scenario-client.ts";
+import { wearFightKit } from "../../src/runtime.ts";
 
 export const run: MineAiScenario = async ({ bot, signal, scenario, log }) => {
   const params = z.object({ wounded: z.boolean().default(false) }).parse(scenario.params ?? {});
-  for (const [name, slot] of [
-    ["iron_helmet", "head"],
-    ["iron_chestplate", "torso"],
-    ["iron_leggings", "legs"],
-    ["golden_boots", "feet"],
-    ["shield", "off-hand"],
-  ] as const) {
-    const item = bot.inventory.items().find((item) => item.name === name);
-    if (item) await bot.equip(item, slot);
-  }
+  await wearFightKit({ bot, signal });
   if (params.wounded) {
     bot.chat("/attribute @s minecraft:max_health base set 11");
     await bot.waitForTicks(5);

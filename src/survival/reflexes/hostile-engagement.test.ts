@@ -22,7 +22,8 @@ import { routeAroundHostiles } from "./hostile-routing.js";
 import { recordCoverObligations } from "./hostile-cover.js";
 import type { HostileScene } from "./hostile-scene.js";
 import { ThreatChains } from "../state/threat-chains.js";
-import { RequestStalls } from "../state/request-stall.js";
+import { RequestStalls, STALL_EVADES, STALL_TICKS } from "../state/request-stall.js";
+import { watch } from "../../test-support/pending.js";
 import { CoverObligations } from "../state/cover-obligation.js";
 import { FoeMarks } from "../state/foe-marks.js";
 import {
@@ -1170,4 +1171,70 @@ for (const rate of [20, 10]) test(`a marked player starts no reflex for 400 serv
     assert.ok(scene.dangers.flat().some((threat) => threat.id === 7 && threat.confirmedAttacker), "with their entity among the threats");
     assert.equal(scene.engaged[0], 7, "and fought back");
   } finally { await scene.close(); }
+});
+
+/** Server ticks each flight of a hunt lasts: ten of them outlast the tick limit, so only the evades can end the hunt. */
+const HUNT_FLIGHT_TICKS = 200;
+
+for (const rate of [20, 10]) test(`a navigate flight with an evades-only objective (a stand-in for a hunt's flight) returns HOSTILE_STALLED after ${STALL_EVADES} evades, past the tick limit, and the next action runs (${rate} tps)`, async () => {
+  const route: { done: (() => void) | null } = { done: null };
+  let attempts = 0;
+  const fixture = reflexFixture(async () => assert.fail("the hunt's flights must not fight"), async () => {
+    await new Promise<void>((resolve) => { route.done = resolve; });
+    route.done = null;
+    fixture.bot.entities[7]!.position.x = 100;
+    return { status: "completed", elapsedMs: 0 };
+  }, { clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate, startAge: 1_000 },
+    entities: { 7: hostile("zombie", 100) }, health: 11 });
+  const input = z.strictObject({});
+  // The hunt's objective shape: no distance to close, a count of work owed that only the flight limit bounds.
+  const hunt = defineAction({ name: "navigate", description: "A hunt whose zombie is fled each time", inputSchema: input,
+    resultSchema: actionResultSchema({}), parse: (value) => input.parse(value), formatResult: (result) => result.status,
+    execution: { kind: "resumable_task" }, begin: (_request, _lifetime, observe) => {
+      observe(() => ({ baseline: null, checkpoint: null, objective: { remaining: 0, tolerance: 1, evadesOnly: true },
+        completion: { kind: "current", observed: false, owes: "kill the zombie" } }));
+      return async ({ signal }) => {
+        attempts++;
+        await new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }));
+        signal!.throwIfAborted();
+        return { status: "succeeded" as const };
+      };
+    } });
+  try {
+    using _clock = fixture.clock.install();
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Exercise a hunt's flights" });
+    const pending = fixture.runner.run(hunt, {});
+    const state = watch(pending);
+    await flush();
+    for (let flight = 1; flight <= STALL_EVADES; flight++) {
+      fixture.bot.entities[7]!.position.x = 5;
+      await fixture.clock.advance((HUNT_FLIGHT_TICKS * 1_000) / rate, 1_000);
+      assert.equal(fixture.observer.activeResponse(), "evade");
+      assert.ok(route.done, "the flight entered navigation");
+      route.done();
+      assert.ok(await until(() => fixture.recorded().length === flight));
+      await flush();
+      if (flight < STALL_EVADES) assert.equal(state.over, false, `flight ${flight} does not end the hunt`);
+    }
+    assert.equal(attempts, STALL_EVADES, "the tenth flight returns the hunt instead of one more resume");
+    assert.equal(state.over, true, "the tenth flight returns the hunt");
+    const output = await pending;
+    assert.equal(output.result.status, "cancelled");
+    const error = output.result.status === "cancelled" ? output.result.error : "";
+    assert.match(error, /\[HOSTILE_STALLED\].*zombie#7/);
+    assert.match(error, new RegExp(`\\(${STALL_EVADES} evades\\)`), "the evade limit, not the tick rule, returned it");
+    assert.ok(fixture.bot.time.age - 1_000 > STALL_TICKS, `the flights ran past the ${STALL_TICKS}-tick limit: world age ${fixture.bot.time.age}`);
+    assert.equal(fixture.runner.status().busy, false, "the stalled hunt released the body");
+    fixture.entities.remove(7);
+    const next = defineAction({ name: "navigate", description: "The next action", inputSchema: z.strictObject({}),
+      resultSchema: actionResultSchema({}), parse: () => ({}), formatResult: (result) => result.status,
+      execution: { kind: "resumable_task" }, begin: () => async () => ({ status: "succeeded" as const }) });
+    assert.equal((await fixture.clock.settle(fixture.runner.run(next, {}), 1_000)).result.status, "succeeded");
+  } finally {
+    fixture.runner.cancelActive("End hunt flight test");
+    route.done?.();
+    await fixture.observer.close();
+    fixture.data.close();
+  }
 });

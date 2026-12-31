@@ -26,7 +26,7 @@ const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), ".
 const SCENES = {
   "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
   "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night", "dark-cost-dark-start": "night",
-  "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
+  "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day", "column-over-pit": "day", "pond-over-cave": "day",
   "house-floor-day": "day", "house-floor-closed-day": "day", "house-chest-day": "day", "chest-through-door": "day", "door-over-pit": "day",
 } as const;
 /** The scenario folder of each scene that is not under `navigation/`. */

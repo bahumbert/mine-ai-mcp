@@ -21,7 +21,7 @@ import { bodyAway } from "./runtime-errors.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
 import { itemsYieldedBy } from "./relations/chat-trade.ts";
-import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
+import { describeHandoff, holdsForPartner, type Handoff, tradingOrderUnderWait } from "./relations/handoff.ts";
 import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
 import { readStartupFights, type BotSnapshot, type PlayerMessage, type Position } from "./runtime-client.ts";
@@ -52,6 +52,7 @@ import { fetchTradeStep, readAsk } from "./agent/fetch-trade.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, runningWords, type Work } from "./agent/work.ts";
+import { workHouseWords } from "./agent/house-step.ts";
 
 /** How often the agent checks for new chat. */
 const DEFAULT_POLL_MS = 500;
@@ -363,11 +364,11 @@ export class Agent {
     this.wake?.();
   }
 
-  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, and the trade the order was to make, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
   private takeHandoff(h: Handoff): void {
     const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
     const { requester: running = null, errand } = topWork(this.stack)?.objective ?? {};
-    if (running !== null && !("partner" in h && h.partner === errand?.partner) && !isGiveTo(h, running)) return this.queue(objective);
+    if (running !== null && !("partner" in h && h.partner === errand?.partner) && !holdsForPartner(h, running, (partner) => this.relations?.trades.walksTo(partner) === true)) return this.queue(objective);
     this.journalObjective(pushHandoff(this.stack, newWork(objective)) ? "queued" : "taken", objective);
     this.wake?.();
   }
@@ -477,14 +478,15 @@ export class Agent {
     readAsk(this.tradeHost, work);
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
     const decision = work.planned ?? (await decideStep(this.decideHost, work, snapshot));
+    const line = decision?.say !== undefined && work.situation === null ? await this.situations.lineChecks.passed(this.options.mind, persona, decision.say, this.runSignal) : undefined;
     await this.situations.settled();
-    // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
-    if (decision === null || this.stack.at(-1) !== work) return;
+    // Set aside or stopped while it thought, or while its line (public chat) was family-checked: it thinks again once back on top.
+    if (decision === null || this.runSignal.aborted || this.stack.at(-1) !== work) return;
     work.planned = null;
-    if (decision.say !== undefined && work.situation === null) void this.speak(decision.say, undefined, undefined, work.whisperTo);
-    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model", decision.say !== undefined);
-    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model", decision.say !== undefined);
-    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", decision.say !== undefined);
+    if (line !== undefined) void this.speak(line, undefined, undefined, work.whisperTo);
+    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model", line !== undefined);
+    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model", line !== undefined);
+    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", line !== undefined);
     work.taken += 1;
     if (decision.kind === "trade") return fetchTradeStep(this.tradeHost, work, decision);
     // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
@@ -492,8 +494,7 @@ export class Agent {
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
-    if (record === null) return;
-    const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
+    const verdict = record === null ? null : loopVerdict(work, record, decision.step.skill, persona.settings);
     if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
   }
 
@@ -506,8 +507,7 @@ export class Agent {
     // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
     const farmOffered = this.memory.farmOffered();
     const skills = personaSkills(persona, farmOffered);
-    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
-    // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
+    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later). No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
     const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
     const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
       farm: skills.includes("farm") && farmsKept === null,
@@ -519,7 +519,7 @@ export class Agent {
       animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
       animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
       farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),
-      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot),
+      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot), houseStep: await workHouseWords({ memory: this.memory, facts: this.facts, runtime, style: persona.style, self: persona.username, log: this.options.log, owed: () => this.relations?.trades.owed() ?? [] }, snapshot, work, skills),
     };
   }
 
@@ -540,7 +540,7 @@ export class Agent {
     const { recorded, progress, reason, label } = endTexts(made, work.doneSteps, outcome, detail);
     this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
     this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
-    this.journalState(null); answerOrderEnd(this.relations, work, outcome);
+    this.journalState(null); answerOrderEnd(this.relations, work, outcome); const under = tradingOrderUnderWait(work.objective.handoff, outcome, this.relations, this.stack.slice(0, index)); if (under !== undefined) this.finish(under.order, "done", under.detail, "model");
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;

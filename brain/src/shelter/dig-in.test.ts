@@ -3,6 +3,7 @@ import test from "node:test";
 import { Body, INSTANT_TYPING, type ActOutcome } from "../body.ts";
 import type { CarriedStack, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { stackOf } from "../testing-foods.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { navigateOutcomes } from "../../../src/actions/navigate/contract.ts";
 import { distanceBetween } from "../skills/positions.ts";
@@ -795,6 +796,20 @@ test("a roof the server refuses leaves the hole open and says so", async () => {
   assert.match(detailOf(result), /open hole \(the roof was not placed\) at 0 61 0 for 3 min/u);
 });
 
+test("a day that comes before the roof: the open hole says the shelter ended before the roof was on", async () => {
+  let now = 0;
+  const r = rig({ dayCame: async () => true, timings: { minuteMs: 10 } });
+  // The first dig makes the hole; the deadline passes on the second, refused as busy, so the shelter ends with no roof tried.
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "dig" || input.y !== 62) return null;
+    now = 20;
+    return failed("ACTION_BUSY: reflex", "refused");
+  });
+  const result = await digShelterFlow({ ...r.context, now: () => now }, { minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /in an open hole \(the shelter ended before the roof was on\)/u);
+});
+
 test("a stop ends the long shelter wait and permits the next order", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
@@ -1208,14 +1223,15 @@ test("a dug hole ends with the health line: health rose 12 -> 14 during the wait
   assert.match(detailOf(result), /; resumes: 0; health 12 -> 14 of 20$/u);
 });
 
-test("a stay that did not heal ends with nothing healed and the food clause at food 17, carrying food: eat", async () => {
+test("a stay that did not heal names the normal food it carries in the eat step, not an avoided one with more points", async () => {
   const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
-  const r = rig(); setHealth(r, 12, 17);
-  r.runtime.snapshot = { ...r.runtime.snapshot, foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }] };
+  const r = rig({ inventory: [{ name: "dirt", count: 4 }, stackOf("rotten_flesh", 3), stackOf("mutton", 2)] });
+  setHealth(r, 12, 17);
+  r.runtime.snapshot = { ...r.runtime.snapshot, foods: [{ name: "rotten_flesh", count: 3, points: 4, saturation: 0.8 }, { name: "mutton", count: 2, points: 2, saturation: 1.2 }] };
   r.onPlace(() => r.dayIn(20));
   const result = await clock.settle(digShelterFlow(r.context), 200, 20);
   assert.equal(result.status, "done", detailOf(result));
-  assert.match(detailOf(result), /; health 12 of 20 before and after: nothing healed; food is 17\/20 and health comes back only at 18 or more; you carry food: eat$/u);
+  assert.match(detailOf(result), /; health 12 of 20 before and after: nothing healed; food is 17\/20 and health comes back only at 18 or more; you carry mutton: \{"skill":"eat","food":"mutton"\}$/u);
 });
 
 test("a stay with no food that did not heal ends with the get_items step, then the night and the hostile", async () => {

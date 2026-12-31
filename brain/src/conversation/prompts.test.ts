@@ -24,7 +24,36 @@ test("someone who did not open it has no planned length", () => {
 });
 
 test("the last talk with each member is shown", () => {
-  assert.match(conversationBlock(facts({ lastGists: [{ with: ["Theo"], topic: "iron", gist: "I promised logs", minutesAgo: 12 }] })), /12 min ago about iron: I promised logs/u);
+  assert.match(conversationBlock(facts({ lastGists: [{ with: ["Theo"], topic: "iron", gist: "I promised logs", minutesAgo: 12 }] })), /12 min ago about "iron": "I promised logs"/u);
+});
+
+test("a talk's topic and summary are printed quoted, with their quotes escaped; empty ones stay bare", () => {
+  const M = 'x" \ny';
+  const block = conversationBlock(facts({ topic: M, lastGists: [{ with: ["Theo"], topic: M, gist: M, minutesAgo: 3 }] }));
+  assert.ok(block.includes('- You opened it about "x\\" y".'), block);
+  const other = conversationBlock(facts({ iAmOpener: false, topic: M, opener: "Theo" }));
+  assert.ok(other.includes('- Theo opened it about "x\\" y".'), other);
+  assert.ok(block.includes('about "x\\" y": "x\\" y".'), block);
+  const bare = conversationBlock(facts({ lastGists: [{ with: ["Theo"], topic: "", gist: "", minutesAgo: 3 }] }));
+  assert.ok(bare.includes("- Last time with Theo: 3 min ago about nothing in particular: (no gist)."), bare);
+});
+
+test("the stored form of an old summary prints quoted and closed; a topic of 90 prints as 80, a summary of 400 as 300", () => {
+  const old = conversationBlock(facts({ lastGists: [{ with: ["Theo"], topic: "iron", gist: 'Mira: "Oh, Vex', minutesAgo: 3 }] }));
+  assert.ok(old.includes(`: "Mira: \\"Oh, Vex".`), old);
+  const long = conversationBlock(facts({ lastGists: [{ with: ["Theo"], topic: "t".repeat(90), gist: "g".repeat(400), minutesAgo: 3 }] }));
+  assert.ok(long.includes(`about "${"t".repeat(80)}": "${"g".repeat(300)}".`), long);
+});
+
+test("the opening's last talk and the gist's first line print the topic and summary quoted", () => {
+  const M = 'x" \ny';
+  const text = describeOpening({
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 4, lastTalk: { with: ["Theo"], topic: M, gist: M, minutesAgo: 5 } }],
+    activity: "idle", lately: [], lastFailed: null, calling: false,
+  });
+  assert.match(text, /last talk 5 min ago about "x\\" y": "x\\" y"/u);
+  const gist = describeGist({ persona: testPersona(), others: ["Theo"], topic: M, lines: [] });
+  assert.ok(gist.startsWith('You talked with Theo about "x\\" y".'), gist);
 });
 
 test("the opening says who is out of sight and who it never talked with", () => {
@@ -34,7 +63,7 @@ test("the opening says who is out of sight and who it never talked with", () => 
   };
   const text = describeOpening(input);
   assert.match(text, /Theo, out of sight; never talked/u);
-  assert.match(text, /Bruno, 7 blocks away; last talk 30 min ago about farm: wheat/u);
+  assert.match(text, /Bruno, 7 blocks away; last talk 30 min ago about "farm": "wheat"/u);
   assert.doesNotMatch(text, /- a$/mu);
 });
 

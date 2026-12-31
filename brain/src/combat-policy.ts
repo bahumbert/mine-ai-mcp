@@ -1,6 +1,6 @@
 // Combat policy replies and transport failure classification.
 import { z } from "zod";
-import { isTransientTransportError } from "./runtime-errors.ts";
+import { isTransientTransportError, LOST_RUNTIME_CODE } from "./runtime-errors.ts";
 
 export interface CombatEditOutcome { readonly ok: boolean; readonly revision: string | null; readonly error: string | null }
 
@@ -11,11 +11,11 @@ export function parseCombatEdit(data: unknown): CombatEditOutcome {
   return { ok: reply.result.status === "succeeded", revision: reply.result.policy?.revision ?? reply.survivalPolicy?.revision ?? null, error: reply.result.error ?? null };
 }
 
-const TRANSIENT_STANCE_ERROR = /COMBAT_POLICY_TRANSIENT|\[POLICY_(?:REVISION_STALE|SETTLING)\]|\[BODY_RESTARTED\]|\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session[ -]not[ -]found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET|ConnectionClosed|RequestTimeout|timed[ -]out/iu;
+const TRANSIENT_STANCE_ERROR = /COMBAT_POLICY_TRANSIENT|\[POLICY_(?:REVISION_STALE|SETTLING)\]|\[BODY_RESTARTED\]|session[ -]not[ -]found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET|ConnectionClosed|RequestTimeout|timed[ -]out/iu;
 
-/** A failure the stance is sent again after: a named transport or settling failure. */
+/** A failure the stance is sent again after: a named transport or settling failure, or a runtime that lost its session. */
 function isTransientStanceError(error: string): boolean {
-  return TRANSIENT_STANCE_ERROR.test(error);
+  return TRANSIENT_STANCE_ERROR.test(error) || LOST_RUNTIME_CODE.test(error);
 }
 
 /** Only a refusal of the stance's own values is final; an unknown failure is sent again before the next step. */

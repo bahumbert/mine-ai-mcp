@@ -1,7 +1,8 @@
 // Sampled time in one area and the steps tried there across objectives, scoped to one life.
 import { monotonicNow } from "../monotonic-clock.ts";
-import { errorCode, type Position } from "../runtime-client.ts";
+import type { Position } from "../runtime-client.ts";
 import type { StepRecord } from "../mind.ts";
+import { stepErrorCode } from "../skills/held-drop.ts";
 
 export const STAY_RADIUS = 16;
 export const STAY_MINUTES = 10;
@@ -67,7 +68,7 @@ export class StayWatch {
     const done = record.outcome === "done";
     const failed = record.outcome === "failed";
     const unchanged = done && record.skill !== "drop_item" && record.skill !== "store_items" && record.inventoryUnchanged;
-    const code = failed ? errorCode(record.detail) : null;
+    const code = failed ? stepErrorCode(record.detail) : null;
     const codes = { ...previous?.codes };
     if (code !== null) codes[code] = (codes[code] ?? 0) + 1;
     this.tried.set(record.step, {

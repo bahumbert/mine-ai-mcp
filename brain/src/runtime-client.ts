@@ -5,18 +5,20 @@ import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
 import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, seenMaterialsSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
-import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
+import type { CombatEditOutcome } from "./combat-policy.ts";
+import { DangerStore } from "./danger-places.ts";
+import { PolicyWrites } from "./policy-writes.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 import { untilHostStarts, type FirstContact } from "./first-contact.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
-import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
+import { isLostSession, isStartingRefusal, LOST_RUNTIME_CODE, restartedError } from "./runtime-errors.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
 import { callOffFightSchema, craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
-import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, readSignsSchema, regionResultSchema, sayResultSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
@@ -24,7 +26,7 @@ import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runt
 import { newToolClient } from "./runtime-tool-client.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
-import { answeredDrops, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { createFoodsReader, readBiomesSeen, readBlockDrops, readBlockSources, readMobSources, readMobWhereabouts, readNameFacts, readNearestBiome, readSmelting, type WorldReadsRuntime } from "./world-reads.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
 export type { KnownContainer } from "./bot-data-sql.ts";
@@ -146,6 +148,8 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   setReportOpenSky(on: boolean, revision: string): Promise<boolean>;
   /** The blocks routes may place as scaffolding (runtime survival policy `navigation.scaffold_blocks`). */
   setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean>;
+  /** What automatic eating keeps for last (`food.keep`, `BotPolicy.foodKept`); the whole list each time. */
+  setFoodKept(items: readonly ItemCount[], revision: string): Promise<boolean>;
   /**
    * Drops the foe mark on a player and ends a running `fight_player` against them (`call_off_fight`, a control action
    * that runs beside the fight, so it never waits for the body). Throws when the runtime cannot take it.
@@ -209,6 +213,8 @@ export interface ToolClient {
 
 export class McpBotRuntime implements BotRuntime {
   private readonly fights = new FightHistory();
+  private readonly dangers = new DangerStore();
+  private readonly policyWrites = new PolicyWrites((input, reason) => this.call("set_survival_policy", input, reason));
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
   /** Set by `close()`: the brain is done with this runtime, so no session is reopened or kept after it. */
@@ -238,7 +244,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async status(): Promise<BotSnapshot> {
-    return parseStatus(await this.call("view_status", {}, "Look around before deciding."));
+    return this.dangers.withDangers(parseStatus(await this.call("view_status", {}, "Look around before deciding.")), this.username, (sql) => this.queryBotData(sql));
   }
 
   async itemFamily(family: string): Promise<readonly string[]> {
@@ -259,35 +265,11 @@ export class McpBotRuntime implements BotRuntime {
     return { loaded: result.loaded, groups: result.groups };
   }
 
-  async setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean> {
-    const reason = "What I am fetching is for my work, not for scaffolding on the way.";
-    const input = { operation: "set", expected_revision: revision, changes: { navigation: { scaffold_blocks: [...blocks] } }, lifetime: { kind: "session" }, reason };
-    const { result } = policyEditSchema.parse(await this.call("set_survival_policy", input, reason));
-    return result.status === "succeeded";
-  }
-
-  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome> {
-    const input = { operation: "set", expected_revision: revision, changes: { combat: changes }, lifetime: { kind: "standing" }, reason };
-    try {
-      return parseCombatEdit(await this.call("set_survival_policy", input, reason));
-    } catch (error) {
-      return { ok: false, revision: null, error: combatCallError(error) };
-    }
-  }
-
-  async setDigStraightDown(allowed: boolean, revision: string): Promise<boolean> {
-    const reason = allowed ? "I may dig straight down." : "I never dig straight down: I go down by staircase.";
-    const input = { operation: "set", expected_revision: revision, changes: { navigation: { dig_straight_down: allowed } }, lifetime: { kind: "session" }, reason };
-    const { result } = policyEditSchema.parse(await this.call("set_survival_policy", input, reason));
-    return result.status === "succeeded";
-  }
-
-  async setReportOpenSky(on: boolean, revision: string): Promise<boolean> {
-    const reason = on ? "Report in view_status where my foreground route first leaves cover; routes are not changed." : "Stop reporting where routes leave cover; routes are not changed.";
-    const input = { operation: "set", expected_revision: revision, changes: { navigation: { report_open_sky: on } }, lifetime: { kind: "session" }, reason };
-    const { result } = policyEditSchema.parse(await this.call("set_survival_policy", input, reason));
-    return result.status === "succeeded";
-  }
+  setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean> { return this.policyWrites.setScaffoldBlocks(blocks, revision); }
+  setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome> { return this.policyWrites.setCombatPolicy(changes, revision, reason); }
+  setDigStraightDown(allowed: boolean, revision: string): Promise<boolean> { return this.policyWrites.setDigStraightDown(allowed, revision); }
+  setReportOpenSky(on: boolean, revision: string): Promise<boolean> { return this.policyWrites.setReportOpenSky(on, revision); }
+  setFoodKept(items: readonly ItemCount[], revision: string): Promise<boolean> { return this.policyWrites.setFoodKept(items, revision); }
 
   async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = [], avoid: readonly string[] = []): Promise<CraftingNeeds> {
     const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(prefer.length > 0 && { prefer: [...prefer] }), ...(avoid.length > 0 && { avoid: [...avoid] }) };
@@ -316,33 +298,6 @@ export class McpBotRuntime implements BotRuntime {
     const { result } = callOffFightSchema.parse(await this.call("call_off_fight", { player }, `Call off the fight with ${player}.`));
     if (result.status !== "succeeded") throw new Error(result.error ?? `call_off_fight ${result.status}`);
     return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
-  }
-
-  async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
-    const { result } = smeltingRecipesSchema.parse(await this.call("view_smelting_recipes", { items: [...items] }, "Work out what a furnace can make."));
-    const smelting = result.smelting;
-    const known = smelting !== undefined && (result.status === "succeeded" || smelting.items.length < items.length); // an item the server does not know is left out of a "failed" answer: no failed read
-    return {
-      status: known ? "known" : "unknown",
-      recipes: Object.fromEntries((smelting?.items ?? []).map(({ item, recipes }) => [item, recipes])),
-      fuels: Object.fromEntries((smelting?.fuels ?? []).map(({ item, itemsSmelted }) => [item, itemsSmelted])),
-    };
-  }
-
-  async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
-    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which blocks drop what I need."));
-    return Object.fromEntries(read.map(({ item, sources }) => [item, sources]));
-  }
-
-  async mobSources(items: readonly string[]): Promise<Readonly<Record<string, readonly MobSource[]>>> {
-    const { items: read } = answeredDrops(await this.call("view_block_drops", { items: [...items] }, "Work out which animals drop what I need."));
-    return Object.fromEntries(read.map(({ item, mobs }) => [item, mobs]));
-  }
-
-  async blockDrops(blocks: readonly string[]): Promise<Readonly<Record<string, readonly string[]>>> {
-    const { blocks: read } = answeredDrops(await this.call("view_block_drops", { blocks: [...blocks] }, "Work out what breaking a block gives."));
-    // A drop that needs a tool (silk touch, shears) is not what an ordinary break gives.
-    return Object.fromEntries(read.map(({ block, drops }) => [block, [...new Set(drops.filter((drop) => drop.tool === undefined).map((drop) => drop.item))]]));
   }
 
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
@@ -434,6 +389,10 @@ export class McpBotRuntime implements BotRuntime {
     return row === undefined ? null : { x: Number(row[0]), z: Number(row[1]) };
   }
   readonly foods = createFoodsReader((name, args, why) => this.call(name, args, why));
+  readonly smeltingRecipes = (items: readonly string[]) => readSmelting((name, args, why) => this.call(name, args, why), items);
+  readonly blockSources = (items: readonly string[]) => readBlockSources((name, args, why) => this.call(name, args, why), items);
+  readonly mobSources = (items: readonly string[]) => readMobSources((name, args, why) => this.call(name, args, why), items);
+  readonly blockDrops = (blocks: readonly string[]) => readBlockDrops((name, args, why) => this.call(name, args, why), blocks);
   readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
   readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);
   readonly nearestBiome = async (biome: string, from: Position) => readNearestBiome((sql) => this.queryBotData(sql), biome, from, await this.dimensionNow());
@@ -619,7 +578,7 @@ export class McpBotRuntime implements BotRuntime {
     const text = Array.isArray(reply.content) ? reply.content.map((part) => ("text" in part ? String(part.text) : "")).join(" ") : "";
     if (text.includes(STOPPED_MARK)) throw new BodyStopped(text);
     const failure = new Error(`[MCP_CALL_FAILED] ${name}: ${text || "no structured response"}`);
-    if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]/u.test(text)) throw new LostSession(failure);
+    if (LOST_RUNTIME_CODE.test(text)) throw new LostSession(failure);
     throw failure;
   }
 }

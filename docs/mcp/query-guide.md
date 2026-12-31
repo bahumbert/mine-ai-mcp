@@ -20,22 +20,17 @@ ORDER BY database_name, table_name, column_name;
 
 ## Queryable databases
 
-The bot-data connection presents three schemas, and the frontier views:
+The bot-data connection presents two schemas:
 
 | Schema      | Meaning                                                                                                                            |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `main`      | The selected bot-owned or shared world memory, including the chunks this bot saw (`frontier_seen`), storage containers and memories. |
-| `world`     | The world file, read-only: every chunk scan of the world by any bot (`world.frontier_chunks`, `world.frontier_chunk_materials`, `world.frontier_chunk_biomes`). |
+| `main`      | The selected bot-owned or shared world memory, including observed chunks, storage containers, biome/material sets, water coverage, and frontier flags. |
 | `knowledge` | Disposable connected-version registry tables plus `action_queries`, the canonical read recipes registered by query-backed actions. |
-
-The frontier names `frontier_chunks`, `frontier_chunk_materials`, `frontier_chunk_biomes`, `frontier_map_chunks` and
-`frontier_navigation` are TEMP views over `main.frontier_seen` and the world scans: write them unqualified (they show the
-chunks this bot saw, biomes, materials, water coverage and frontier flags); `main.` does not find them.
 
 An unqualified temporary `data_dictionary` table combines the semantic bot-data
 dictionary with the knowledge schema discovered through SQLite introspection,
 and adds `database_name`. Queries should qualify tables when joining schemas,
-for example `main.observed_containers` and `knowledge.blocks`. The host
+for example `main.frontier_chunk_materials` and `knowledge.blocks`. The host
 owns the connection and its knowledge attachment; model SQL cannot attach
 another database or see storage paths.
 
@@ -82,7 +77,7 @@ Typical questions map naturally onto that loop:
   `knowledge.action_queries` to refine the map or inspect individual chunks.
 - “Have we seen the biome or material I need?” reads the frontier tables.
 - “Which remembered chunks lie on the unexplored boundary?” filters
-  `frontier_chunks` by `is_frontier = 1`.
+  `main.frontier_chunks` by `is_frontier = 1`.
 - “Where did we last see iron ingots?” filters
   `main.observed_container_items` by `item_name = 'iron_ingot'`; the row carries
   the location, quantity, observer, and observation time.
@@ -96,7 +91,7 @@ The model should not call SQL merely to repeat facts already present in its
 current observation, and the tool description should not prescribe an action
 after a query. SQL returns facts; the model decides what to do with them.
 
-The derived `frontier_map_chunks` view supplies one compact row per
+The derived `main.frontier_map_chunks` view supplies one compact row per
 remembered chunk: coordinates, frontier flag, water coverage, dominant biome,
 and sorted biome and material lists. The ASCII renderer uses nearby flagged
 chunks to mark their unobserved cardinal neighbours. This keeps the stored model
@@ -138,8 +133,8 @@ duplicated.
 
 ## Enforcement and bounds
 
-The description is not the security boundary. Model SQL runs one call at a time on
-the store's worker thread, on the same `SqlBotData` connection used by trusted frontier reads and writes. The
+The description is not the security boundary. Model SQL runs synchronously on
+the same `SqlBotData` connection used by trusted frontier reads and writes. The
 connection normally rests in query-only mode; a trusted host transaction opens
 the brief writable window, while a model query adds a stricter SQLite authorizer
 for the duration of its read. Connected-version knowledge is attached once at
@@ -155,9 +150,8 @@ Each query is constrained by all of the following:
   disabled extension loading;
 - at most 100 returned rows and 64 KiB of complete serialized result data.
 
-SQL execution has no per-query progress interrupt. A persistent store runs it on
-its worker thread, so the runtime's event loop keeps running; a store that gives no
-reply to a call for 60 s is stopped (`no reply for 60 s`). The standard host runs that
+SQL execution is synchronous and has no per-query progress interrupt. An
+expensive query can block the runtime's event loop. The standard host runs that
 runtime in a child process: its supervisor detects missed heartbeats, terminates
 the unresponsive runtime, and reports `RUNTIME_UNRESPONSIVE`. This is runtime
 failure handling, not a query timeout that leaves the same connection usable.

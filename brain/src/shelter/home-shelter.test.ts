@@ -581,7 +581,7 @@ for (const tps of [20, 10]) {
     const started = clock.now();
     const result = await run(clock, r, homeShelterFlow(night.context, HUNG_HOME), 3_600_000, 1_000);
     night.stop();
-    assert.equal(said(result), "the day came; I stayed behind my shut door; resumes: 0");
+    assert.equal(said(result), "the day came; I stayed behind my shut door; I slept till morning in my bed; resumes: 0");
     assert.equal(r.sleeps(), 1);
     assert.ok(clock.now() - started >= ((23_459 - 13_000) / tps) * 1_000, "the night lasts its ticks at this rate");
     assert.deepEqual([r.places(), r.digs()], [[], []]);

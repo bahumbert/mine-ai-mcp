@@ -9,11 +9,17 @@ export const NOTE_SAVE_DESCRIPTION =
   "Each call appends a new note; notes persist with bot data across restarts.";
 
 export const noteSaveInputSchema = z.strictObject({
-  note: z.string().trim().min(1).describe("The fact, lesson, reminder, or other note to remember."),
+  note: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4000, "note holds at most 4000 characters: save it as shorter notes")
+    .describe("The fact, lesson, reminder, or other note to remember."),
   context: z
     .string()
     .trim()
     .min(1)
+    .max(20000, "context holds at most 20000 characters: shorten it")
     .describe(
       "Details of the motivation and context for storing this note: why it matters, " +
         "what was happening, and what prompted you to remember it.",

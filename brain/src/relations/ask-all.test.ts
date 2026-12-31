@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Body } from "../body.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { Position } from "../runtime-client.ts";
 import { onClock } from "../agent/agent-fixtures.test.ts";
 import { LlmMind } from "../llm-mind.ts";
@@ -24,8 +25,13 @@ const NOBODY = { status: "failed", detail: `nobody wants to trade iron_ingot now
 const NO_TRADES = { owed: () => [] } as unknown as TradeController;
 const NO_BOOK = {} as RelationBook;
 
+/** A row of a chest near the bot at 3 blocks: what it holds, as `ownStock` reads it. */
+const chestRow = (item: string, count: number): HeldStock => ({ x: 3, y: 64, z: 0, blockName: "chest", item, count, distance: 3 });
+/** A chest at `x` holding `items`, as the runtime's `knownContainers` answers it. */
+const chestAt = (x: number, items: readonly { readonly item: string; readonly count: number }[]): FakeRuntime["containers"][number] => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: items.length, items });
+
 /** Ayla's ask for iron with 10 bread carried: the board, what was said and logged, and the ask's abort. */
-function asking(on: { board?: TradeBoard; asker?: Awaited<ReturnType<typeof answering>>; dealt?: () => { status: "done"; detail: string } | null } = {}) {
+function asking(on: { board?: TradeBoard; asker?: Awaited<ReturnType<typeof answering>>; dealt?: () => { status: "done"; detail: string } | null; near?: HeldStock[]; gate?: () => Promise<void> } = {}) {
   const runtime = on.asker?.runtime ?? new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }, { name: "cobblestone", count: 64 }] };
   const board = on.board ?? new TradeBoard();
@@ -38,6 +44,7 @@ function asking(on: { board?: TradeBoard; asker?: Awaited<ReturnType<typeof answ
   const tiers = on.asker?.tiers ?? scriptedMind();
   const ask = () => askAnyone({
     runtime, signal: controller.signal, persona: testPersona(), board, asks, want: WANT, bill: ["cobblestone"],
+    stored: async () => { await on.gate?.(); return on.near ?? []; },
     mind: tiers.mind, book: on.asker?.relations.book ?? NO_BOOK, trades: on.asker?.relations.trades ?? NO_TRADES,
     told: (name, place) => places.told(name, place), picked: (partner) => picked.push(partner),
     say: async (line, place) => { said.push({ line, place }); },
@@ -59,6 +66,30 @@ test("a deal made meanwhile ends the ask with it: before the ask is said, or at 
   made = deal;
   assert.deepEqual(await clock.settle(asked, 100_000), deal, "nobody said yes, yet the ask did not fail");
   assert.deepEqual([late.said.length, late.asks.toAnyone.has(WANT, clock.now())], [1, false], "nothing stamped");
+}));
+
+test("a deal made while the chests near are read ends the ask before it is said", onClock(async (clock) => {
+  const deal = { status: "done" as const, detail: "agreed with Theo" };
+  let made: typeof deal | null = null;
+  let reading = false;
+  let open = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  const late = asking({ dealt: () => made, gate: () => { reading = true; return gate; } });
+  const asked = late.ask();
+  await clock.advance(1_000);
+  assert.equal(reading, true, "the chests are being read");
+  made = deal;
+  open();
+  assert.deepEqual(await clock.settle(asked, 100_000), deal);
+  assert.deepEqual([late.said, late.board.askFrom("Ayla")], [[], undefined], "nothing is said nor posted");
+}));
+
+test("the ask's offer counts the chests near: goods held only in a chest are offered", onClock(async (clock) => {
+  const { board, ask } = asking({ near: [chestRow("coal", 7)] });
+  const done = ask();
+  await clock.advance(1_000);
+  assert.deepEqual(board.askFrom("Ayla")?.offer, [{ item: "bread", count: 10 }, { item: "coal", count: 7 }]);
+  await clock.settle(done, 100_000);
 }));
 
 test("with nothing to give, the ask's line says nothing of giving", () => {
@@ -120,9 +151,10 @@ function askedBoard(): TradeBoard {
 }
 
 /** A bot of that board that may answer: it carries `inventory` 30 blocks from Ayla and, unless `knows` is false, has talked with her. */
-async function answering(board: TradeBoard, name: string, inventory: { name: string; count: number }[], o: { knows?: boolean; lacks?: string[]; open?: boolean; onTrade?: () => void; near?: { username: string; position: Position | null }[]; mind?: LlmMind; logs?: string[] } = {}) {
+async function answering(board: TradeBoard, name: string, inventory: { name: string; count: number }[], o: { knows?: boolean; lacks?: string[]; open?: boolean; onTrade?: () => void; near?: { username: string; position: Position | null }[]; mind?: LlmMind; logs?: string[]; chests?: FakeRuntime["containers"] } = {}) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory, position: { x: 0, y: 64, z: 0 }, players: o.near ?? [{ username: "Ayla", position: { x: 30, y: 64, z: 0 } }] };
+  runtime.containers = o.chests ?? [];
   const tiers = scriptedMind();
   const places = new ToldPlaces();
   const said: { line: string; place: Position }[] = [];
@@ -202,6 +234,46 @@ test("an asked bot answers from its free bag: owed iron makes no call, and what 
   some.chat.reply({ yes: false });
   await some.answer();
   assert.ok(some.prompt().includes("Inventory: 3 iron_ingot, 1 bread"), some.prompt());
+});
+
+test("an ask is answered from the bag and the chests near: a wanted item held only in a chest is asked for, and its yes is posted", async () => {
+  const board = askedBoard();
+  // Bread for the offer, so only the chest's iron can make the call (the offer's lack would make it alone).
+  const theo = await answering(board, "Theo", [{ name: "bread", count: 1 }], { chests: [chestAt(3, [{ item: "iron_ingot", count: 5 }])] });
+  theo.chat.reply(YES);
+  await theo.answer();
+  assert.deepEqual([theo.chat.requests.length, board.offerFrom("Theo", "Ayla")?.give], [1, YES.give], "base: 0 requests");
+  assert.ok(theo.prompt().includes("In your own chests near: 5 iron_ingot."), theo.prompt());
+});
+
+test("an ask with no wanted item in the bag or the chests, and no offered item missing, is not asked: bread in a chest counts as carried", async () => {
+  const theo = await answering(askedBoard(), "Theo", [], { chests: [chestAt(3, [{ item: "bread", count: 1 }])] });
+  await theo.answer();
+  assert.equal(theo.chat.requests.length, 0, "base: 1 request, for the offer's bread it lacks in its bag");
+});
+
+test("a chest item that an agreed trade owes is not free for an ask: a yes that gives it is dropped as the trade checks say", async () => {
+  const board = askedBoard();
+  const theo = await answering(board, "Theo", [{ name: "iron_ingot", count: 2 }, { name: "bread", count: 1 }], { chests: [chestAt(3, [{ item: "iron_ingot", count: 5 }])] });
+  await theo.relations.ownStock(theo.runtime.snapshot);
+  const owed = { action: "accept" as const, give: [{ item: "iron_ingot", count: 5 }], get: [{ item: "coal", count: 1 }], first: "them" as const };
+  await theo.relations.trades.onDecision(owed, "Bruno", { ...theo.runtime.snapshot, players: [{ username: "Bruno", position: { x: 1, y: 64, z: 0 } }] });
+  theo.chat.reply({ ...YES, give: [{ item: "iron_ingot", count: 3 }] });
+  await theo.answer();
+  // Five owed to Bruno: the bag's 2 and 3 of the chest's 5 are his, so 2 chest iron are free (wanted, so asked). Base: 0 requests.
+  assert.equal(theo.chat.requests.length, 1, "the 2 free chest iron are wanted: asked");
+  assert.ok(theo.prompt().includes("In your own chests near: 2 iron_ingot."), theo.prompt());
+  assert.equal(board.offerFrom("Theo", "Ayla"), undefined);
+  assert.ok(theo.logs.includes("trade: yes to Ayla dropped: you carry 2 iron_ingot and have 5 in your own chests near, 5 of them promised in other trades, not 3"), theo.logs.join("\n"));
+});
+
+test("with all of a chest's iron owed to another trade nothing is free for the ask: not asked", async () => {
+  const theo = await answering(askedBoard(), "Theo", [{ name: "iron_ingot", count: 2 }, { name: "bread", count: 1 }], { chests: [chestAt(3, [{ item: "iron_ingot", count: 5 }])] });
+  await theo.relations.ownStock(theo.runtime.snapshot);
+  const owed = { action: "accept" as const, give: [{ item: "iron_ingot", count: 7 }], get: [{ item: "coal", count: 1 }], first: "them" as const };
+  await theo.relations.trades.onDecision(owed, "Bruno", { ...theo.runtime.snapshot, players: [{ username: "Bruno", position: { x: 1, y: 64, z: 0 } }] });
+  await theo.answer();
+  assert.equal(theo.chat.requests.length, 0, "7 owed, 2 carried and 5 in chests: none is free");
 });
 
 test("an answer to an ask that is over does not take the bot chat slot, and is no failed answer", async () => {

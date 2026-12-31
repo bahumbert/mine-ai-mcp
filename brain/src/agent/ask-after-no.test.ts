@@ -226,6 +226,26 @@ for (const [name, come, answer] of INTERRUPTS) {
   }));
 }
 
+test("a night cuts Bruno's ask after Theo's no: the objective is not failed for Theo, and asks Bruno again", onClock(async (clock, t) => {
+  const bot = await asking(t, { before: ({ runtime }) => { runtime.snapshot = { ...runtime.snapshot, footing: { onGround: true, inWater: false, inLava: false }, vehicle: null }; } });
+  bot.chat.reply({ gist: "Theo said no." }, { ...OPENING, to: ["Bruno"], say: "Bruno, do you have iron?" });
+  await refuses(clock, bot);
+  await clockUntil(clock, () => bot.board.askFrom("Ayla") !== undefined, 200_000);
+  const work = (bot.agent as unknown as { stack: Work[] }).stack[0]!;
+  // The first night cuts the ask to Bruno: the objective asks Bruno again after it, and a second night cuts that ask too.
+  bot.action.reply({ step: { skill: "go_to", x: 5, z: 5 } }, { done: "done with that" });
+  raise(bot, { kind: "night", cause: "Night has just fallen" });
+  await clockUntil(clock, () => bot.board.askFrom("Ayla") === undefined, 20_000);
+  bot.chat.reply({ ...OPENING, to: ["Bruno"], say: "Bruno, do you have iron?" });
+  const askedBruno = () => bot.runtime.submitted.some((call) => call.tool === "send_message" && String(call.input.message).startsWith("Bruno, do you have iron?"));
+  await clockUntil(clock, askedBruno, 400_000);
+  assert.equal(work.askedPartner, "Bruno");
+  bot.action.reply({ step: { skill: "go_to", x: 5, z: 5 } }, { done: "done with that" });
+  raise(bot, { kind: "night", cause: "Night has just fallen" });
+  await clockUntil(clock, () => bot.board.askFrom("Ayla") === undefined, 20_000);
+  assert.deepEqual(bot.ends(), [], "the objective is not failed");
+}));
+
 test("a night spent shut in my small home during the second ask: the ask ends, the doorway is shut, and in the morning the objective asks Bruno", onClock(async (clock, t) => {
   const bot = await asking(t, { before: ({ runtime }) => {
     runtime.notes.push(smallHomeNote());

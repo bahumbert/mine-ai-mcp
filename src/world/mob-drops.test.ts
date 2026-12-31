@@ -29,6 +29,27 @@ test("entity loot tables become each mob's drops; a variant's own table (a sheep
   });
 });
 
+test("an item only some variant tables of a mob hold is marked variant; one every variant holds, or the base table gives, is not", () => {
+  // Live 2026-12-28 (run vg7): 8 sheep killed, none gave gray_wool, and `always drops` was said: a sheep's colour decides its wool.
+  const mobs = extractMobDrops(zip({
+    ...entity("cow", ["beef"]),
+    ...entity("sheep", ["mutton"]),
+    ...entity("sheep/white", ["white_wool", "feather"]),
+    ...entity("sheep/gray", ["gray_wool", "feather"]),
+    ...entity("sheep/black", ["black_wool", "feather"]),
+  }));
+  assert.deepEqual(mobs, {
+    cow: [{ item: "beef", chance: 1 }],
+    sheep: [
+      { item: "black_wool", chance: 1, variant: true },
+      { item: "feather", chance: 1 },
+      { item: "gray_wool", chance: 1, variant: true },
+      { item: "mutton", chance: 1 },
+      { item: "white_wool", chance: 1, variant: true },
+    ],
+  });
+});
+
 test("dropsOfMob lists a shipped mob's drops; an unknown mob, an inherited key or a version with no data gives none", () => {
   assert.deepEqual(dropsOfMob("cow", "1.21.4"), [{ item: "beef", chance: 1 }, { item: "leather", chance: 1 }]);
   assert.deepEqual(dropsOfMob("no_such_mob", "1.21.4"), []);
@@ -37,9 +58,21 @@ test("dropsOfMob lists a shipped mob's drops; an unknown mob, an inherited key o
 });
 
 test("the shipped data names the mobs an item is hunted from, likeliest first", () => {
-  assert.deepEqual(mobSourcesOf("white_wool", "1.21.4"), [{ mob: "sheep", chance: 1 }]);
+  assert.deepEqual(mobSourcesOf("white_wool", "1.21.4"), [{ mob: "sheep", chance: 1, variant: true }]);
   assert.ok(mobSourcesOf("beef", "1.21.4").some((source) => source.mob === "cow"));
   assert.deepEqual(mobSourcesOf("oak_log", "1.21.4"), []);
+});
+
+test("the shipped sheep marks its wool colours as variant drops and leaves its mutton unmarked", () => {
+  assert.deepEqual(mobSourcesOf("gray_wool", "1.21.4"), [{ mob: "sheep", chance: 1, variant: true }]);
+  assert.deepEqual(mobSourcesOf("mutton", "1.21.4"), [{ mob: "sheep", chance: 1 }]);
+  assert.deepEqual(dropsOfMob("cow", "1.21.4").some((drop) => "variant" in drop), false);
+});
+
+test("the ranked sources of a variant drop carry no variant mark", () => {
+  const [source] = rankedMobSources("gray_wool", "1.21.4", "overworld", nothingLoaded);
+  assert.deepEqual(source, { mob: "sheep", chance: 1, spawnsInDimension: true, loaded: 0 });
+  assert.equal("variant" in source!, false);
 });
 
 const names = (sources: readonly { readonly mob: string }[]) => sources.map((source) => source.mob);

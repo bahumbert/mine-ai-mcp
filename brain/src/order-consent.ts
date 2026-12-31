@@ -8,6 +8,7 @@ import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { isFriend, orderShare } from "./relations/score.ts";
+import { saidName, saidText } from "./said-text.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -171,8 +172,8 @@ function areaRefusal(input: ConsentInput, requester: string, regionId: number): 
   const area = input.areas.find((candidate) => candidate.regionId === regionId);
   if (area === undefined || area.owner.toLowerCase() === requester.toLowerCase()) return null;
   if (isFriend(input.score, input.persona.settings.relations.score.bands)) return null;
-  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : area.owner;
-  return `only ${owner} or someone you trust may have you release area #${area.regionId} '${area.label}'`;
+  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : saidName(area.owner);
+  return `only ${owner} or someone you trust may have you release area #${area.regionId} ${saidText(area.label, 80)}`;
 }
 
 /** How many of each item kind a give or drop takes out (a drop entry without a count: all carried of it), else null. */

@@ -285,7 +285,7 @@ test("no clear plot within the radius refuses and names the area, with or withou
   const huge = area(11, "Tom", "tom's town", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
   for (const rule of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
     const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge], rule);
-    assert.match(refusalOf(found), /protected area #11 'tom's town'/u);
+    assert.match(refusalOf(found), /protected area #11 "tom's town"/u);
   }
 });
 
@@ -396,7 +396,7 @@ test("with a site rule, a clear plot outside it and an asked plot over a region 
   const westWall = area(13, "Tom", "west wall", { x: -60, y: 0, z: -60 }, { x: 3, y: 120, z: 60 });
   const holdsWest = { holds: (candidate: { min: Position }) => candidate.min.x <= 0, refusal: RULE_REFUSAL };
   const found = await chooseSite(new CountingRuntime(), asked, undefined, [westWall], holdsWest);
-  assert.match(refusalOf(found), /is clear of protected area #13 'west wall'/u);
+  assert.match(refusalOf(found), /is clear of protected area #13 "west wall"/u);
 });
 
 test("lava two above a soil cell of the asked plot: the plot is not fit, and a clear plot near is chosen (B2 T4)", async () => {

@@ -11,6 +11,11 @@ export interface AnsweredScope {
   readonly scope: string;
   readonly facts: () => Facts;
   readonly permissions: () => Facts;
+  /**
+   * The facts to store when they are not what `facts` reads now: a scope built at a claim stores what that claim fixed (a
+   * start cell's threat ids) with the cell as it now reads. Absent: `facts` is stored.
+   */
+  readonly remembered?: () => Facts;
   /** Release observation subscriptions when this conclusion expires. */
   readonly dispose?: () => void;
 }
@@ -72,7 +77,7 @@ export class Answered {
       capability: scope.capability,
       response: scope.response,
       scope: scope.scope,
-      facts: structuredClone(scope.facts()),
+      facts: structuredClone(scope.remembered?.() ?? scope.facts()),
       consumed: structuredClone(scope.permissions()),
       failure,
       since,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { viewBlocksResultSchema } from "@aibengineering/mine-ai-mcp";
 import { arenaActionInput } from "../arena/frame.ts";
 import type { ScenarioRun } from "../scenario.ts";
-import { run as runAction } from "./single-action.ts";
+import { runSingleAction as runAction } from "./single-action-shared.ts";
 
 /** Count the actual bank before and after: inventory alone cannot expose excessive excavation. */
 export const run: ScenarioRun = async (context) => {

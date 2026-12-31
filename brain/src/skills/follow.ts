@@ -61,7 +61,7 @@ export async function follow(context: SkillContext, player: string, distance: nu
     const step = planFollowStep(snapshot, player, distance);
     if (step.kind === "lost") {
       unseen += 1;
-      if (unseen >= FOLLOW_LOST_CHECKS) return { status: "failed", detail: `lost sight of ${player}: ${unseenPlayer(snapshot, player, context.requester)}` };
+      if (unseen >= FOLLOW_LOST_CHECKS) return { status: "failed", detail: `lost sight of ${player}: ${unseenPlayer(snapshot, player, context.requester, context.self)}` };
       await sleepMs(FOLLOW_POLL_MS, signal);
       continue;
     }
@@ -94,7 +94,7 @@ export async function follow(context: SkillContext, player: string, distance: nu
 export async function come(context: SkillContext, player: string): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
   const target = findPlayer(snapshot, player)?.position ?? null;
-  if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player, context.requester)}` };
+  if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player, context.requester, context.self)}` };
   const walk = { ...navigateInput(target, COME_RANGE), ...holeWalkField(snapshot.position, context.shelter?.()) };
   const outcome = await context.body.act("navigate", walk, `Go to ${player} who called me.`, { signal: context.signal });
   // The answer first: a walk that arrived (or lost its tool in a portal, `partial`) is read before the stop that came after it.

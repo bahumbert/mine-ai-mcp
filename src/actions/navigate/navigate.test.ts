@@ -807,6 +807,27 @@ test("refuses a mid-air target instead of building up to it, and names the groun
   assert.match(output.result.error ?? "", /build: true/);
 });
 
+test("a closed oak door's top refused as mid-air names the door's own cell as the ground (the top holds no body)", async () => {
+  const door = (half: "lower" | "upper"): FakeCell => ({ name: "oak_door", properties: { half, open: false, powered: false } });
+  const { bot } = flatGroundBot(64, { cells: { "3,64,0": door("lower"), "3,65,0": door("upper") } });
+  let navigated = false;
+  const output = await new ActionRunner().run(
+    createNavigateAction(
+      bot,
+      fakeNavigation,
+      dependencies(async () => {
+        navigated = true;
+        return { status: "completed", elapsedMs: 5 };
+      }),
+    ),
+    { x: 3, y: 66, z: 0, range: 1 },
+  );
+  assert.equal(navigated, false);
+  assert.equal(output.result.status, "failed");
+  assert.match(output.result.error ?? "", /NAVIGATION_TARGET_UNSUPPORTED/);
+  assert.match(output.result.error ?? "", /ground in that column is at y=64/);
+});
+
 test("a nearby unsupported explicit height is refused without substituting the ground in its receipt", async () => {
   const { bot } = flatGroundBot(62);
   bot.entity.position.set(29.5, 62, -46.5);

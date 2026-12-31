@@ -47,6 +47,8 @@ export interface BotPolicy {
   readonly digStraightDown: boolean;
   readonly scaffoldBlocks?: readonly string[];
   readonly reportOpenSky?: boolean;
+  /** What automatic eating keeps for last (the survival policy's `food.keep`); unset from a runtime without the setting. */
+  readonly foodKept?: readonly { readonly item: string; readonly count: number }[];
   /** The effective health at or below which the bot is in danger (the survival policy's `combat.critical_health`). */
   readonly criticalHealth?: number;
   /** The runtime's default combat policy (`defaults.combat`, not the effective one); unset from an older runtime. */
@@ -162,7 +164,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.bedItem === undefined ? {} : { bedItem: situation.bedItem }),
     ...(situation.chestItem === undefined ? {} : { chestItem: situation.chestItem }),
     difficulty: situation.difficulty,
-    inventory: situation.inventory.stacks.map(({ name, count, durability, families }) => ({ name, count, durability, families })),
+    inventory: situation.inventory.stacks.map(({ name, count, durability, families, location }) => ({ name, count, durability, families, ...(location === undefined ? {} : { location }) })),
     // Both hands lure an animal that follows the item (the selected slot and the off-hand).
     held: situation.inventory.stacks.filter((stack) => stack.held || stack.location === "off-hand").map((stack) => stack.name),
     foods: situation.inventory.foods,
@@ -172,6 +174,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.nearby.hostiles === undefined ? {} : { hostiles: situation.nearby.hostiles }),
     players: situation.nearby.players,
     ...(situation.foes === undefined ? {} : { foes: situation.foes }),
+    ...(situation.pickedUp === undefined ? {} : { pickedUp: situation.pickedUp }),
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),
     ...(situation.navigation?.coverExit === undefined ? {} : { coverExit: situation.navigation.coverExit }),
     ...(situation.sightings === undefined ? {} : { sightings: situation.sightings }),
@@ -186,6 +189,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
         scaffoldBlocks: data.survivalPolicy.effective.navigation.scaffold_blocks,
         ...(data.survivalPolicy.effective.navigation.report_open_sky === undefined ? {} : { reportOpenSky: data.survivalPolicy.effective.navigation.report_open_sky }),
         ...(data.survivalPolicy.effective.combat?.critical_health === undefined ? {} : { criticalHealth: data.survivalPolicy.effective.combat.critical_health }),
+        ...(data.survivalPolicy.effective.food?.keep === undefined ? {} : { foodKept: data.survivalPolicy.effective.food.keep }),
         ...combatPolicyFields(data.survivalPolicy),
       },
   };

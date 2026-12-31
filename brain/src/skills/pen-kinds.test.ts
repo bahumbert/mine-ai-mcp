@@ -24,7 +24,7 @@ const HOME: HomeRecord = {
 /** The first size 5 pen of a bot with no pen beside HOME: the spot the chooser takes first (pen.test `NEW_PAIR`). */
 const FIRST_PEN = planPen(at(-15, 64, 0), "west", 5, 2);
 const INVENTORY: CarriedStack[] = [{ name: "oak_fence", count: 80 }, { name: "oak_fence_gate", count: 8 }];
-const DONE_WITH = (detail: string) => ({ status: "done", detail });
+const DONE_WITH = (detail: string) => ({ status: "done", whole: true, detail });
 
 const build = (size: number, animal?: string, place: { beside?: string; side?: string } = {}): Step =>
   stepSchema.parse({ skill: "pen", do: "build", size, ...(animal !== undefined && { animal }), ...place });

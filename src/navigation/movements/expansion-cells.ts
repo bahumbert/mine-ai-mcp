@@ -328,6 +328,11 @@ export class ExpansionCells {
     return this.#clearanceOf(handle) === OPENED;
   }
 
+  /** Whether the cell is passed with nothing dug and nothing opened. */
+  cellAsItStands(handle: number): boolean {
+    return !this.cellDug(handle) && !this.cellOpens(handle);
+  }
+
   cellActivationGroup(handle: number): string | null {
     return this.#clearanceOf(handle) === OPENED ? this.#activationGroup[handle >> 1]! : null;
   }

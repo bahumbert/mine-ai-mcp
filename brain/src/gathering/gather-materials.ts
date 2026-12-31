@@ -9,13 +9,14 @@ import { heldKinds, type OwedItem } from "../relations/items.ts";
 import { errorCode, type BotRuntime, type ItemCount, type Position, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { mergedKeep, NO_KEEP, type WalkKeep } from "../walk-keep.ts";
-import { act, SURVIVAL_SETBACKS, wornOutTool } from "./gather-action.ts";
+import { act, stalledRequest, SURVIVAL_SETBACKS, wornOutTool } from "./gather-action.ts";
 import { withMaterialsKept } from "./materials-kept.ts";
 import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, huntSources, newKnowledge, rareFruitless, type Knowledge } from "./how-to-get.ts";
 import { bagCounts, freeBag, heldWithReserve, keptWithOwed } from "./held-items.ts";
+import { finished, heldStopDone } from "./held-stop.ts";
 import { keepInputRefusal, setback } from "./input-refusal.ts";
 import { itemsNeeding } from "./made-from.ts";
 import { planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
@@ -93,8 +94,8 @@ export type Purpose = (missing: readonly ItemCount[]) => string;
  * makes (glass from sand: input, fuel and the furnace itself are gathered or crafted first), then craft the rest
  * (the table and furnace are set down and picked up again). The runtime's crafting planner and its furnace recipes
  * (game data) pick the recipes; each round starts again from the real inventory, so a recipe that used another wood
- * than planned only costs another round. Crafting and smelting happen back at `home` (the build site: open ground),
- * except a lost tool, remade from carried stock at the work before collecting again.
+ * than planned only costs another round. Crafting and smelting happen back at `home` (the build site, at any height of its
+ * column, or where the bot stands when no walk gets back), except a lost tool, remade from carried stock at the work before collecting again.
  *
  * `keep`: what the character carried before and still wants afterwards. A craft that uses some of it up (the fences
  * asked for eat the planks it carried for the walls) adds it back to what is gathered, so fetching a few items never
@@ -208,7 +209,7 @@ async function workRound(input: RoundInput): Promise<GatherResult | ReplaceFirst
   const ungated = [...plan.collect].filter(([, entry]) => !requiresTool(entry.block, inventory, knowledge));
   const gated = [...plan.collect].filter(([, entry]) => requiresTool(entry.block, inventory, knowledge));
   if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems, askedCollects);
-  if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
+  if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge, (drop) => askedCollects === null && !(plan.smelt.some((job) => job.input === drop) && carried(inventory, drop) > 0));
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
   // A harvest tool short of an input a carried furnace job makes (raw iron for the ingots) waits: the crafts and the
   // furnace job below make that input, and the gated collects need the tool (plan 2026-12-13-l6fix-armour T1).
@@ -443,14 +444,6 @@ async function mobGivesAny(runtime: BotRuntime, items: readonly ItemCount[]): Pr
   return false;
 }
 
-/** The gathering's result when it got everything, saying which of her own items it used up. */
-function finished(state: RoundState, detail: string): GatherResult {
-  const { usedOwn } = state;
-  if (usedOwn.length === 0) return { status: "done", detail };
-  const used = `used ${describeMaterials(usedOwn)} of what you carried`;
-  return { status: "done", detail: `${detail}; ${used} (none near to replace it)`, usedOwn: used };
-}
-
 /** A failure while a kept item is still short says what the asked craft would take first, the failure's own words as the reason. */
 async function failing(context: GatherContext, state: RoundState, result: GatherResult): Promise<GatherResult> {
   if (result.status !== "failed" || !state.guard.active) return result;
@@ -490,15 +483,16 @@ export interface RoundOutcome {
 async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | GatherResult | null> {
   const { context, step, plan, state, bill, keep, missing, knowledge } = outcome;
   const hostile = step.status === "failed" ? context.hostileInterruptions.note(step.detail) : null;
-  if (hostile !== null && hostile.count >= SAME_HOSTILE_LIMIT) {
+  if (hostile !== null && hostile.count >= SAME_HOSTILE_LIMIT && !stalledRequest(step.detail)) {
     const minutes = Math.round((monotonicNow() - hostile.firstAt) / 60_000);
     const detail = `stopped: ${hostile.name}#${hostile.id} at ${hostile.cell} interrupted gathering ${hostile.count} times in ${minutes} min and ${hostile.moved ? "keeps coming back" : "has not moved"}`;
     return failedWithProgress(context, state, bill, { status: "failed", detail }, knowledge);
   }
-  // A fire that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire
-  // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped).
-  if (step.status === "failed" && errorCode(step.detail) === "FIRE" && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
-    return failedWithProgress(context, state, bill, step, knowledge);
+  // A fire, or a stalled request (`[HOSTILE_STALLED]`, or a spent hold), that stops a collect ends the gathering while the bill is unmet: the next round would go back to the same fire or send the same order again
+  // (live, rvg1 Kenji's data: the next collect started at the same spot as the one the fire stopped). A spent hold with the bill carried and nothing lost is done (plan 2026-12-28-fix-repeated-holds T1).
+  if (step.status === "failed" && (errorCode(step.detail) === "FIRE" || stalledRequest(step.detail))) {
+    const inventory = (await context.runtime.status()).inventory;
+    if (shortfall(state.wanted, inventory).length > 0) return heldStopDone(state, bill, keep, stalledRequest(step.detail), knowledge.lost.size, inventory) ?? failedWithProgress(context, state, bill, step, knowledge);
   }
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
@@ -550,7 +544,7 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   const after = shortfall(state.wanted, now);
   // A tool that broke on the way (live 2026-10-04: Tom underground, his pickaxe gone) is a setback too: the next
   // round goes on without it, or makes another.
-  const survival = SURVIVAL_SETBACKS.includes(errorCode(step.detail) ?? "");
+  const survival = SURVIVAL_SETBACKS.includes(errorCode(step.detail) ?? "") && !stalledRequest(step.detail);
   if (units(after) >= units(missing) && !survival) {
     return keepInputRefusal(outcome, now) ? "continue" : failedWithProgress(context, state, bill, step, knowledge);
   }

@@ -51,7 +51,7 @@ export class HandoffRunner {
     const { trades } = this.deps;
     if (h.kind === "await") return awaitPayment(h.tradeId, h.partner, { ...context, ...this.ledgerFacts() }, this.meetingWith(h.partner));
     if (h.kind === "fetch") return this.fetchLeft(h, context, o);
-    const nothing = h.kind === "give" ? this.nothingToGive(h) : null;
+    const nothing = h.kind === "give" ? this.nothingToGive(h) : h.kind === "collect" ? this.nothingToCollect(h) : null;
     if (nothing !== null) return nothing;
     const end = await (h.kind === "give" ? this.give(h, context, o) : this.collect(h, context)).catch(thrownEnd);
     // A give set aside below a situation stays the agent's: it is not asked for again while it is kept.
@@ -60,9 +60,9 @@ export class HandoffRunner {
       if (end.cut === true) trades.handoffCut(h.tradeId, end.detail);
       else trades.handoffDropped(h.tradeId);
     }
-    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there")) return end;
+    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there" && end.cannotTake === undefined)) return end;
     const said = end.detail.endsWith(".") ? end.detail : `${end.detail}.`;
-    return { outcome: end.outcome, detail: `${said} ${this.afterWalk(h.tradeId, h.partner, end.outcome === "not_there")}` };
+    return { outcome: end.outcome, detail: `${said} ${this.afterMissedGive(h, end)}` };
   }
 
   /** What a step's or a hand-off's context hears of the trade ledger and tells it: what my trades are owed, and what my own dug doorway gave back. */
@@ -78,6 +78,15 @@ export class HandoffRunner {
     if (over === null && (trades.leftToGive(tradeId) ?? []).length > 0) return null;
     trades.handoffSkipped(tradeId);
     return over === null ? { outcome: "done", detail: "already handed over" } : { outcome: "failed", detail: `the trade with ${partner} is over (${over}): nothing given` };
+  }
+
+  /** How a collect ends that has nothing left to pick up: its goods were paid since it was queued (a walk-over, a credit). Null: it runs, and an unknown trade runs as queued. */
+  private nothingToCollect({ tradeId }: Extract<Handoff, { kind: "collect" }>): HandoffEnd | null {
+    const { trades } = this.deps;
+    const left = trades.leftToCollect(tradeId);
+    if (left === null || left.length > 0) return null;
+    trades.handoffSkipped(tradeId);
+    return { outcome: "done", detail: "already received" };
   }
 
   /** The give of what is left of my side: one made outside this hand-off (another objective's `give_item`) counts. */
@@ -110,7 +119,8 @@ export class HandoffRunner {
     const { trades } = this.deps;
     trades.receiving(h.tradeId, true);
     try {
-      return handoffOutcome(await runHandoff(this.handingOver(context), h));
+      // What is still owed when it runs: a part paid since it was queued is not asked for again.
+      return handoffOutcome(await runHandoff(this.handingOver(context), { ...h, items: trades.leftToCollect(h.tradeId) ?? h.items }));
     } finally {
       // Also when a situation or a body kept down sets it aside: what I gain until it runs again is not theirs.
       trades.receiving(h.tradeId, false);
@@ -156,15 +166,16 @@ export class HandoffRunner {
     return { ...context, ...this.ledgerFacts(), takingOut: (asked, before) => this.deps.trades.takingOut(asked, before) };
   }
 
-  /** What is true next after a walk to a waiting partner failed or found nobody, once the controller counted it. */
-  private afterWalk(tradeId: string, partner: string, nobody: boolean): string {
+  /** What is true next after a give that did not reach its partner (a failed or empty walk, a partner that can take nothing), once the controller counted it. */
+  private afterMissedGive({ tradeId, partner }: Give, { outcome, cannotTake }: HandoffEnd): string {
     const { trades } = this.deps;
     const closed = trades.closedAs(tradeId);
     if (closed !== null) return overWords(closed);
     if (trades.leftToGive(tradeId) === null) return "Your side is given: nothing more to hand over.";
-    const busy = trades.partnerBusy(tradeId);
+    // The reason it pauses the clock for; the reason it gave at the toss while its pause has not arrived.
+    const busy = trades.partnerBusy(tradeId) ?? cannotTake ?? null;
     if (busy !== null) return `The trade stays: ${partner} ${busy}; your give is tried again by itself once they are free.`;
-    return `The trade stays: your give is tried again by itself${nobody ? ` once you see ${partner}` : ""}.`;
+    return `The trade stays: your give is tried again by itself${outcome === "not_there" ? ` once you see ${partner}` : ""}.`;
   }
 
   private meetingWith(partner: string): MeetingHost {

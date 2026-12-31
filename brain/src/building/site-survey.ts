@@ -7,6 +7,7 @@ import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtim
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { homePlotClash } from "../land/plots.ts";
 import { siteBox } from "./house-site.ts";
+import { houseStands, takenMarks } from "./house-standing.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
 import { starterFor } from "./templates.ts";
@@ -49,7 +50,8 @@ export interface HomeSurveyRead {
 /**
  * The best sites for a small home within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box
  * (the starter `build` plans for a door facing north) overlaps a protected area, or whose 9 x 9 home plot (`self`'s, spec
- * 2026-12-24-small-homes D7) would overlap a plot, is dropped. Reads the bot data only, no block and no walk.
+ * 2026-12-24-small-homes D7) would overlap a plot, or that holds a house (`houseStands`), is dropped. Reads the bot data,
+ * then the blocks at each candidate; no walk.
  */
 export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS);
@@ -62,6 +64,8 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
     if (site === null) continue;
     if (template !== undefined && overlapsOf(areas, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
     if (homePlotClash(areas, self, snapshot.dimension, site.door, true) !== undefined) continue;
+    // A spot with a house on it is no site: the house is read from the world now (or remembered while unloaded).
+    if (await houseStands(runtime, snapshot.dimension, site.door)) continue;
     sites.push(site);
     if (sites.length === limit) break;
   }
@@ -98,8 +102,13 @@ export async function homeHere(runtime: BotRuntime, snapshot: BotSnapshot): Prom
  */
 export function sitesClause(sites: readonly HomeSite[], from: Position): string {
   if (sites.length === 0) return "";
-  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${placeText(site.door)} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
+  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${placeText(site.door)} (${groundText(site)}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
   return `; best known sites: ${parts.join("; ")}`;
+}
+
+/** A site's ground: `flat within 1, dry`, or `flat within 1, water in 4 of 100 columns`. */
+export function groundText(site: HomeSite): string {
+  return `flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}`;
 }
 
 /** `room to grow on R of 8 sides, U unexplored`: the room of a site, and its unexplored chunks (8 less the explored ones). */
@@ -114,11 +123,12 @@ export function hereClause(here: Surroundings | null): string {
 
 /**
  * One bot's survey reads, kept for {@link SURVEY_CACHE_MS} while the bot stays in its dimension and within
- * {@link SURVEY_MOVE_BLOCKS} of the place it was read from. A failed read gives no sites and is logged once per streak of
- * failures; the next read after a success is logged again if it fails.
+ * {@link SURVEY_MOVE_BLOCKS} of the place it was read from, and while no new spot was marked as taken (`takenMarks`). A
+ * failed read gives no sites and is logged once per streak of failures; the next read after a success is logged again
+ * if it fails.
  */
 export class HomeSurvey {
-  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly survey: HomeSurveyRead } | null = null;
+  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly marks: number; readonly survey: HomeSurveyRead } | null = null;
   private failing = false;
 
   constructor(private readonly log: (line: string) => void) {}
@@ -128,7 +138,10 @@ export class HomeSurvey {
     const now = monotonicNow();
     const kept = this.cached;
     if (kept !== null && now - kept.at < SURVEY_CACHE_MS && kept.dimension === snapshot.dimension
-      && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS) return kept.survey;
+      && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS
+      && takenMarks(runtime) === kept.marks) return kept.survey;
+    // Taken before the read: the read itself may mark a house, and that must invalidate this cache next time.
+    const marks = takenMarks(runtime);
     let survey: HomeSurveyRead;
     try {
       const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style, self);
@@ -139,7 +152,7 @@ export class HomeSurvey {
       this.failing = true;
       survey = { sites: [], here: null };
     }
-    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, survey };
+    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, marks, survey };
     return survey;
   }
 }

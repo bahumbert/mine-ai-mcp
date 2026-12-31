@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { viewStatusResultSchema } from "@aibengineering/mine-ai-mcp";
 import type { ScenarioRun } from "../scenario.ts";
-import { run as runAction } from "./single-action.ts";
+import { runSingleAction as runAction } from "./single-action-shared.ts";
 
 /** The fixture's sole bow has no Unbreaking or Mending: every shot costs durability. */
 export const run: ScenarioRun = async (context) => {

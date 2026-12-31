@@ -3,7 +3,7 @@ import test from "node:test";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import { Arrivals, COLLECT_WATCH_MS, CollectFallback, GroundGoods } from "./collects.ts";
-import { proposeTrade } from "./trade.ts";
+import { owedItems, proposeTrade } from "./trade.ts";
 import type { Trade } from "./types.ts";
 
 const bag = (iron: number): BotSnapshot["inventory"] => (iron > 0 ? [{ name: "iron_ingot", count: iron }] : []);
@@ -376,4 +376,132 @@ test("the collect watch runs 5 s from the monotonic reading of a line whose wall
   const before = new CollectFallback();
   before.heard([agreed], "Theo", { now: 10_000, wallNow: WALL - 1 });
   assert.deepEqual([...before.readNow(view, 10_000 + 60_000)], [], "a line stamped before the agreement starts no watch");
+});
+
+type Dropped = NonNullable<BotSnapshot["droppedItems"]>;
+const here = { x: 0, y: 64, z: 0 };
+const dirt = (count: number, distance: number): Dropped => Array.from({ length: count }, () => ({ name: "dirt", count: 1, distance }));
+
+/** A fallback over one agreed trade of Theo's, 1 block from me. `tick` runs a tick as the controller does: the look, the bag read, then the starts. */
+function heldOver(agreed: Trade, find: () => Trade = () => agreed) {
+  const view = { pending: new Map<string, "give" | "collect">(), find, partners: new Map([["Theo", { x: 1, y: 64, z: 0 }]]), position: here };
+  const fallback = new CollectFallback();
+  const taken: unknown[] = [];
+  const tick = (now: number, dropped: Dropped): string[] => {
+    fallback.look({ position: here, mobs: [], hostiles: [], droppedItems: dropped });
+    const read = [...fallback.readNow(view, now)];
+    fallback.start(view, now, (h) => { taken.push(h); });
+    return read;
+  };
+  return { fallback, taken, tick };
+}
+
+test("a watch that runs out with no owed goods lying reads the bag once, then holds; a line of the partner or a payment decides again", () => {
+  const owing: Trade = { ...trade(5), state: "agreed", agreedAt: WALL };
+  const { fallback, tick, taken } = heldOver(owing);
+  fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+  assert.deepEqual([4_999, 5_000, 6_000, 9_000].map((now) => tick(now, []).length), [0, 1, 0, 0], "read at the run-out, then held");
+  fallback.heard([owing], "Theo", { now: 9_000, wallNow: WALL + 9_000 });
+  assert.deepEqual([13_999, 14_000, 15_000].map((now) => tick(now, []).length), [0, 1, 0], "one read 5 s after the line");
+  fallback.paid(owing.id, false);
+  assert.deepEqual([20_000, 25_000].map((now) => tick(now, []).length), [0, 0], "paid: no watch, no read");
+  fallback.heard([owing], "Theo", { now: 26_000, wallNow: WALL + 26_000 });
+  assert.deepEqual([30_999, 31_000, 32_000].map((now) => tick(now, []).length), [0, 1, 0], "a line after a payment watches again");
+  assert.deepEqual(taken, [], "nothing lay, so nothing was collected");
+});
+
+test("a status listing goods of a complete list: none within 6 blocks holds the collect; a list cut short (16 entries, all within 6) does not", () => {
+  const owing: Trade = { ...trade(5), state: "agreed", agreedAt: WALL };
+  const cases: [string, Dropped, number][] = [
+    ["15 other items within 3 blocks: complete, no iron", dirt(15, 3), 0],
+    ["16 other items all within 6 blocks: cut short, the collect comes as before", dirt(16, 3), 1],
+    ["16 entries, the farthest 20 blocks off, no iron: complete", [...dirt(15, 3), { name: "dirt", count: 1, distance: 20 }], 0],
+    ["iron 7 blocks off: out of the radius, the list complete", [{ name: "iron_ingot", count: 5, distance: 7 }], 0],
+    ["iron exactly 6 blocks off: within the radius", [{ name: "iron_ingot", count: 5, distance: 6 }], 1],
+    ["16 entries, the farthest exactly 6 blocks off: not beyond the radius, so may be cut short", [...dirt(15, 3), { name: "dirt", count: 1, distance: 6 }], 1],
+  ];
+  for (const [how, dropped, collects] of cases) {
+    const { fallback, tick, taken } = heldOver(owing);
+    fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+    tick(COLLECT_WATCH_MS, dropped);
+    assert.equal(taken.length, collects, how);
+  }
+});
+
+test("owed goods partly on the ground: held until 10 s after the watch ran out; all of them lying takes the collect at once", () => {
+  const owing: Trade = { ...trade(5), get: [{ item: "iron_ingot", count: 5 }, { item: "bread", count: 1 }], state: "agreed", agreedAt: WALL };
+  const bread: Dropped = [{ name: "bread", count: 1, distance: 2 }];
+  const both: Dropped = [...bread, { name: "iron_ingot", count: 5, distance: 2 }];
+  const cases: [string, (now: number) => Dropped, number][] = [
+    ["the iron never listed: the collect comes 10 s after the run-out", () => bread, 3 * COLLECT_WATCH_MS],
+    ["the iron listed 4 s after the run-out: at once", (now) => (now >= 9_000 ? both : bread), 9_000],
+    ["all listed at the run-out", () => both, COLLECT_WATCH_MS],
+  ];
+  for (const [how, lyingAt, when] of cases) {
+    const { fallback, tick, taken } = heldOver(owing);
+    fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+    let takenAt: number | null = null;
+    for (let now = 1_000; now <= 16_000; now += 1_000) {
+      tick(now, lyingAt(now));
+      if (taken.length > 0 && takenAt === null) takenAt = now;
+    }
+    assert.equal(takenAt, when, how);
+    assert.deepEqual(taken, [{ kind: "collect", tradeId: owing.id, items: owedItems(owing) }], how);
+  }
+});
+
+test("a line while partly held does not restart the 10 s: the collect comes 10 s from when the bread first lay", () => {
+  const owing: Trade = { ...trade(5), get: [{ item: "iron_ingot", count: 5 }, { item: "bread", count: 1 }], state: "agreed", agreedAt: WALL };
+  const bread: Dropped = [{ name: "bread", count: 1, distance: 2 }];
+  const { fallback, tick, taken } = heldOver(owing);
+  fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+  let takenAt: number | null = null;
+  for (let now = 1_000; now <= 16_000; now += 1_000) {
+    if (now === 8_000) fallback.heard([owing], "Theo", { now, wallNow: WALL + now });
+    tick(now, bread);
+    if (taken.length > 0 && takenAt === null) takenAt = now;
+  }
+  assert.equal(takenAt, 15_000, "from the first tick the bread lay (5 s run-out + 10 s), not from the line at 8 s");
+});
+
+test("a bot's gift to me is held like a swap: nothing of it lying holds the collect, its goods lying take it", () => {
+  const gift: Trade = { ...trade(5), give: [], state: "agreed", agreedAt: WALL };
+  const { fallback, tick, taken } = heldOver(gift);
+  fallback.heard([gift], "Theo", { now: 0, wallNow: WALL });
+  tick(COLLECT_WATCH_MS, []);
+  assert.equal(taken.length, 0, "held: no iron lies");
+  tick(6_000, [{ name: "iron_ingot", count: 5, distance: 2 }]);
+  assert.equal(taken.length, 1, "the iron lies: the collect comes");
+});
+
+test("a cut collect is never held: its goods not listed nearby, the cut pick-up still runs at its watch", () => {
+  const owing: Trade = { ...trade(5), state: "agreed", agreedAt: WALL };
+  const { fallback, tick, taken } = heldOver(owing);
+  fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+  fallback.cut(owing.id, 0);
+  tick(COLLECT_WATCH_MS, []);
+  assert.equal(taken.length, 1, "a cut collect is not held for goods");
+});
+
+test("a player's gift is never held: with only its bread lying it is collected at once, not held 10 s for the iron", () => {
+  const gift: Trade = { ...trade(5), give: [], get: [{ item: "iron_ingot", count: 5 }, { item: "bread", count: 1 }], state: "agreed", agreedAt: WALL };
+  const bread: Dropped = [{ name: "bread", count: 1, distance: 2 }];
+  const { fallback, tick, taken } = heldOver(gift);
+  fallback.expect(gift.id, 0, 600_000);
+  tick(1_000, bread);
+  assert.equal(taken.length, 1, "the gift's bread lies: the collect comes now");
+});
+
+test("a trade that ends while its collect is held leaves nothing: a later line of the partner or a tick takes no collect and reads no bag for it", () => {
+  const owing: Trade = { ...trade(5), state: "agreed", agreedAt: WALL };
+  const ended: Trade = { ...owing, state: "cancelled", endedAt: WALL + 1_000 };
+  let book: Trade = owing;
+  const { fallback, tick, taken } = heldOver(owing, () => book);
+  fallback.heard([owing], "Theo", { now: 0, wallNow: WALL });
+  assert.equal(tick(COLLECT_WATCH_MS, []).length, 1, "the watch runs out: one bag read, then held");
+  fallback.forget(owing.id);
+  book = ended;
+  fallback.heard([ended], "Theo", { now: 9_000, wallNow: WALL + 9_000 });
+  assert.deepEqual([9_000, 14_000, 20_000].map((now) => tick(now, []).length), [0, 0, 0], "no bag read for the ended trade");
+  assert.deepEqual(taken, [], "no collect for the ended trade");
 });

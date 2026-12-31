@@ -83,7 +83,7 @@ test("a wall's site in a protected area is refused naming its start, and the nea
   const runtime = botAtOrigin([]);
   runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
   const detail = failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
-  assert.match(detail, /^the site of a stone wall \(start at x=10 y=64 z=3\) overlaps protected area #7 'Mira's garden'/u);
+  assert.match(detail, /^the site of a stone wall \(start at x=10 y=64 z=3\) overlaps protected area #7 "Mira's garden"/u);
   assert.match(detail, /the nearest site clear of them has its start /u);
   assert.doesNotMatch(detail, /door/u, "a wall has no door in its refusal");
 });
@@ -180,7 +180,7 @@ test("ignore_claims keeps the site clear of protected areas still, and an area's
   const runtime = botAtOrigin();
   runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", ignore_claims: true }, contextFor(runtime, { style: "medieval", self: "Ayla", claims: [claimOver(box)] })));
-  assert.match(detail, /overlaps protected area #7 'Mira's garden' \(owned by Mira\); the nearest site clear of them/u);
+  assert.match(detail, /overlaps protected area #7 "Mira's garden" \(owned by Mira\); the nearest site clear of them/u);
   assert.doesNotMatch(detail, /claimed by a sign/u, "the claim is not weighed under ignore_claims");
   assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear a protected area");
 });
@@ -202,7 +202,7 @@ test("a claim with no label or regionId beside a protected area does not throw: 
   runtime.areas = [area];
   const claim = claimOver({ min: { ...box.min, x: box.max.x - 1 }, max: box.max }, "O'Neil \"the\" Builder");
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla", claims: [claim] })));
-  assert.match(detail, /protected area #4 'Mira's garden' \(owned by Mira\)/u);
+  assert.match(detail, /protected area #4 "Mira's garden" \(owned by Mira\)/u);
   assert.ok(detail.includes(`a place claimed by a sign (${JSON.stringify(claim.owner)}, sign at`), detail);
   assert.doesNotMatch(detail, /ignore_claims/u, "the area would still refuse the site");
 });
@@ -217,7 +217,7 @@ test("a house site inside another bot's area and a claim is refused naming both,
   const runtime = botAtOrigin();
   runtime.peers = [peerArea(box)];
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claimOver(box, "Ayla")] })));
-  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by Ayla, owner Ayla\)/u);
   assert.match(detail, /a place claimed by a sign \("Ayla"/u);
   assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear another bot's area");
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
@@ -245,7 +245,7 @@ test("another bot's area made for her is never hers", async () => {
   runtime.peers = [area];
   const context = contextFor(runtime, { style: "medieval", self: "Ayla", places: () => [{ name: "the house Bruno built for you", detail: "", own: true, house }] });
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 0 }, context));
-  assert.match(detail, /overlaps protected area "small medieval house" of another bot \(held by "Bruno", owner "Ayla"\)/u);
+  assert.match(detail, /overlaps protected area "small medieval house" of another bot \(held by Bruno, owner Ayla\)/u);
   assert.doesNotMatch(detail, /an area of yours/u);
   assert.deepEqual(earlierProtections(context, template.kind, plan.site.door, -1, [area]), []);
 });

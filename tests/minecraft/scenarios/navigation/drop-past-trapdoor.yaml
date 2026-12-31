@@ -1,0 +1,56 @@
+template: ../../templates/flat-single-action.yaml
+
+name: drop-past-trapdoor
+tags: [regression]
+description: >-
+  Plan 2026-12-26-l7-homes Task 6 (H5): a navigate to the floor of a hole under a closed bottom trapdoor at the plateau's
+  level, with two air cells under it on a stone floor. The trapdoor is the short way down (3 blocks, a drop through it),
+  and the body would land on its plate. The long way is a stair 8 blocks off, down to the plain, and along the plain into
+  the hole's open east side. Red on the code before Task 6: the route plans the bare drop through the trapdoor (no
+  operation, the trapdoor not dug or opened), the walk stops on its plate. Green after: the route takes the stair.
+  Ends succeeded. The hole has 2 air cells under the trapdoor, not 3: a drop of 4 is past the three-block reach.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A dropped trapdoor lies loose as an item, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+geometry:
+  # The plain: the floor at y -56 for x -7..12, z -5..12. Everything else is air.
+  - fill: { block: bedrock, from: [-7, -56, -5], to: [12, -56, 12] }
+  # The plateau: solid from -55 up to its top at -53 (feet stand at -52), x -6..2, z -3..3.
+  - fill: { block: bedrock, from: [-6, -55, -3], to: [2, -53, 3] }
+  # The hole under the trapdoor's cell: two air cells, x 1..2, z -1..1, y -55..-54, floor at -56.
+  - fill: { block: air, from: [1, -55, -1], to: [2, -54, 1] }
+  # Walls two high (y -53 and -52) round the plateau: west x -7, east x 3, north z -4, south z 4 except the stair gap.
+  - fill: { block: bedrock, from: [-7, -53, -4], to: [-7, -52, 4] }
+  - fill: { block: bedrock, from: [3, -53, -4], to: [3, -52, 4] }
+  - fill: { block: bedrock, from: [-7, -53, -4], to: [3, -52, -4] }
+  - fill: { block: bedrock, from: [-3, -53, 4], to: [2, -52, 4] }
+  # The stair: treads at z 4 (top -54) and z 5 (top -55), down to the plain's floor at z 6.
+  - fill: { block: bedrock, from: [-6, -55, 4], to: [-4, -54, 4] }
+  - fill: { block: bedrock, from: [-6, -55, 5], to: [-4, -55, 5] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -52, 0.5]
+
+setup:
+  # The closed bottom trapdoor at the plateau's level, hung on the plateau's east wall (facing east: its support is the block at x 0).
+  - "setblock 1 -53 0 oak_trapdoor[facing=east,half=bottom,open=false,powered=false,waterlogged=false]"
+
+params:
+  action: navigate
+  input:
+    x: 1
+    y: -55
+    z: 0
+
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

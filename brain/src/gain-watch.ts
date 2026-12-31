@@ -8,6 +8,13 @@ import { sleepsItself } from "./agent/situations.ts";
 export const NO_GAIN_MINUTES = 5;
 /** A fetch travelling to a known source that gets this much nearer counts as progress for the no-gain stop (owner, 2026-10-11). */
 const NEARER_BLOCKS = 16;
+/**
+ * A step with no item target is alive while the bot is this many blocks or more from the place last counted as moved
+ * from (live 2026-12-27 vg5b: a dig down to a death pile moved 14 to 15 blocks in 5 minutes, slower than a fetch's
+ * {@link NEARER_BLOCKS}; a bot standing still moved 0.5 and 1.0 blocks). Not 8: a dig at half that pace covers 7.2 blocks
+ * in 5 minutes, and 8 would stop it.
+ */
+const ALIVE_MOVE_BLOCKS = 4;
 export const GAIN_SAMPLE_MS = 30_000;
 
 /** The no-gain watch of a running step (see {@link watchGain}). */
@@ -55,8 +62,9 @@ const signature = (snapshot: BotSnapshot) => JSON.stringify([...totals(snapshot)
  * single steps ran 10-22 minutes, a squid hunt gained nothing for 30; run 14: a step with no item target waited for
  * ever). A step out to obtain items (see `targetItems`) progresses when an item rises in the inventory or a fetch
  * gets nearer to the place it travels to; any other step, on any sign of life: an action ending, a phase or a
- * progress fact from the skill, a changed inventory, or the bot moving (a `sleep` step also: a sleeping bot whose time
- * of day changed between two samples). The deadline is checked on every tick by the
+ * progress fact from the skill, a changed inventory, or the bot moving {@link ALIVE_MOVE_BLOCKS} blocks from the last
+ * place counted (not {@link NEARER_BLOCKS}, which is the fetch's nearing only) (a `sleep` step also: a sleeping bot
+ * whose time of day changed between two samples). The deadline is checked on every tick by the
  * monotonic clock (a wall clock that steps, as WSL's does after the host wakes, would cut the window: review V3),
  * whether or not the inventory read answers. `view_status` only reads, so the inventory is looked at while
  * the action runs. `stalled` says why it was stopped.
@@ -118,7 +126,7 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
       seenTimeOfDay = timeOfDay;
       if (targets.length === 0) {
         const inventory = signature(snapshot);
-        if (inventory !== seen || Math.hypot(snapshot.position.x - anchor.x, snapshot.position.y - anchor.y, snapshot.position.z - anchor.z) >= NEARER_BLOCKS) {
+        if (inventory !== seen || Math.hypot(snapshot.position.x - anchor.x, snapshot.position.y - anchor.y, snapshot.position.z - anchor.z) >= ALIVE_MOVE_BLOCKS) {
           seen = inventory;
           anchor = snapshot.position;
           lastGainAt = now;

@@ -26,18 +26,36 @@ export async function isWetSite(runtime: BotRuntime, position: Position): Promis
   }
 }
 
-/** Walks back to a distant site, or moves a wet site onto the dry ground reached by gathering. */
-async function goHome(context: GatherContext, site: Site, purpose: string, work: string): Promise<GatherResult | null> {
+/**
+ * What the walk back to the site left: `end` is the result when the craft or smelt ends there; `skipStanding` when that walk
+ * failed on the way and the bot still stands where it began, so the standing station it was for is not walked to again.
+ */
+interface HomeWalk {
+  readonly end: GatherResult | null;
+  readonly skipStanding: boolean;
+}
+
+/**
+ * Walks back to a distant site, or moves a wet site onto the dry ground reached by gathering. The walk ends on x and z at any
+ * height (the site's floor may lie under a cave or a tree); a walk back that fails in navigation makes the craft or smelt run where the
+ * bot stands.
+ */
+async function goHome(context: GatherContext, site: Site, purpose: string, work: string): Promise<HomeWalk> {
   const home = site.home;
   const here = (await context.runtime.status()).position;
-  if (Math.hypot(here.x - home.x, here.y - home.y, here.z - home.z) <= HOME_RANGE) return null;
+  if (Math.hypot(here.x - home.x, here.y - home.y, here.z - home.z) <= HOME_RANGE) return { end: null, skipStanding: false };
   if (await isWetSite(context.runtime, home) && !await isWetSite(context.runtime, here)) {
     context.progress?.("the site where this step started is in water: crafting here");
     site.home = here;
-    return null;
+    return { end: null, skipStanding: false };
   }
-  const target = { x: Math.floor(home.x), y: Math.floor(home.y), z: Math.floor(home.z), range: 1 };
-  return keptWalk(context, target, `Go back to the site to ${work} for ${purpose}.`);
+  const target = { x: Math.floor(home.x), z: Math.floor(home.z), range: 1, any_height: true };
+  const walked = await keptWalk(context, target, `Go back to the site to ${work} for ${purpose}.`);
+  if (walked === null || walked.status !== "failed" || !walked.detail.startsWith("[NAVIGATION_")) return { end: walked, skipStanding: false };
+  const now = (await context.runtime.status()).position;
+  context.progress?.("no walk reaches where this step began: crafting here");
+  site.home = now;
+  return { end: null, skipStanding: Math.hypot(now.x - here.x, now.y - here.y, now.z - here.z) <= 1 };
 }
 
 /** Where crafting and smelting happen: `home` at first, the dry ground she moved to when no workstation fit there. */
@@ -51,10 +69,10 @@ export async function craftAtHome(context: GatherContext, items: readonly ItemCo
   const first = await craftAtStanding(context, items, purpose, spent);
   if ("end" in first) return first.end;
   const back = await goHome(context, site, purpose, "craft");
-  if (back !== null) return back;
+  if (back.end !== null) return back.end;
   // Back at the site, a table close to it counts too (live 2026-10-02: one 6 blocks from the site went unused
-  // because she looked from where the logs were).
-  const again = await craftAtStanding(context, items, purpose, spent);
+  // because she looked from where the logs were). Not when the walk back just failed from where the bot stands: a second walk from there fails the same way.
+  const again = back.skipStanding ? { tried: undefined } : await craftAtStanding(context, items, purpose, spent);
   if ("end" in again) return again.end;
   // A table no walk from the site reaches is not a table to use: it is recorded, and with none carried the round ends
   // here (the mark changed), so the next round plans a table to carry and the wood for it (live run 5: a table in a
@@ -147,10 +165,10 @@ export async function smeltAtHome(context: GatherContext, job: SmeltJob, purpose
   if ("end" in first) return first.end;
   if (context.signal.aborted) return { status: "stopped" };
   const back = await goHome(context, site, purpose, "smelt");
-  if (back !== null) return back;
+  if (back.end !== null) return back.end;
   let { refusal, tried } = first;
-  // From the site there may be a way the first walk missed.
-  if (!first.reached) {
+  // From the site there may be a way the first walk missed (not when the walk back just failed where the bot stands).
+  if (!first.reached && !back.skipStanding) {
     const again = await smeltAtStanding(context, job, purpose);
     if ("end" in again) return again.end;
     refusal = again.refusal ?? refusal;

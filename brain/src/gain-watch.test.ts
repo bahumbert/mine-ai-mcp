@@ -59,22 +59,28 @@ const SLEEP: Step = { skill: "sleep" };
 type Clock = NonNullable<BotSnapshot["clock"]>;
 const SAMPLES_PER_MINUTE = 60_000 / GAIN_SAMPLE_MS;
 
-/** A sleep step watched on the installed fake clock; `show` is what the next status sample reads, `sample` moves one sample on. */
-function sleepWatched(step: Step, start: Partial<Clock>) {
+/** A step watched from the `start` snapshot fields on the installed fake clock; `show` is what the next status sample reads, `sample` moves one sample on. */
+function clockedWatch(step: Step, start: Partial<BotSnapshot>) {
   const clock = createFakeClock({ mode: "mocked" });
   const timers = clock.install();
   const runtime = new FakeRuntime();
-  const clockOf = (patch: Partial<Clock>): Clock => ({ phase: "night", minutesUntilChange: 10, ...patch });
-  runtime.snapshot = { ...runtime.snapshot, clock: clockOf(start) };
+  runtime.snapshot = { ...runtime.snapshot, ...start };
   const controller = new AbortController();
   const watch = watchGain(step, runtime.snapshot, controller, { runtime, log: () => {}, minutes: 5, sampleMs: GAIN_SAMPLE_MS });
   return {
     watch,
     controller,
     [Symbol.dispose]: () => { watch.stop(); timers[Symbol.dispose](); },
-    show: (patch: Partial<Clock>) => { runtime.snapshot = { ...runtime.snapshot, clock: clockOf(patch) }; },
+    show: (patch: Partial<BotSnapshot>) => { runtime.snapshot = { ...runtime.snapshot, ...patch }; },
     sample: (count = 1) => clock.advance(count * GAIN_SAMPLE_MS),
   };
+}
+
+/** A sleep step watched by {@link clockedWatch}; `show` takes the clock fields only. */
+function sleepWatched(step: Step, start: Partial<Clock>) {
+  const clockOf = (patch: Partial<Clock>): Clock => ({ phase: "night", minutesUntilChange: 10, ...patch });
+  const watched = clockedWatch(step, { clock: clockOf(start) });
+  return { ...watched, show: (patch: Partial<Clock>) => watched.show({ clock: clockOf(patch) }) };
 }
 
 test("a sleeping step whose time of day advances is never stalled, over three limits", async () => {
@@ -156,4 +162,63 @@ test("the same silence with no abort still stalls (the control of the case above
   clocks.monotonic(6 * 60_000);
   await until(() => watch.stalled() !== null);
   assert.match((controller.signal.reason as Error).message, /nothing gained in 5 minutes/u);
+});
+
+// A step with no item target is alive while the bot moves 4 blocks or more from the place last counted (plan
+// 2026-12-27-l7-small-bugs-brain Task 3: a dig down to a death pile moved 14 to 15 blocks and was stopped as silent).
+// The fake clock is installed: a sample every GAIN_SAMPLE_MS (30 s), the stop at 5 minutes after the last sign of life.
+const RECOVER: Step = { skill: "recover_items" };
+const DIG_START = { x: -1211.5, y: 49, z: -1336.6 };
+const DIG_END = { x: -1207.5, y: 37, z: -1343.5 };
+
+/** The point `fraction` of the way from DIG_START to DIG_END. */
+const along = (fraction: number) => ({
+  x: DIG_START.x + (DIG_END.x - DIG_START.x) * fraction,
+  y: DIG_START.y + (DIG_END.y - DIG_START.y) * fraction,
+  z: DIG_START.z + (DIG_END.z - DIG_START.z) * fraction,
+});
+
+// Half of the dig's track (7.2 blocks in 5 minutes, the pace of a deepslate dig): its horizontal part is 3.99 blocks, so a
+// horizontal-only distance stops it too. The full track (14.4 blocks) needs no case of its own: it is longer than this one.
+test("a dig 7.2 blocks in 5 minutes, half that pace, is alive", async () => {
+  using walker = clockedWatch(RECOVER, { position: DIG_START });
+  for (let step = 1; step <= 10; step += 1) {
+    walker.show({ position: along(0.5 * step / 10) });
+    await walker.sample();
+  }
+  assert.equal(walker.watch.stalled(), null, "7.2 blocks moved: 4 is the limit of movement, 8 would stop it");
+});
+
+test("a move of 3.9 blocks, then still, is no sign of life: stalled at 5 minutes", async () => {
+  using walker = clockedWatch(RECOVER, { position: DIG_START });
+  const { watch, show, sample } = walker;
+  show({ position: { ...DIG_START, x: DIG_START.x + 3.9 } });
+  for (let step = 1; step <= 9; step += 1) await sample();
+  assert.equal(watch.stalled(), null, "4.5 minutes: under the limit");
+  await sample();
+  assert.match(watch.stalled() ?? "", /the action gave no sign of life for 5 minutes/u);
+});
+
+test("a move of 4 blocks at sample 5 restarts the 5 minutes: not stalled at sample 10, stalled 5 minutes after sample 5", async () => {
+  using walker = clockedWatch(RECOVER, { position: DIG_START });
+  const { watch, show, sample } = walker;
+  for (let step = 1; step <= 4; step += 1) await sample();
+  show({ position: { ...DIG_START, x: DIG_START.x + 4 } });
+  await sample();
+  for (let step = 6; step <= 10; step += 1) await sample();
+  assert.equal(watch.stalled(), null, "sample 10: 2.5 minutes after the move");
+  for (let step = 11; step <= 14; step += 1) await sample();
+  assert.equal(watch.stalled(), null, "sample 14: 4.5 minutes after the move");
+  await sample();
+  assert.match(watch.stalled() ?? "", /the action gave no sign of life for 5 minutes/u);
+});
+
+test("a step with an item target that moves 30 blocks and gains nothing still stalls: movement is no sign of life for it", async () => {
+  using walker = clockedWatch(HUNT, { position: DIG_START });
+  const { watch, show, sample } = walker;
+  for (let step = 1; step <= 10; step += 1) {
+    show({ position: { ...DIG_START, x: DIG_START.x + 3 * step } });
+    await sample();
+  }
+  assert.match(watch.stalled() ?? "", /nothing gained in 5 minutes/u);
 });

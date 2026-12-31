@@ -3,6 +3,7 @@ import type { LocalizedChat } from "../llm-mind.ts";
 import { personaPrompt } from "../llm-mind.ts";
 import type { ConversationFacts, GistInput, Nearby, OpeningInput, PastTalk } from "../mind.ts";
 import type { Persona } from "../persona.ts";
+import { saidText } from "../said-text.ts";
 import { sideText } from "../relations/items.ts";
 import { askFieldsInstructions } from "../relations/prompts.ts";
 import { PLANNED_LINES } from "./state.ts";
@@ -33,7 +34,7 @@ function describeNearby(near: Nearby): string {
 }
 
 function describeTalk(talk: PastTalk): string {
-  return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : talk.topic}: ${talk.gist === "" ? "(no gist)" : talk.gist}`;
+  return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : saidText(talk.topic, 80)}: ${talk.gist === "" ? "(no gist)" : saidText(talk.gist, 300)}`;
 }
 
 /** A trade intent's offer clause; none when there is nothing to offer (only needs and a house's blocks carried). */
@@ -58,7 +59,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     `You are doing: ${input.activity}.`,
     ...(input.lately.length === 0 ? [] : [`Lately:\n${input.lately.slice(-3).map((line) => `- ${line}`).join("\n")}`]),
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
-    ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
+    ...(input.lastFailed === null ? [] : [`Your last objective ${saidText(input.lastFailed.objective, 200)} failed: ${saidText(input.lastFailed.reason, 300)}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
     input.kind === "social" ? (unseen || input.fromHere === true ? "You chose to talk with them." : "You chose to go and talk with them.") : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [intentText("them", input.intent, `ask for ${input.intent.want.join(", ")}`)]),
@@ -70,8 +71,8 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
 export function conversationBlock(facts: ConversationFacts): string {
   const lines = [`- With ${facts.others.join(", ")}.`];
   lines.push(facts.iAmOpener
-    ? `- You opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`
-    : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`);
+    ? `- You opened it${facts.topic === "" ? "" : ` about ${saidText(facts.topic, 80)}`}.`
+    : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${saidText(facts.topic, 80)}`}.`);
   if (facts.intent !== undefined) {
     const { partner, want } = facts.intent;
     lines.push(`- ${intentText(partner, facts.intent, `ask ${partner} for ${want.join(", ")} now`)}`);
@@ -100,5 +101,5 @@ Reply with only a JSON object {"gist": "...", "partners": [{"name": "...", "nudg
 export function describeGist(input: GistInput): string {
   const lines = input.lines.map((line) => `${line.speaker}: ${JSON.stringify(line.text)}`).join("\n");
   const known = (input.relations ?? []).map((r) => r.block).join("\n");
-  return `You talked with ${input.others.join(", ")}${input.topic === "" ? "" : ` about ${input.topic}`}.\n\n${known === "" ? "" : `What you knew of them before this conversation (already counted in how you feel; do not count it again):\n${known}\n\n`}What was said:\n${lines === "" ? "(nothing)" : lines}`;
+  return `You talked with ${input.others.join(", ")}${input.topic === "" ? "" : ` about ${saidText(input.topic, 80)}`}.\n\n${known === "" ? "" : `What you knew of them before this conversation (already counted in how you feel; do not count it again):\n${known}\n\n`}What was said:\n${lines === "" ? "(nothing)" : lines}`;
 }

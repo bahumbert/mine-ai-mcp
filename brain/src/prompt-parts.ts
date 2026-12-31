@@ -1,17 +1,18 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { sameDimension } from "./bot-data-sql.ts";
+import { ownPlots } from "./land/plots.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
-import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
-import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
+import { stayPart } from "./prompt-parts-stay.ts";
+import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
+import { saidName, saidText } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
@@ -66,41 +67,6 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
 /** The level's cap on a list (the last level's value for a level past the table). */
 function shownAt(table: readonly number[], level: number): number {
   return table[Math.min(level, table.length - 1)] ?? Infinity;
-}
-
-/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
-const BOAT_MATERIALS = boatMaterials();
-const STAY_TRIES_SHOWN = [6, 3, 1];
-
-/** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
-function stayBoatClause(view: StayView, carried: BotSnapshot["inventory"]): string {
-  if (!view.tried.some((entry) => (entry.codes.NAVIGATION_DEEP_WATER ?? 0) > 0)
-    || carriesFamily(carried, "boat") || carried.some((stack) => stack.count > 0 && BOAT_MATERIALS.boats.has(stack.name))) return "";
-  const counts = [...BOAT_MATERIALS.counts].sort((a, b) => a - b).join(" or ");
-  if (counts === "") return "";
-  const planks = carried.filter((stack) => BOAT_MATERIALS.planks.has(stack.name)).reduce((total, stack) => total + stack.count, 0);
-  return ` No boat carried; a boat needs ${counts} planks of one wood (carried planks: ${planks}).`;
-}
-
-/** Each step's result remains data, quoted so a result cannot create another prompt paragraph. */
-function describeStayTry(entry: StayTry): string {
-  const outcomes: string[] = [];
-  if (entry.done > 0) outcomes.push(`done ${entry.done}`);
-  if (entry.unchanged > 0) outcomes.push(`inventory unchanged${entry.unchanged === entry.done ? "" : ` ${entry.unchanged}`}: ${JSON.stringify(cut(entry.lastUnchangedDetail ?? "", 80))}`);
-  const codes = Object.entries(entry.codes).map(([code, count]) => `${code} ${count}`).join(", ");
-  if (entry.failed > 0) outcomes.push(`failed ${entry.failed}${codes === "" ? "" : `: ${codes}`}`);
-  const interrupted = entry.count - entry.done - entry.failed;
-  if (interrupted > 0) outcomes.push(`interrupted ${interrupted}`);
-  return `${JSON.stringify(entry.step)} ${entry.count}x (${outcomes.join(", ")})`;
-}
-
-/** Facts about this stay across objectives, shortened by tried-entry count only. */
-export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
-  const render = (level: number): string => {
-    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
-    return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
-  };
-  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
 }
 
 /** "and N more" after the shown entries, when some were left out. */
@@ -165,13 +131,13 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 }
 
 /**
- * Her own area as `#4 the patch (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
- * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`.
+ * Her own area as `#4 "the patch" (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
+ * may write a label): `"Tom's house" of another bot (held by Tom, owner Tom, 1 60 0 to 9 80 8)`. A label is one line, cut and quoted.
  */
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
-  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
-  return `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
+  if (area.holder !== undefined) return `${saidText(area.label, 80)} of another bot (held by ${saidName(area.holder)}, owner ${saidName(area.owner)}, ${box})`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (owner ${saidName(area.owner)}, ${box})`;
 }
 
 /**
@@ -201,7 +167,7 @@ function joined(items: readonly string[], more: string): string {
   return [...items, ...(more === "" ? [] : [more])].join("; ");
 }
 
-const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
+const describeLand = (area: ProtectedArea) => `#${area.regionId} ${saidText(area.label, 80)} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
 /** The middle of a claim's box, across the ground. */
 function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {
@@ -245,7 +211,7 @@ function describeInventory(snapshot: BotSnapshot): string {
   if (snapshot.inventory.length === 0) return "empty";
   const totals = new Map<string, number>();
   for (const stack of snapshot.inventory) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
-  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${snapshot.inventory.length} of ${INVENTORY_SLOTS} slots used)`;
+  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${carriedRows(snapshot.inventory).length} of ${INVENTORY_SLOTS} slots used)`;
 }
 
 function fixedPart(key: string, text: string, before = "\n"): PromptPart {
@@ -263,11 +229,11 @@ export interface KnownGround {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
  * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView, home?: string): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
-    fixedPart("condition", conditionLine(snapshot, places, combatStance)),
+    fixedPart("condition", conditionLine(snapshot, places, combatStance, home)),
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
@@ -284,7 +250,7 @@ export function historyPart(history: readonly ChatLine[]): PromptPart {
   const render = (level: number): string => {
     if (history.length === 0) return "Recent chat: (none)";
     // Whom each line spoke to, as she read it then ("unclear" says nothing, so it is left out).
-    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.join(", ")}`;
+    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.map(saidName).join(", ")}`;
     const shown = history.slice(-shownAt(HISTORY_SHOWN, level));
     return `Recent chat (with whom each line spoke to, as you read it then):\n${shown.map((line) => `${line.speaker}${to(line)}: ${JSON.stringify(line.text)}`).join("\n")}`;
   };
@@ -303,13 +269,17 @@ export function describeStepLines(shown: readonly StepRecord[], detailChars: num
 }
 
 /** The latest steps, numbered within the shown slice; at a shrunk level the older details are cut, the last two never. */
-function stepsPart(steps: readonly StepRecord[]): PromptPart {
+function stepsPart(steps: readonly StepRecord[], taken?: number): PromptPart {
   const recent = steps.slice(-PROMPT_STEPS);
+  // The work keeps only its last 20 records, so the steps taken count the ones it has dropped too.
+  const recorded = Math.max(steps.length, taken ?? 0);
   const shownAtLevel = (level: number) => recent.slice(-shownAt(STEPS_SHOWN, level));
   const render = (level: number): string => {
     if (recent.length === 0) return "Steps so far: none yet.";
+    const shown = shownAtLevel(level).length;
     const lines = describeStepLines(shownAtLevel(level), level > 0 ? STEP_DETAIL_CHARS : Infinity);
-    return `Steps so far, oldest first:\n${lines.join("\n")}`;
+    const head = shown < recorded ? `Steps so far (last ${shown} of ${recorded}), oldest first:` : "Steps so far, oldest first:";
+    return `${head}\n${lines.join("\n")}`;
   };
   const label = (level: number) => {
     const shown = shownAtLevel(level).length;
@@ -423,16 +393,25 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
   return input.canBreed === true && input.situation === undefined;
 }
 
-/** The skill lines of the animal skills the work system prompt shows: `use_on`, `pen` and `breed`, each only when its flag is true. */
+/**
+ * Whether the work prompt of this input shows the farm line without a farm: the bot keeps no farm (`farms` is given and empty;
+ * absent means not checked) and owns no farm plot in its dimension. The one place that says it (plan 2026-12-27-fix-building-places Task 4).
+ */
+export function noFarmOffered(input: Pick<WorkInput, "snapshot" | "farms" | "areas" | "persona">): boolean {
+  return input.farms !== undefined && input.farms.length === 0 && !ownPlots(input.areas, input.persona.username, input.snapshot.dimension).some((plot) => plot.kind === "farm");
+}
+
+/** The skill lines of the animal skills the work system prompt shows (`use_on`, `pen` and `breed`, each only when its flag is true); `noFarm` picks the farm line without a farm. */
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean;
   readonly breed?: boolean;
+  readonly noFarm?: boolean;
 }
 
-/** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
+/** The skill lines this input's work prompt picks from: the three animal lines (`offersUseOn`, `offersPen`, `offersBreed`) and the farm line (`noFarmOffered`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "farms" | "areas" | "persona">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), noFarm: noFarmOffered(input) };
 }
 
 /**
@@ -520,7 +499,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] };
-  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance, input.situation === undefined ? input.houseStep : undefined);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
     ...situation.slice(0, afterPlaces),
@@ -532,7 +511,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
-    stepsPart(input.steps),
+    stepsPart(input.steps, input.made?.stepsTaken),
     madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", carriedNote(input), "\n\n"),

@@ -530,6 +530,11 @@ export function orderCheckWorst(): OrderCheckInput {
   return { persona: bigPersona(), objective: { text: filler(300, "order"), requester: "Tester", purpose: null }, steps: stepRecords(20, 1200) };
 }
 
+/** The own-goal check's worst case: as `orderCheckWorst`, the goal chosen by the bot itself (no requester). */
+export function ownCheckWorst(): OrderCheckInput {
+  return { ...orderCheckWorst(), objective: { text: filler(300, "order"), requester: null, purpose: null } };
+}
+
 /** The chat tier: 12 history lines of 90 characters, 3 players, 1 area, a message that names a player. */
 export function chatP50(): ChatInput {
   return {

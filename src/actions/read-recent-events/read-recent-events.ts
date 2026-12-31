@@ -41,7 +41,7 @@ export const unreadEventsPageQuery = defineSqlQuery({
   parameterNames: ["botId", "readThroughEventId", "limit"] as const,
   sql: UNREAD_EVENTS_PAGE_SQL,
   parseRow: (row) => {
-    const payload: unknown = withRecordedCombatDefaults(withNavigationDefaults(JSON.parse(String(row.payload_json))), String(row.event_type));
+    const payload: unknown = withRecordedPolicyDefaults(withNavigationDefaults(JSON.parse(String(row.payload_json))), String(row.event_type));
     return botEventSchema.parse({
       eventId: row.event_id,
       botId: row.bot_id,
@@ -59,8 +59,14 @@ export const unreadEventsPageQuery = defineSqlQuery({
   },
 });
 
-/** Restore missing historical combat fields before validating durable events. */
-function withRecordedCombatDefaults(payload: unknown, eventType: string): unknown {
+/** A food group recorded before `food.keep` existed reads back with nothing kept, else its page never parses. */
+function withRecordedKeptFood(group: object): void {
+  const food = (group as { food?: unknown }).food;
+  if (food !== null && typeof food === "object" && !("keep" in food)) (food as { keep?: unknown }).keep = [];
+}
+
+/** Restore missing historical combat and food fields before validating durable events. */
+function withRecordedPolicyDefaults(payload: unknown, eventType: string): unknown {
   if (payload === null || typeof payload !== "object") return payload;
   const record = payload as Record<string, unknown>;
   const status = record.status as { policy?: unknown } | undefined;
@@ -69,6 +75,7 @@ function withRecordedCombatDefaults(payload: unknown, eventType: string): unknow
   for (const key of ["defaults", "effective"]) {
     const group = (snapshot as Record<string, unknown>)[key];
     if (group === null || typeof group !== "object") continue;
+    withRecordedKeptFood(group);
     const combat = eventType === "combat_policy" ? group : (group as Record<string, unknown>).combat;
     if (combat === null || typeof combat !== "object") continue;
     const policy = combat as Record<string, unknown>;

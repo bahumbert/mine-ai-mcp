@@ -6,6 +6,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { hitSituation, hitsToRaise, replacedHits, withRecentHits } from "./hit-situations.ts";
+import { sameRecoveryPile } from "./failed-steps.ts";
 import { chosenOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -20,6 +21,7 @@ import { eventEvidence, evidence, journalEvidence } from "./situation-evidence.t
 import { situationView, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, isHomeShutIn, restsOnLand, sleepsItself, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { handoffController, objectiveWork, pushSituation, topWork } from "./stack.ts";
+import { AwaitedLineChecks } from "../second-look.ts";
 import { refreshRefusal, refuseWithheld, type PickJournal } from "./withheld-pick.ts";
 import { runningWords, type Work } from "./work.ts";
 
@@ -58,6 +60,7 @@ export class SituationDecisions implements SituationHost {
   private stopped = 0;
   private latest: BotSnapshot | null = null;
   private readonly foods = new HungerFoods(() => this.host.options.runtime);
+  readonly lineChecks = new AwaitedLineChecks(); // of an order's line, in the work loop: a situation's step ends it
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }
@@ -136,9 +139,20 @@ export class SituationDecisions implements SituationHost {
   /** The step running now fetches food (the word `food` or a food of the game), eats or farms: the hungry question waits for it. */
   gettingFood(): boolean { return this.foods.getting(this.host.stack.at(-1)?.running?.step); }
 
+  /** A low-health question is queued or being asked, or a low-health work has a decided step that has not started (the hungry question waits for it, not for a step already running). */
+  lowHealthOpen(): boolean {
+    if (this.asked.some(({ info }) => info.kind === "low_health")) return true;
+    return this.host.stack.some((work) => work.situation?.info.kind === "low_health" && work.planned !== null && work.running === null);
+  }
+
   /** A night or bedtime question is queued or being asked: no work call starts meanwhile (spec 2026-12-13-l6fix-nightfall D2). */
   questionOpen(): boolean {
-    return [...this.queue, ...(this.active === null ? [] : [this.active])].some(({ info }) => info.kind === "night" || info.kind === "bedtime");
+    return this.asked.some(({ info }) => info.kind === "night" || info.kind === "bedtime");
+  }
+
+  /** The decisions queued or being asked now: the active one, then the queue. */
+  private get asked(): readonly PendingDecision[] {
+    return [...this.queue, ...(this.active === null ? [] : [this.active])];
   }
 
   /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start (spec 2026-12-13-l6fix-nightfall D1). */
@@ -177,7 +191,7 @@ export class SituationDecisions implements SituationHost {
 
   /** Busy for `hit` is keyed by attacker and reads the queue and the deciding request only, never the work stack (spec D7). */
   private hitsToRaise(hurts: readonly HurtBy[]): HurtBy[] {
-    return hitsToRaise(hurts, this.host.stack, [...this.queue, ...(this.active === null ? [] : [this.active])].map(({ info }) => info));
+    return hitsToRaise(hurts, this.host.stack, this.asked.map(({ info }) => info));
   }
 
   /** Queues one decision for a raised situation: its view and input, and the work it sets aside. */
@@ -346,8 +360,12 @@ export class SituationDecisions implements SituationHost {
     return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && objectiveWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
-  /** A hit answer's chat line, spoken once when accepted (spec D5); no other situation speaks. */
-  private speakAnswer(answer: WorkDecision): void { if (answer.say !== undefined) this.host.speak(answer.say); }
+  /** A hit answer's chat line, spoken once when accepted (spec D5; no other situation speaks) and family-checked: the decision never waits for that. */
+  private speakAnswer({ say }: WorkDecision): void {
+    if (say === undefined) return;
+    const signal = this.host.runSignal();
+    void this.host.options.mind.mayBeSaid(this.persona, say, signal).then((fit) => { if (fit && !signal.aborted) this.host.speak(say); });
+  }
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
     if (pending.info.kind === "bedtime") {
@@ -365,13 +383,16 @@ export class SituationDecisions implements SituationHost {
     this.speakAnswer(answer);
     this.decided(pending, describeStep(answer.step), chosenOfferedForm(offered, answer.step));
     // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
-    // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).
+    // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept). Another pile
+    // (not the same retained pile, Task 8b) is a new trip: the running one is stopped below.
     const running = topWork(this.host.stack)?.running;
-    if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
+    if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && sameRecoveryPile(pending.input.snapshot, running.step, answer.step) && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
     // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();
     const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
+    situation.lastSnapshot = this.latest ?? pending.input.snapshot; // its planned step is judged by it before it begins (a hide by day or by night)
+    this.lineChecks.stop(new Error("[LINE_CHECK_STOPPED] a situation's step waits"));
     const stopped = this.stopped;
     if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {
       const valid = stopped === this.stopped && this.host.stack.includes(situation) && (!dispatch || this.host.stack.at(-1) === situation) && !this.endings.has(situation) && situation.step?.signal.aborted !== true && this.validBedtime(pending, snapshot, situation);

@@ -148,6 +148,18 @@ test("a held request that is released without a resume gets the change line once
   assert.equal(output.interruptions?.filter((line) => line === CHANGED).length, 1);
 });
 
+test("a failed result that reports the preemption gets the reflex's reason, then the change line last", async () => {
+  const inventory = counted({ arrow: 3 });
+  const runner = new ActionRunner({ inventory: () => inventory });
+  const runs = { count: 0 };
+  const pending = runner.run(cutTask(runs, { status: "failed", error: CONTACT }), { block_name: "iron_ore" });
+  await started(runs, 1);
+  reflexChanging(runner, inventory, { kind: "return", reason: "[HOSTILE_STALLED] stopped." });
+  const output = await pending;
+  assert.deepEqual(output.result, { status: "failed",
+    error: `${CONTACT} [HOSTILE_STALLED] stopped. While a reflex had the body the inventory changed: +2 rotten_flesh, -1 arrow.` });
+});
+
 test("a lost connection reads no inventory and names no change", async () => {
   const inventory = counted({ arrow: 3 });
   let reads = 0;

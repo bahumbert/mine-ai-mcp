@@ -83,6 +83,7 @@ class CullCollection {
     observe(() => ({
       baseline: { item: "kills", count: 0 },
       goalMet: this.done(),
+      objective: { remaining: 0 - this.kills, tolerance: 1, evadesOnly: true },
       checkpoint: {
         phase: this.phase.kind, selectedTargetId: this.selectedTargetId, attacks: this.attacks, targetDeathsObserved: this.kills,
         inventory: 0, gained: this.kills, requested: this.cull.maxKills, observationStartedAt: null, observationUntil: null,
@@ -214,7 +215,7 @@ class CullCollection {
       return this.result("no_loaded_targets", huntMobOutcomes.noLoadedKillTarget(request.mobName, cull.regionId, this.kills, cull.maxKills));
     const termination: HuntTermination = pursuit.status === "unreachable" ? "targets_unreachable"
       : pursuit.status === "capability_blocked" ? "capability_blocked" : (this.stopTermination ?? "execution_failed");
-    return this.result(termination, pursuitStop(request, pursuit, this.kills));
+    return this.result(termination, pursuitStop(this.bot, request, pursuit, this.kills));
   }
 
   /** The recheck, the admission and the room come before the fight; the floor is read again by the fight itself before each attack. */

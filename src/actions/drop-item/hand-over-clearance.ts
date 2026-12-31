@@ -68,20 +68,26 @@ export function clearOfOthers(bot: Bot, recipientName: string): StanceCondition 
 }
 
 /** Whether a player could pick up an item resting there, its scatter counted in. */
-function reaches(player: OtherPlayer, rest: Point): boolean {
+export function reaches(player: { readonly position: Point }, rest: Point): boolean {
   return withinItemPickupReach(player.position, { position: rest, width: ITEM_SIZE + 2 * REST_SCATTER, height: ITEM_SIZE });
 }
 
-function tossAimedAt(giver: Point, recipient: Point, reach: number, aimDistance: number): TossPlan {
+/** Where a toss aimed for `aimDistance` toward the recipient comes to rest on open floor at the recipient's height. */
+export function tossRestAt(giver: Point, recipient: Point, aimDistance: number): Point {
+  const reach = Math.hypot(recipient.x - giver.x, recipient.z - giver.z);
   const share = reach === 0 ? 0 : (REST_SHARE * aimDistance) / reach;
-  return { aimDistance, rest: { x: giver.x + (recipient.x - giver.x) * share, y: recipient.y, z: giver.z + (recipient.z - giver.z) * share } };
+  return { x: giver.x + (recipient.x - giver.x) * share, y: recipient.y, z: giver.z + (recipient.z - giver.z) * share };
+}
+
+function tossAimedAt(giver: Point, recipient: Point, aimDistance: number): TossPlan {
+  return { aimDistance, rest: tossRestAt(giver, recipient, aimDistance) };
 }
 
 /** The toss from the giver's feet that no other player reaches: at the recipient's feet, else thrown short of them; null when both are in someone's reach. */
 export function planToss(giver: Point, recipient: Point, others: readonly OtherPlayer[]): TossPlan | null {
   const reach = Math.hypot(recipient.x - giver.x, recipient.z - giver.z);
-  const plans = [tossAimedAt(giver, recipient, reach, reach)];
-  if (reach > SHORT_OF_RECIPIENT_MAX) plans.push(tossAimedAt(giver, recipient, reach, (reach - SHORT_OF_RECIPIENT_MAX) / REST_SHARE));
+  const plans = [tossAimedAt(giver, recipient, reach)];
+  if (reach > SHORT_OF_RECIPIENT_MAX) plans.push(tossAimedAt(giver, recipient, (reach - SHORT_OF_RECIPIENT_MAX) / REST_SHARE));
   return plans.find(({ rest }) => !others.some((player) => reaches(player, rest))) ?? null;
 }
 
@@ -102,6 +108,6 @@ export function anyClearSpot(recipient: Point, others: readonly OtherPlayer[]): 
 /** The names of the players who would reach a toss at the recipient's feet from here, for a refusal the model reads. */
 export function playersInTheWay(giver: Point, recipient: Point, others: readonly OtherPlayer[]): string[] {
   const reach = Math.hypot(recipient.x - giver.x, recipient.z - giver.z);
-  const { rest } = tossAimedAt(giver, recipient, reach, reach);
+  const rest = tossRestAt(giver, recipient, reach);
   return others.filter((player) => reaches(player, rest) || reaches(player, recipient)).map(({ name }) => name);
 }

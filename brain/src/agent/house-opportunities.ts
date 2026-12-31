@@ -59,7 +59,7 @@ export interface OpportunitySource {
 /** One site survey per bot: its 60 s cache must not be shared between bots. */
 const surveys = new WeakMap<BotRuntime, HomeSurvey>();
 
-function surveyFor(source: OpportunitySource): HomeSurvey {
+export function surveyFor(source: OpportunitySource): HomeSurvey {
   const existing = surveys.get(source.runtime);
   if (existing !== undefined) return existing;
   const created = new HomeSurvey(source.log);
@@ -122,7 +122,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
 }
 
 /** The bag less what trades are owed (`freeInventory`). */
-const freeBag = (source: OpportunitySource, inventory: BotSnapshot["inventory"]): BotSnapshot["inventory"] => freeInventory(inventory, source.owed?.() ?? []);
+export const freeBag = (source: OpportunitySource, inventory: BotSnapshot["inventory"]): BotSnapshot["inventory"] => freeInventory(inventory, source.owed?.() ?? []);
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
 async function chestFor(source: OpportunitySource, snapshot: BotSnapshot): Promise<ChestFacts | null> {
@@ -171,7 +171,7 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
  * (`digAt`). None when no starter is shipped for
  * the family.
  */
-async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null): Promise<StarterFacts | null> {
+export async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null): Promise<StarterFacts | null> {
   const template = starterFor(styleOrDefault(source.style).family);
   if (template === undefined) return null;
   const site = at === null ? chooseSite(snapshot.position, null) : siteAt(at, null);

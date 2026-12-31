@@ -4,9 +4,11 @@ import { HOSTILE_CONTACT_RANGE } from "../../../src/survival/perception/combat/t
 import { manhattan } from "../conversation/state.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { type Dropped, holdsFor, lyingOf } from "./collect-hold.ts";
 import { COLLECT_RADIUS, type Handoff } from "./handoff.ts";
 import { carriedOf } from "./items.ts";
 import { type Answered, type NotMine, OwnTakings } from "./own-takings.ts";
+import type { PickupAllowance } from "./pickup-allowance.ts";
 import { creditTrade, isOpen, lessCounts, mergeCounts, owedItems, partnerPosition } from "./trade.ts";
 import { type Clocks, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 
@@ -21,6 +23,8 @@ const TICKS_AFTER_COLLECT = 2;
 interface Baseline {
   carried: number;
   readonly explained: number;
+  /** Of `carried`, the goods no pickup brought in: counted no longer once the bag loses them. */
+  unpicked: number;
 }
 
 /**
@@ -41,11 +45,6 @@ interface GiftLook { readonly at: number; readonly wait: number; readonly until:
  * how many lie anywhere loaded, and how many of those are hers.
  */
 interface Lying { readonly near: number; readonly before: number; readonly total: number; readonly own: number }
-
-type Dropped = NonNullable<BotSnapshot["droppedItems"]>;
-
-const lyingOf = (dropped: Dropped, item: string, within = Infinity): number =>
-  dropped.filter((d) => d.name === item && d.distance <= within).reduce((sum, d) => sum + d.count, 0);
 
 const receivedOf = (trade: Trade): number => trade.received.reduce((sum, r) => sum + r.count, 0);
 
@@ -226,6 +225,29 @@ export class Arrivals {
     }
   }
 
+  /** Goods no pickup brought in (made, handed back) are no arrival while the bag holds them: of `items`, what `bag` holds beyond each baseline. */
+  notPickedUp(items: readonly ItemCount[], bag: BotSnapshot["inventory"]): void {
+    for (const { item, count } of items) {
+      for (const at of this.baselinesOf(item)) {
+        const beyond = carriedOf(bag, item) - at.carried - ((this.explained.get(item) ?? 0) - at.explained);
+        const held = Math.min(count, Math.max(0, beyond));
+        at.carried += held;
+        at.unpicked += held;
+      }
+    }
+  }
+
+  /** The bag lost these: the ones no pickup brought go first, so that as many picked up later still arrive. */
+  gone(items: readonly ItemCount[]): void {
+    for (const { item, count } of items) {
+      for (const at of this.baselinesOf(item)) {
+        const back = Math.min(count, at.unpicked);
+        at.carried -= back;
+        at.unpicked -= back;
+      }
+    }
+  }
+
   private baselinesOf(item: string): Baseline[] {
     return [...this.baselines.values()].flatMap((base) => base.get(item) ?? []);
   }
@@ -235,11 +257,18 @@ export class Arrivals {
     for (const { item, count } of items) this.explained.set(item, (this.explained.get(item) ?? 0) + Math.max(0, count));
   }
 
-  /** The baseline of an agreed trade: what the bag holds of each owed item now, after the earlier ledger's credit. */
+  /**
+   * The baseline of an agreed trade: what the bag holds of each owed item now, after the earlier ledger's credit. One
+   * started again still knows which of those no pickup brought.
+   */
   start(trade: Trade, carried: BotSnapshot["inventory"]): void {
     const owed = owedItems(trade);
     if (owed.length === 0) return;
-    this.baselines.set(trade.id, new Map(owed.map((o) => [o.item, { carried: carriedOf(carried, o.item), explained: this.explained.get(o.item) ?? 0 }])));
+    const before = this.baselines.get(trade.id);
+    this.baselines.set(trade.id, new Map(owed.map(({ item }) => {
+      const now = carriedOf(carried, item);
+      return [item, { carried: now, explained: this.explained.get(item) ?? 0, unpicked: Math.min(before?.get(item)?.unpicked ?? 0, now) }];
+    })));
   }
 
   forget(tradeId: string): void { this.baselines.delete(tradeId); }
@@ -264,17 +293,22 @@ export class Arrivals {
   /**
    * The open trades the unseen arrivals pay, for those `wanted`: the ones I give something in before the gifts to me (a
    * gift is owed to nobody), oldest agreement first. Each credit is explained at once, so a later trade owing the same
-   * item shares only what is left.
+   * item shares only what is left. `allowance`: no more than pickups cover, spent as each trade takes it.
    */
-  credits(trades: readonly Trade[], o: { readonly inventory: BotSnapshot["inventory"]; readonly ownStepYields: ReadonlySet<string>; readonly wallNow: number; readonly wanted: (t: Trade) => boolean }): { trade: Trade; next: Trade; used: readonly ItemCount[] }[] {
+  credits(trades: readonly Trade[], o: { readonly inventory: BotSnapshot["inventory"]; readonly ownStepYields: ReadonlySet<string>; readonly wallNow: number; readonly wanted: (t: Trade) => boolean; readonly allowance?: Pick<PickupAllowance, "cap" | "spend"> }): { trade: Trade; next: Trade; used: readonly ItemCount[] }[] {
     const out: { trade: Trade; next: Trade; used: readonly ItemCount[] }[] = [];
     const open = trades.filter((t) => isOpen(t) && owedItems(t).length > 0)
       .sort((a, b) => Number(a.give.length === 0) - Number(b.give.length === 0) || (a.agreedAt ?? a.createdAt) - (b.agreedAt ?? b.createdAt));
     for (const trade of open.filter(o.wanted)) {
-      const { trade: next, used } = creditTrade(trade, this.arrived(trade, o.inventory, o.ownStepYields), o.wallNow);
-      if (used.length === 0) continue;
-      this.explain(used);
-      out.push({ trade, next, used });
+      const arrived = this.arrived(trade, o.inventory, o.ownStepYields);
+      const covered = o.allowance?.cap(arrived) ?? arrived;
+      const { trade: next, used } = creditTrade(trade, covered, o.wallNow);
+      if (used.length > 0) {
+        o.allowance?.spend(used);
+        this.explain(used);
+        out.push({ trade, next, used });
+      }
+      this.notPickedUp(lessCounts(arrived, covered), o.inventory); // as at a tick: what no pickup covers arrives no more
     }
     return out;
   }
@@ -320,16 +354,20 @@ export class CollectFallback {
   /** Trade id -> where I stood at the first cut of its collect (null: no tick had seen me) and when (monotonic). */
   private readonly cuts = new Map<string, { readonly spot: Position | null; readonly first: number }>();
   /** What the last tick showed of me: where I stand, and whether a hostile is within contact range. */
-  private seen: { readonly at: Position; readonly hostileNear: boolean } | null = null;
+  private seen: { readonly at: Position; readonly hostileNear: boolean; readonly dropped: BotSnapshot["droppedItems"] } | null = null;
   /** The gifts collected with no line of the giver's (`expect`), by trade id. */
   private readonly gifts = new Map<string, GiftLook>();
+  /** Trades whose watch ran out with no owed goods lying within reach: their bag was read then, and no collect until goods lie or they speak. */
+  private readonly held = new Set<string>();
+  /** Trade id -> the monotonic reading when some, not all, of its owed goods first lay: held for 10 s more from then. */
+  private readonly partly = new Map<string, number>();
 
-  /** A tick: a cut collect goes back where it was cut, and not while a hostile is within contact range. */
-  look(snapshot: Pick<BotSnapshot, "position" | "mobs" | "hostiles">): void {
+  /** A tick: a cut collect goes back where it was cut, and not while a hostile is within contact range; the dropped items as the status lists them. */
+  look(snapshot: Pick<BotSnapshot, "position" | "mobs" | "hostiles" | "droppedItems">): void {
     // `mobs` keeps the nearest of each species with its distance, `hostiles` every one with its place; an older runtime sends only the first.
     const hostileNear = snapshot.mobs.some((mob) => mob.hostile && mob.distance <= HOSTILE_CONTACT_RANGE)
       || (snapshot.hostiles ?? []).some((mob) => distanceBetween(snapshot.position, mob.position) <= HOSTILE_CONTACT_RANGE);
-    this.seen = { at: snapshot.position, hostileNear };
+    this.seen = { at: snapshot.position, hostileNear, dropped: snapshot.droppedItems };
   }
 
   /** A gift was agreed, or said again: collected from `now` on as its goods lie there, and by no turn after `until`. */
@@ -361,15 +399,17 @@ export class CollectFallback {
 
   /**
    * A line of the partner starts the watch of each agreed trade with them that is still owed and was agreed by then, once
-   * (a gift of theirs: again after each collect).
+   * (a gift of theirs: again after each collect). A watch held for its goods is run again from each later line; a partly
+   * lying one keeps its 10 s from when some goods first lay.
    * `at.wallNow`: the line's wall time, tested against the stored agreement; `at.now`: the monotonic reading the 5 s watch runs from.
    */
   heard(trades: readonly Trade[], speaker: string, at: Clocks): void {
     for (const t of trades) {
       const waiting = (t.state === "agreed" || t.state === "i_gave") && owedItems(t).length > 0 && (t.agreedAt ?? Infinity) <= at.wallNow;
-      if (!waiting || t.partner.toLowerCase() !== speaker.toLowerCase() || this.collected.has(t.id) || this.watches.has(t.id)) continue;
+      if (!waiting || t.partner.toLowerCase() !== speaker.toLowerCase() || this.collected.has(t.id) || (this.watches.has(t.id) && !this.held.has(t.id))) continue;
       this.watches.set(t.id, at.now);
       this.cuts.delete(t.id); // a cut of an earlier collect of the gift, tried again since
+      this.held.delete(t.id); // a held watch is run again from this line; the 10 s of a partly lying one keeps running
     }
   }
 
@@ -386,6 +426,13 @@ export class CollectFallback {
     if (stillOwed && this.cuts.has(tradeId)) return;
     this.watches.delete(tradeId);
     this.cuts.delete(tradeId);
+    this.unhold(tradeId);
+  }
+
+  /** The trade's watch is no longer held for goods: the next watch decides afresh. */
+  private unhold(tradeId: string): void {
+    this.held.delete(tradeId);
+    this.partly.delete(tradeId);
   }
 
   /** A collect ended, whatever its outcome. */
@@ -401,18 +448,20 @@ export class CollectFallback {
   cut(tradeId: string, now: number): void {
     this.collected.delete(tradeId);
     this.watches.set(tradeId, now);
+    this.unhold(tradeId);
     if (!this.cuts.has(tradeId)) this.cuts.set(tradeId, { spot: this.seen?.at ?? null, first: now });
   }
 
   /** The trade ended: everything held for it goes. */
   forget(tradeId: string): void {
-    for (const held of [this.watches, this.collected, this.recheck, this.cuts, this.gifts, this.taking]) held.delete(tradeId);
+    for (const held of [this.watches, this.collected, this.recheck, this.cuts, this.gifts, this.taking, this.held, this.partly]) held.delete(tradeId);
     this.arrivals.forget(tradeId);
   }
 
-  /** The trades whose bag is read now: a collect just ended (once), or one is due (`due`). Called once a tick. */
+  /** The trades whose bag is read now: a collect just ended (once), a collect is due, or a watch was just held (once). Called once a tick. */
   readNow(view: CollectView, now: number): Set<string> {
-    const ids = new Set([...this.recheck, ...this.due(view, now)]);
+    const { take, read } = this.due(view, now);
+    const ids = new Set([...this.recheck, ...take, ...read]);
     this.recheck.clear();
     for (const [id, ticks] of this.taking) {
       if (ticks <= 1) this.taking.delete(id);
@@ -423,14 +472,14 @@ export class CollectFallback {
 
   /**
    * Picks up what the partner may have dropped, with them near: once when they spoke after agreeing and nothing came in
-   * 5 s; a gift when its goods lie near; and again a pick-up the reflex cut. A trade I give nothing in waits while my own
+   * 5 s, unless its goods are not yet lying within reach (`holds`); a gift when its goods lie near; and again a pick-up the reflex cut. A trade I give nothing in waits while my own
    * step is out to get an item of it (`ownStepYields`): a collect of it then, queued behind that step, would pass my own
    * gain for theirs. While a step of mine runs (`ownWork`), only a gift's first collect comes at once: goods that keep
    * appearing would cut it at each sight. Later ones wait for their turn, and on a runtime that lists no dropped items for
    * the step to end.
    */
   start(view: CollectView, now: number, take: (h: Handoff) => void, ownStepYields: ReadonlySet<string> = new Set(), ownWork = false): void {
-    for (const id of this.due(view, now)) {
+    for (const id of this.due(view, now).take) {
       const trade = view.find(id);
       if (trade === undefined) continue;
       if (trade.give.length === 0 && owedItems(trade).some((owed) => ownStepYields.has(owed.item))) continue;
@@ -439,6 +488,7 @@ export class CollectFallback {
       if (laterCollect && ownWork && (!this.ground.listed || now < look.at)) continue;
       const spot = this.cutOf(id)?.spot ?? null;
       if (this.watches.delete(id) && !this.gifts.has(id)) this.collected.add(id);
+      this.unhold(id);
       this.lookAgain(trade, now, ownWork);
       view.pending.set(id, "collect");
       take({ kind: "collect", tradeId: id, items: owedItems(trade), ...(spot !== null && { spot }) });
@@ -480,20 +530,52 @@ export class CollectFallback {
     return lying > 0 && (watched || (now <= look.until && (now >= look.at || lying > look.tried || receivedOf(trade) > look.had)));
   }
 
-  /** The trades to collect now; what is held for a closed or fully paid trade is dropped, and so is a cut older than the game keeps a dropped item. */
-  private due(view: CollectView, now: number): string[] {
-    const due: string[] = [];
+  /**
+   * The trades to collect now and those whose bag is read now. A watch that ran out may be held for its goods (`holds`);
+   * its bag is read once, as it is first held. What is held for a closed or fully paid trade is dropped, and so is a cut
+   * older than the game keeps a dropped item.
+   */
+  private due(view: CollectView, now: number): { take: string[]; read: string[] } {
+    const take: string[] = [];
+    const read: string[] = [];
     for (const id of new Set([...this.watches.keys(), ...this.gifts.keys()])) {
       const trade = view.find(id);
       const over = trade === undefined || !isOpen(trade) || owedItems(trade).length === 0;
       if (over || now - (this.cutOf(id)?.first ?? now) >= DROP_LIFE_MS) {
         this.watches.delete(id);
         this.cuts.delete(id);
+        this.unhold(id);
       }
-      if (over) this.gifts.delete(id);
-      else if (!view.pending.has(id) && this.ready(trade, now) && this.inReach(view, trade, this.cutOf(id))) due.push(id);
+      if (over) {
+        this.gifts.delete(id);
+        continue;
+      }
+      if (view.pending.has(id) || !this.ready(trade, now) || !this.inReach(view, trade, this.cutOf(id))) continue;
+      if (this.holds(trade, now)) {
+        if (!this.held.has(id)) read.push(id);
+        this.held.add(id);
+      } else {
+        this.held.delete(id);
+        take.push(id);
+      }
     }
-    return due;
+    return { take, read };
+  }
+
+  /**
+   * Whether a partner's watch that ran out waits for its goods: the status lists them and none of the owed goods lies
+   * within the pick-up radius; or only some do, for 10 s more from when some first did (`holdsFor`, `collect-hold.ts`). A gift
+   * and a cut collect are never held. Keeps `partly`.
+   */
+  private holds(trade: Trade, now: number): boolean {
+    if (this.gifts.has(trade.id) || this.cutOf(trade.id) !== undefined) {
+      this.partly.delete(trade.id);
+      return false;
+    }
+    const { hold, since } = holdsFor(owedItems(trade), this.seen?.dropped, this.partly.get(trade.id), now, 2 * COLLECT_WATCH_MS);
+    if (since === undefined) this.partly.delete(trade.id);
+    else this.partly.set(trade.id, since);
+    return hold;
   }
 
   /**

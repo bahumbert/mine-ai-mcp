@@ -338,9 +338,39 @@ test("tradePlan names the items and a partner, else why not", () => {
   assert.deepEqual(tradePlan("trade with someone", ["bread"], ["Theo"], t.asks, snapshot, now), { want: ["bread"], partner: "Theo" }, "the needs when the text names none");
   assert.deepEqual(tradePlan("trade with someone", [], ["Theo"], t.asks, snapshot, now), { failed: "nothing to trade for" });
   t.asks.refused.add("Theo", ["iron_ingot"], now);
-  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo"], t.asks, snapshot, now), { failed: "no one to trade iron_ingot with" });
-  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now), { want: ["iron_ingot"], partner: "Bruno" }, "the partner who refused is skipped");
+  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo"], t.asks, snapshot, now), { failed: "Theo did not trade iron_ingot lately; ask someone else, or get the items yourself" });
+  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now), { failed: "Theo did not trade iron_ingot lately; ask someone else, or get the items yourself" }, "the named partner refused: Bruno is not asked");
   assert.deepEqual(tradePlan("trade for iron ingots", [], [], t.asks, snapshot, now), { failed: "no one to trade iron_ingot with" });
+});
+
+test("tradePlan asks only the partner the objective names", () => {
+  const t = setup(theoAt(30));
+  const snapshot = t.runtime.snapshot;
+  const now = Date.now();
+  t.asks.refused.add("Theo", ["iron_ingot"], now);
+  assert.deepEqual(tradePlan("trade for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now), { want: ["iron_ingot"], partner: "Bruno" }, "names nobody: the refuser is skipped");
+  assert.deepEqual(tradePlan("trade Theo or Bruno for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now), { want: ["iron_ingot"], partner: "Bruno" }, "Theo refused: the other one named is asked");
+  t.asks.refused.add("Bruno", ["iron_ingot"], now);
+  assert.deepEqual(tradePlan("trade Theo or Bruno for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now), { failed: "Theo and Bruno did not trade iron_ingot lately; ask someone else, or get the items yourself" }, "both named refused: the text names both");
+  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo", "Bruno"], t.asks, setup([{ username: "Theo", position: { x: 30, y: 64, z: 0 } }, { username: "Bruno", position: { x: 1, y: 64, z: 0 } }]).runtime.snapshot, now), { failed: "Theo did not trade iron_ingot lately; ask someone else, or get the items yourself" }, "the named one refused, the other one nearer");
+});
+
+test("tradePlan after a named partner's no in this objective asks the others", () => {
+  const t = setup(theoAt(30));
+  const snapshot = t.runtime.snapshot;
+  const now = Date.now();
+  t.asks.refused.add("Theo", ["iron_ingot"], now);
+  const reach = { inReach: ["Theo", "Bruno"], heard: [], turnedDown: ["Theo"] };
+  assert.deepEqual(tradePlan("trade Theo for iron ingots", [], ["Theo", "Bruno"], t.asks, snapshot, now, reach), { want: ["iron_ingot"], partner: "Bruno" }, "the objective's own second ask goes on to Bruno");
+});
+
+test("tradePlan names the refuser of a goal, and asks nobody else for its items", () => {
+  const t = setup(theoAt(30));
+  const snapshot = { ...t.runtime.snapshot, inventory: [stack("oak_planks", 4)] };
+  const now = Date.now();
+  t.asks.refused.add("Theo", ["mutton"], now);
+  const goal = "I'll go to Theo and try to offer my 4 oak_planks for some of his mutton again";
+  assert.deepEqual(tradePlan(goal, [], ["Theo", "Yuki"], t.asks, snapshot, now), { failed: "Theo did not trade mutton lately; ask someone else, or get the items yourself" }, "Yuki is not asked for the mutton Theo was named for");
 });
 
 test("tradePlan does not ask for what is carried: the offer named in the objective is dropped", () => {

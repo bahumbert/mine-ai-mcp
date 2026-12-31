@@ -29,7 +29,13 @@ export const navigateInputSchema = z
       .boolean()
       .default(false)
       .describe(
-        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y. A column under the sea walks to the nearest land that has an open floor. Arrival also needs a cell that is not inside a cave, the destination itself excepted. Inside a protected region, a walk with range 1 to a column whose cell at near_y is a filled block under a room (a chest, a bed) ends beside that block on its floor, never in a doorway.",
+        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y, unless water covers it. A column under the sea walks to the nearest land that has an open floor, and is refused as water when there is none near. Arrival also needs a cell that is not inside a cave, the destination itself excepted. Inside a protected region, a walk with range 1 to a column whose cell at near_y is a filled block under a room (a chest, a bed) ends beside that block on its floor, never in a doorway.",
+      ),
+    any_height: z
+      .boolean()
+      .default(false)
+      .describe(
+        "With y omitted: arrived on x and z, at any height; for a walk in a direction, not to a place. With open_floor, a bot that starts in a cave walks to the column's floor as without it; without open_floor it may arrive in a cave.",
       ),
     range: z
       .number()
@@ -68,6 +74,14 @@ export const navigateInputSchema = z
         "Items the route must not place as scaffold (blocks kept for later work); the fallback scaffold skips them too.",
       ),
     reserve_items: reserveItemsInputSchema,
+    accept_fall_damage: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "Health a fall may cost on this walk, when no other way exists. Give the number a held result named; a drop that would cost more, or reach your danger line, is still refused.",
+      ),
   });
 
 export interface NavigateRequest {
@@ -79,6 +93,8 @@ export interface NavigateRequest {
   readonly nearY?: number | null;
   /** With `y` null and `nearY`: a cave floor of an ambiguous column is set aside (overworld only), see {@link navigateInputSchema}. */
   readonly openFloor: boolean;
+  /** With `y` null: arrival is on x and z at any height (a walk in a direction), see {@link navigateInputSchema}. */
+  readonly anyHeight?: true;
   readonly range: number;
   readonly scaffold: boolean;
   readonly dig: boolean;
@@ -90,6 +106,8 @@ export interface NavigateRequest {
   readonly keepItems: readonly string[];
   /** Counts the route keeps back of an item: it places the item only while it carries more than the count (empty: none). */
   readonly reserveItems: ReadonlyMap<string, number>;
+  /** The health a fall of the one drop a held walk named may cost (`accept_fall_damage`); absent when not named. */
+  readonly acceptFallDamage?: number;
 }
 
 export function parseNavigateRequest(input: unknown): NavigateRequest {
@@ -100,6 +118,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     z: value.z,
     nearY: value.near_y ?? null,
     openFloor: value.open_floor,
+    ...(value.any_height && { anyHeight: true }),
     range: value.range,
     scaffold: value.scaffold,
     dig: value.dig,
@@ -107,6 +126,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     ...(value.open_own_plots && { openOwnPlots: true }),
     keepItems: value.keep_items,
     reserveItems: reserveCountsOf(value.reserve_items),
+    ...(value.accept_fall_damage !== undefined && { acceptFallDamage: value.accept_fall_damage }),
   };
 }
 
@@ -186,7 +206,7 @@ export const navigationEvidenceSchema = z.strictObject({
   hurtingDrops: z
     .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
     .optional()
-    .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+    .describe("Confirmed landings beyond the ordinary dry drop limit (an escape's, or a drop the request consented to with accept_fall_damage), in order, with estimated health cost at takeoff; absent when none landed."),
   openDoorways: z
     .string()
     .optional()
@@ -215,6 +235,21 @@ export const navigationEvidenceSchema = z.strictObject({
     .literal(true)
     .optional()
     .describe("Some route of the action was held: its search stayed within five blocks of its start, so the bot stood where it was; absent when no route was."),
+  heldDrop: z
+    .strictObject({
+      blocks: z.number(),
+      damage: z.number(),
+      health: z.number(),
+      criticalHealth: z.number(),
+      takeable: z.boolean(),
+      carried: z.string(),
+      at: positionSchema,
+      acceptedDamage: z.number().optional(),
+    })
+    .optional()
+    .describe(
+      "The least harmful drop below a held walk, not taken: its blocks and estimated damage, the health and danger line the body had, whether it may be taken with accept_fall_damage, the block carried to build with, where the bot stood, and the accept_fall_damage the request sent (absent when it sent none); absent when no walk was held over a drop.",
+    ),
 });
 
 export const navigateResultSchema = actionResultSchema({
@@ -242,6 +277,8 @@ export const navigateOutcomes = {
   stopped: (reason: string) => `[NAVIGATION_STOPPED] Pathfinder stopped: ${reason}.`,
   targetOnWater: (target: { x: number; z: number }, radius: number) =>
     `[NAVIGATION_TARGET_WATER] The ground at ${target.x}, ${target.z} is water, and no dry ground the bot can stand on lies within ${radius} blocks of it; a ground target on a lake sends the bot to the lake bed.`,
+  targetProtected: (target: { x: number; y: number; z: number }, range: number, area: string) =>
+    `[NAVIGATION_TARGET_PROTECTED] Every cell within ${range} of ${target.x}, ${target.y}, ${target.z} needs a block dug in ${area}, which this walk may not dig. Name a cell beside it or above its floor.`,
   unsupportedTarget: (target: { x: number; y: number; z: number }, range: number, ground: number | null) =>
     `[NAVIGATION_TARGET_UNSUPPORTED] No usable footing was observed within ${range} blocks of ${target.x}, ${target.y}, ${target.z}. ${
       ground === null

@@ -1,0 +1,57 @@
+template: ../../templates/flat-single-action.yaml
+
+name: door-top-column
+tags: [regression]
+description: >-
+  Plan 2026-12-26-l7-homes Task 5 (H6): a navigate to a door's column with no y and no near_y. The house is door-top-house's:
+  an open oak door at (0, -55, 0) with its top at feet y -53 and its floor at feet y -55, a flat roof from one row behind the
+  front. The house's column has two standable feet heights, the doorway (-55) and the flat ground under the house's bedrock
+  floor (-60); the top of the door (-53) is no place to stand, so the walk must refuse without it, and the refusal names
+  only the other heights. Red on the code before Task 5: the refusal lists
+  "-53, -55, -60" (the door's top counted as standable). The action fails before any movement; the goal is the Actor's completion.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A door broken by the last run's fill lies loose, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+setup:
+  # The door is set by command as door-sides.ts sets it: both halves, open, facing north, hinge left.
+  - "setblock 0 -55 0 oak_door[facing=north,hinge=left,open=true,half=lower]"
+  - "setblock 0 -54 0 oak_door[facing=north,hinge=left,open=true,half=upper]"
+
+geometry:
+  # The ground under the house, and the walls two high round x -2..2, z 0..3, open only at the door's cell (0, z 0).
+  - fill: { block: bedrock, from: [-5, -56, -5], to: [5, -56, 8] }
+  - fill: { block: bedrock, from: [-2, -55, 0], to: [-1, -54, 0] }
+  - fill: { block: bedrock, from: [1, -55, 0], to: [2, -54, 0] }
+  - fill: { block: bedrock, from: [-2, -55, 1], to: [-2, -54, 3] }
+  - fill: { block: bedrock, from: [2, -55, 1], to: [2, -54, 3] }
+  - fill: { block: bedrock, from: [-1, -55, 3], to: [1, -54, 3] }
+  # The flat roof starts one row behind the front: no block above the door.
+  - fill: { block: bedrock, from: [-2, -53, 1], to: [2, -53, 3] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+params:
+  action: navigate
+  # Arena-local: the door's column, no y, no near_y.
+  input:
+    x: 0
+    z: 0
+  expect:
+    status: failed
+    # Expected after Task 5: the door's top is no floor, so the standable heights are -55 and the flat ground's -60 (the
+    # house's floor is the bedrock at -56, so -60 is under it). Red today: "standable feet heights: -53, -55, -60.".
+    errorContains: "standable feet heights: -55, -60."
+
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

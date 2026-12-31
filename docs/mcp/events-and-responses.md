@@ -69,30 +69,9 @@ The event log captures these event types:
   the message addressed the bot's username.
 - `player_death`: Death events containing the dimension and world coordinates of
   the death location, and the server's own account of the cause as the chat
-  line reads: "drowned", "was slain by Zombie", "tried to swim in lava". It also
-  carries a `context` read when the server's cause packet arrives (the server
-  clears the inventory just after): the last health, food and saturation seen
-  alive, the item held, the four armour pieces, whether the bot carried a
-  weapon and which melee weapon was best, whether it was walled in, and the
-  known bed, else where it last respawned after a death, else world spawn, with its distance. That place need not be the
-  next respawn. Rows written before
-  `context` existed have none.
+  line reads: "drowned", "was slain by Zombie", "tried to swim in lava".
 - `player_dimension_change`: The bot crossing a portal, with the dimensions
   left and entered and where it arrived.
-- `hurt_by`: A player hurt the bot, by hand or by arrow: the attacker's username, the direct
-  entity (`arrow`) when it is not the attacker, the damage kind (the damage type without
-  `minecraft:`, `unknown` when the server gives none), the hostiles within 4 blocks of the bot
-  (`near`, sorted, each once), the wall-clock time, and `lost`, the health points the hit took (the
-  drop at the next health update, 0 when none came; absent on older rows). Mobs and the environment
-  record nothing; every hit is a row, written once its `lost` is known.
-- `foe_mark`: The brain's mark on a player began or ended: the username, `marked` or
-  `unmarked`, and why (`fight_player`, `call_off_fight`, or `death`, which drops every
-  mark with the life). Only a real change is a row: marking a player already marked, or
-  unmarking one who is not, writes none.
-- `fight_ended`: A `fight_player` request ended: the target, the outcome (`goal_met`,
-  `target_died`, `target_lost`, `called_off`, `bot_died`, `too_hurt`, `no_damage`,
-  `no_hit`, `unreachable`, `interrupted`, `failed`), the `stop_when` field that held for
-  `goal_met`, hits landed, hits taken, swings, and whether the mark stays.
 - `hostile_encounter`: Combat reflex engagements detailing the response mode
   (`fight`, `evade`, or `hide`), outcome, health before and after, engaged
   threat IDs, combat styles used, and for a hide how deep it dug, whether it

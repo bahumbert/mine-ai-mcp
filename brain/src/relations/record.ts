@@ -1,7 +1,9 @@
 // The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration, and the journaled write of a scoring change.
 import { z } from "zod";
 import type { RelationBook } from "./book.ts";
+import { cutText, oneLine, saidText } from "../said-text.ts";
 import { sideText } from "./items.ts";
+import { stackSizeOf } from "./item-ids.ts";
 import { band, drifted, newScoredRows } from "./score.ts";
 import { type HeldWindow, heldPayment, isOpen } from "./trade.ts";
 import { type Band, type GiveProgress, type ItemCount, MINUTE_MS, type Relation, type RelationEvent, type RelationFacts, type Repeats, type SaidItem, SCORE_KINDS, type ScoreEvent, type Scoring, type Trade } from "./types.ts";
@@ -68,10 +70,14 @@ export function withEndedTrade(r: Relation, trade: Trade, held?: HeldWindow): Re
   return replaceTrade({ ...r, facts }, trade, held);
 }
 
+/** The newest eight of one side; each item cut to 40 characters, so a stored record stays under the note limits. */
+const SAID_KEPT = 8;
+const SAID_ITEM_MAX = 40;
+
 function mergeSaid(old: readonly SaidItem[], said: readonly (ItemCount | string)[], now: number): SaidItem[] {
-  const fresh = said.map((s): SaidItem => (typeof s === "string" ? { item: s, count: null, at: now } : { item: s.item, count: s.count, at: now }));
+  const fresh = said.map((s): SaidItem => (typeof s === "string" ? { item: cutText(s, SAID_ITEM_MAX), count: null, at: now } : { item: cutText(s.item, SAID_ITEM_MAX), count: s.count, at: now }));
   const names = new Set(fresh.map((s) => s.item));
-  return [...old.filter((s) => !names.has(s.item)), ...fresh];
+  return [...old.filter((s) => !names.has(s.item)), ...fresh].slice(-SAID_KEPT);
 }
 
 /** Merges what the partner said it has and needs by item, newest first-hand word wins. */
@@ -136,8 +142,15 @@ function describeHeld(t: Trade, held: readonly ItemCount[], partner: string, now
   return `${partner} handed over ${sideText(held)} for a trade that ended ${agoText(t.endedAt ?? now, now)} (${end}); you handed over ${gave} of your ${sideText(t.give)}, and you have not given their ${sideText(held)} back.`;
 }
 
-/** The items a partner said, each with the count when one was said: `bread x3, coal`. */
-export const saidList = (items: readonly SaidItem[]): string => items.map((s) => (s.count === null ? s.item : `${s.item} x${s.count}`)).join(", ");
+/** The item as a prompt prints it: an id the game knows bare (`minecraft:` dropped), any other text quoted and cut at 40. */
+export function printedItem(item: string): string {
+  const id = item.replace(/^minecraft:/u, "");
+  return stackSizeOf(id) === null ? saidText(item, SAID_ITEM_MAX) : id;
+}
+
+/** The items a partner said, newest eight, each with the count when one was said: `bread x3, "deep-vein riches"`. */
+export const saidList = (items: readonly SaidItem[]): string =>
+  items.slice(-SAID_KEPT).map((s) => (s.count === null ? printedItem(s.item) : `${printedItem(s.item)} x${s.count}`)).join(", ");
 
 function describeSaid(partner: string, has: readonly SaidItem[], needs: readonly SaidItem[], now: number): string[] {
   const out: string[] = [];
@@ -166,9 +179,11 @@ function agoText(at: number, now: number): string {
   return minutes < 1_440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1_440)} d ago`;
 }
 
+/** A model's reason (`nudge`, `earlier`) is quoted; ours is printed on one line. */
 function eventText(e: ScoreEvent, now: number): string {
   const delta = e.kind === "earlier" ? "" : `${e.delta > 0 ? "+" : ""}${e.delta} `;
-  return `${delta}${e.why} (${agoText(e.at, now)})`;
+  const why = e.kind === "nudge" || e.kind === "earlier" ? saidText(e.why, 200) : oneLine(e.why);
+  return `${delta}${why} (${agoText(e.at, now)})`;
 }
 
 /** The text block the prompts use for one partner; a partner with no record reads as a stranger. */

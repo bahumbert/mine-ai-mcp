@@ -12,7 +12,9 @@ export function matchesOfferedForm(form: unknown, pick: unknown): boolean {
     const offered = stepSchema.safeParse(form), selected = stepSchema.safeParse(pick);
     if (!offered.success || !selected.success) return false;
     const offeredValues = offered.data as Record<string, unknown>, selectedValues = selected.data as Record<string, unknown>;
-    return Object.keys(form as object).every((key) => canonical(offeredValues[key]) === canonical(selectedValues[key]));
+    // A recovery's point is pinned too (Task 8b): the bare form is the newest pile, a form with x and z is that pile alone.
+    const keys = offeredValues.skill === "recover_items" ? new Set([...Object.keys(form as object), "x", "z"]) : Object.keys(form as object);
+    return [...keys].every((key) => canonical(offeredValues[key]) === canonical(selectedValues[key]));
   }
   return canonical(form) === canonical(pick);
 }

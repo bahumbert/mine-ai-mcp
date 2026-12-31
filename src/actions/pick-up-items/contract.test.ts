@@ -21,9 +21,12 @@ test('pickup area requires either all coordinates or none and caps its loaded ra
   });
 });
 
-test('death recovery owns its centre and rejects conflicting coordinates', () => {
-  assert.throws(
-      () => pickUpItemsInputSchema.parse({recover_death_items: true, x: 1, y: 2, z: 3}), /retained death position/);
+test('death recovery takes a chosen pile by its x, y and z', () => {
+  assert.deepEqual(parsePickUpItemsRequest({recover_death_items: true, x: 1, y: 2, z: 3}), {
+    center: {x: 1, y: 2, z: 3},
+    radius: 8,
+    recoverDeathItems: true,
+  });
   assert.deepEqual(parsePickUpItemsRequest({recover_death_items: true}), {
     radius: 8,
     recoverDeathItems: true,

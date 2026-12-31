@@ -8,14 +8,12 @@ import { cut } from "./prompt-budget.ts";
 import { distanceBetween } from "./skills/positions.ts";
 import { deathPlaces } from "./death-places.ts";
 import { belowSurfaceText, newestDeathAt } from "./death-danger.ts";
+import { oneLine } from "./said-text.ts";
+
+export { oneLine };
 
 /** The stance's configured fields, or null when the view has none (an older runtime). */
 type StanceConfigured = Readonly<Record<string, StanceValue>> | null | undefined;
-
-/** Server messages and stored names cannot create a second prompt line. */
-export function oneLine(text: string): string {
-  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim();
-}
 
 /** A prompt fact as one bounded line: no ";" or "|" (the separators of the prompt's lines), cut at `maxChars`. */
 export function promptFact(text: string, maxChars = Infinity): string {
@@ -157,11 +155,11 @@ function rawFoodSegment(foods: BotSnapshot["foods"]): string | null {
   return `raw: ${list}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
-/** The facts of the bot's body, equipment and surroundings as one prompt line. */
-export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView): string {
+/** The facts of the bot's body, equipment and surroundings as one prompt line. `home` replaces "no home" with its words (the work question's house step). */
+export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView, home?: string): string {
   const food = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const saturation = snapshot.saturation === undefined ? "" : ` (saturation ${decimal(snapshot.saturation)})`;
-  const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} points` : "no food carried"}`];
+  const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} hunger` : "no food carried"}`];
   const raw = rawFoodSegment(snapshot.foods);
   if (raw !== null) segments.push(raw);
   if (snapshot.burn != null) segments.push(`burning: about ${Math.round(snapshot.burn.ticks / 20)} s left (~${snapshot.burn.hp} hp)`);
@@ -169,7 +167,8 @@ export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace
   if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter, combatStance?.configured ?? null));
   if (combatStance !== undefined) segments.push(stanceSegment(combatStance));
   if (snapshot.clock?.phase != null && snapshot.clock.minutesUntilChange !== null) segments.push(`it is ${snapshot.clock.phase} now, ${snapshot.clock.phase === "day" ? "night" : "day"} comes in ${snapshot.clock.minutesUntilChange.toFixed(1)} min`);
-  segments.push(...lightSegments(snapshot), homeOf(places, snapshot));
+  const homeText = homeOf(places, snapshot);
+  segments.push(...lightSegments(snapshot), homeText === "no home" && home !== undefined ? `no home: ${home}` : homeText);
   if (snapshot.respawn != null) {
     const kind = snapshot.respawn.kind === "bed" ? "bed" : snapshot.respawn.kind === "last_wake" ? "where you last respawned" : "world spawn";
     segments.push(`respawn: ${kind} ${snapshot.respawn.distance === null ? "in another dimension" : `${Math.round(snapshot.respawn.distance)} blocks away`}`);

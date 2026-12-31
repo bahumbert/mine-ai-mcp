@@ -1,7 +1,7 @@
 // What the hostile reflex senses each tick: the contacts, the combat decision, and the answered responses.
 import { observeCombatDecision } from "../control/combat/observation.js";
-import { responseScope, secondFlightScope } from "../control/combat/scopes/response.js";
-import { recoveryScope } from "../control/combat/scopes/recovery.js";
+import { answeredFor, evadeStartScope, responseScope, secondFlightScope, startThreatIds } from "../control/combat/scopes/response.js";
+import { protectiveHoldScope, recoveryScope } from "../control/combat/scopes/recovery.js";
 import type { AnsweredScope, Facts } from "../state/answered.js";
 import { incomingFireball } from "../perception/combat/fireball.js";
 import { incomingShieldProjectiles } from "../perception/combat/shield-projectiles.js";
@@ -45,11 +45,7 @@ export type ShieldPreparation = { readonly kind: "prepare_shield" };
 
 /** The entry the driver holds for this response (and target), when it was answered and not reopened. */
 function answeredEntry(scene: HostileScene, kind: HostileResponse["kind"], targetId?: number) {
-  return retainedEntry(scene, responseScope(scene.bot, () => scene.policy.effective, kind, targetId));
-}
-
-/** The entry the driver holds under one scope (the second flight has its own capability), when it was answered. */
-function retainedEntry(scene: HostileScene, scope: AnsweredScope) {
+  const scope = responseScope(scene.bot, () => scene.policy.effective, kind, targetId);
   return scene.driver.answered.find(scope.capability, scope.scope);
 }
 
@@ -78,12 +74,14 @@ function observeEncounter(scene: HostileScene): void {
 function answeredEntries(scene: HostileScene, facts: ReturnType<typeof observeCombatDecision>) {
   const { bot, policy, driver } = scene;
   const entries = new Map<string, number>();
+  // A cell's answer, the start of a flight's included, is read against the contacts this decision saw.
+  const contactIds = facts.contacts.map((contact) => contact.id);
   for (const kind of ["hide", "evade"] as const) {
-    const entry = answeredEntry(scene, kind);
+    const entry = answeredFor(driver, responseScope(bot, () => policy.effective, kind), contactIds);
     if (entry) entries.set(kind, entry.id);
   }
   // The spent second flight (P4-26 D5, its own capability): the entry that vetoes withdrawal at its endpoint.
-  const second = retainedEntry(scene, secondFlightScope(bot, () => policy.effective));
+  const second = answeredFor(driver, secondFlightScope(bot, () => policy.effective), contactIds);
   if (second) entries.set("evade_second", second.id);
   for (const contact of facts.contacts) {
     const entry = answeredEntry(scene, "fight", contact.id);
@@ -92,6 +90,9 @@ function answeredEntries(scene: HostileScene, facts: ReturnType<typeof observeCo
   const recovery = recoveryScope(bot, () => policy.effective, recoveryHealth(policy.combat));
   const exhaustedRecovery = driver.answered.find(recovery.capability, recovery.scope);
   if (exhaustedRecovery) entries.set("recovery", exhaustedRecovery.id);
+  const hold = protectiveHoldScope(bot, () => policy.effective);
+  const spentHold = driver.answered.find(hold.capability, hold.scope);
+  if (spentHold) entries.set("protective_hold", spentHold.id);
   if (facts.fireball) {
     const entry = answeredEntry(scene, "deflect", facts.fireball.id);
     if (entry) entries.set("deflect", entry.id);
@@ -217,4 +218,12 @@ export function hostileScope(scene: HostileScene, response: HostileResponse | Sh
   // The second flight (P4-26 D5) is answered under its own capability, so admission admits it once per cell.
   if (response.kind === "evade" && response.reason === "second_flight") return secondFlightScope(bot, () => policy.effective);
   return responseScope(bot, () => policy.effective, response.kind, "targetId" in response ? response.targetId : undefined);
+}
+
+/** The cell an evade starts in (`startScope`), its threats as the claim fixed them (`evadeStartScope`). */
+export function hostileStartScope(scene: HostileScene, response: HostileResponse | ShieldPreparation): AnsweredScope | null {
+  if (response.kind !== "evade") return null;
+  const scope = hostileScope(scene, response);
+  const threatIds = [...startThreatIds(scene.driver, scope), ...response.threats.map((threat) => threat.id)];
+  return evadeStartScope(scene.bot, scope, threatIds);
 }

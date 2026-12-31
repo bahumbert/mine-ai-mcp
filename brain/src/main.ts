@@ -240,7 +240,7 @@ async function main(): Promise<void> {
         speakerBudget,
         stopWords,
         tradeBoard,
-        conversations: { budget, modelFree: () => queue.freeFor(persona.id), waitForModel: (ms, signal) => queue.freeWithin(persona.id, ms, AbortSignal.any([signal, shutdown.signal])) },
+        conversations: { budget, modelFree: () => queue.freeFor(persona.id), shutdown: shutdown.signal },
         ...(localizedChat !== undefined && { localizedChat }),
         log,
         ...(brainLog !== null && { journal: (event) => brainLog.write(event) }),

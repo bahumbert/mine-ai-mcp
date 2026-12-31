@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { ActionRunner } from "../../session/action-runner.js";
+import type { RequestEvidence } from "../../session/request.js";
 import { Budgets } from "../../survival/state/budgets.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
@@ -17,7 +18,7 @@ import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import { COLLECT_MOB_DROP_DESCRIPTION, huntMobOutcomes, huntTerminationSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, engageTarget, formatHuntMobResult, fruitlessKillLimit, huntMob, HUNT_FRUITLESS_KILLS, type HuntMobDependencies } from "./hunt-mob.js";
 import { SpawnerCamp } from "./spawner-camp.js";
-import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
+import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, killing, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
 
 /** A harness whose bot sees `targets` and nothing else of the hunt (engagement tests). */
 function engagementHarness(targets: readonly EntitySpec[]) {
@@ -647,6 +648,28 @@ test("a hunt stops after the fruitless-kill limit and says the drop needs the mo
   assert.match(result.error, /cook/);
 });
 
+for (const dropName of ["gray_wool", "white_wool"]) {
+  test(`a hunt for ${dropName} that kills sheep of other colours stops with the colour-or-kind message, not "always"`, async () => {
+    const inventory = { count: 0 };
+    const registry = minecraftData("1.21.4");
+    const sheep = Array.from({ length: HUNT_FRUITLESS_KILLS + 3 }, (_, i) => mob(7 + i, registry.entitiesByName.sheep.id, "sheep", 3 + i));
+    const bot = huntBot(sheep, inventory);
+    const result = await huntMob(
+      bot,
+      { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName, count: 5 },
+      {},
+      {
+        ...dependencies(bot, inventory, sheep.map((s) => died(2, s.position.x))),
+        collectDropAfterDeath: async () => ({ kind: "item_gone" }),
+      },
+    );
+    if (result.status === "succeeded") throw new Error("expected the hunt to stop");
+    assert.equal(result.hunt.targetDeathsObserved, HUNT_FRUITLESS_KILLS);
+    assert.match(result.error, new RegExp(`${HUNT_FRUITLESS_KILLS} sheep killed and none gave ${dropName}: either these sheep were of another colour or kind`));
+    assert.doesNotMatch(result.error, /always/);
+  });
+}
+
 test("the fruitless-kill limit is the kills after which getting nothing has under 1 % chance, 8 when the chance is unknown", () => {
   assert.equal(fruitlessKillLimit(0.5), 7);
   assert.equal(fruitlessKillLimit(0.025), 182);
@@ -684,6 +707,16 @@ test("the fruitless-kill message of a sure drop calls it not picked up, not luck
   const text = huntMobOutcomes.dropNotGiven("cow", "leather", 8, 1);
   assert.doesNotMatch(text, /luck|chance|smelt/);
   assert.match(text, /not picked up/);
+});
+
+test("the fruitless-kill message of a variant drop says the colour or kind may be the cause, never that the mob always drops it", () => {
+  const text = huntMobOutcomes.dropNotGiven("sheep", "gray_wool", 8, 1, true);
+  assert.equal(text, "[HUNT_DROP_NOT_GIVEN] 8 sheep killed and none gave gray_wool: either these sheep were of another colour or kind (only some give gray_wool), or the drops were not picked up: look where they died, then for other sheep, or use another item.");
+  assert.doesNotMatch(text, /always/);
+});
+
+test("the fruitless-kill message of a drop every mob of its kind gives still says always", () => {
+  assert.match(huntMobOutcomes.dropNotGiven("cow", "beef", 8, 1), /a cow always drops it, so the drops were not picked up/);
 });
 
 test("the fruitless-kill message of an unknown chance does not state one", () => {
@@ -1049,6 +1082,32 @@ test("a terminal observation result held while a reflex interrupts the handoff i
   assert.equal(finishes, 2);
   assert.ok("hunt" in output.result && output.result.termination === "observation_exhausted");
   assert.deepEqual(budgets.snapshot(), []);
+});
+
+test("the published objective counts the deaths the hunt saw: 0 before, -1 after one kill, and eating the drop does not raise it", async (t) => {
+  const inventory = { count: 0 };
+  const registry = minecraftData("1.21.4");
+  const bot = huntBot([mob(7, registry.entitiesByName.sheep.id, "sheep", 3)], inventory);
+  const killed: number[] = [];
+  const action = createCollectMobDropAction(bot, fakeNavigation, fakeCombat, createDiscardedItems(), {
+    ...dependencies(bot, inventory, []),
+    engageTarget: killing(bot, killed),
+    collectDropAfterDeath: async () => { inventory.count++; return { kind: "collected" as const }; },
+  });
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = action.begin(parseHuntMobRequest({ mob_name: "sheep", drop_name: "white_wool", count: 1, observe_for_ms: 0 }),
+    lifetime.signal, (read) => { observed.read = read; });
+  const before = observed.read!().objective;
+  const result = await run({});
+
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(killed, [7]);
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
+  inventory.count = 0;
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true }, "eaten drops do not raise it");
 });
 
 test("the checkpoint shows the window in game ticks: 0 of 40 at the start, then the ticks since the cached age", async () => {

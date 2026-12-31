@@ -5,7 +5,7 @@ import type { ArenaFrame } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { navigateResultSchema } from "../../../src/actions/navigate/contract.ts";
-import { forbidDigStraightDown } from "./styled-navigate.ts";
+import { forbidDigStraightDown } from "./styled-navigate-shared.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 const routeSchemaIn = (arena: ArenaFrame) => z.strictObject({

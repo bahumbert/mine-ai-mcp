@@ -1,10 +1,15 @@
 /** A kept place where mobs went out of sight: its wire shape and its one wording, for the runtime and the brain (zod only). */
 import { z } from "zod";
 
-/** A kept place as readers see it: where, how far from the bot now, how old, how many were in the herd. */
-export type SightingPlace = { readonly x: number; readonly y: number; readonly z: number; readonly distance: number; readonly minutesAgo: number; readonly count: number };
+/** A kept place as readers see it: where, how far from the bot now, how old, how many were in the herd. `caveDepth` (blocks under the roof of a cave, when the herd left from one) is set only then. */
+export type SightingPlace = { readonly x: number; readonly y: number; readonly z: number; readonly distance: number; readonly minutesAgo: number; readonly count: number; readonly caveDepth?: number };
 /** The wire shape of a kept place (the tool answers carry it); its fields are those of `SightingPlace`. */
-export const sightingPlaceSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number(), minutesAgo: z.number(), count: z.number().int().nonnegative() });
+export const sightingPlaceSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number(), minutesAgo: z.number(), count: z.number().int().nonnegative(), caveDepth: z.number().int().positive().optional() });
+
+/** Surface places first, then the nearest: a place under a cave roof is walked to only when no surface place is kept (the order of `sort`). */
+export function surfaceFirst(a: SightingPlace, b: SightingPlace): number {
+  return Number(a.caveDepth !== undefined) - Number(b.caveDepth !== undefined) || a.distance - b.distance;
+}
 
 /** The one wording of a kept place (owner 2026-12-07): "a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you". */
 function describePlace(species: string, place: SightingPlace): string {

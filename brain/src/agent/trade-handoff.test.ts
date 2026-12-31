@@ -1,14 +1,20 @@
 // Tests of the trade hand-off and of chat lines that carry a trade: work resumes after a hand-off, gifts, refused trades, relations off, a trade line takes no order.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
+import { newWork, type Work } from "./work.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { newRelation, withTrade } from "../relations/record.ts";
 import { agreeTrade } from "../relations/trade.ts";
+import { tradingOrderUnderWait } from "../relations/handoff.ts";
+import { orderVerdict } from "../relations/order-refusal.ts";
+import type { ChatDecision } from "../mind.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
-import { agentFor, bodyCalls, clockUntil, onClock, say, steveAt } from "./agent-fixtures.test.ts";
-import { ACCEPT, acquaintanceNotes, failedIronObjective, MIN, PREFS, savedRelations, shutInSmallHome, smallHomeNote, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { agentFor, answersTo, bodyCalls, clockUntil, onClock, others, say, steveAt, talkOptions } from "./agent-fixtures.test.ts";
+import { ACCEPT, ACCEPT_THEO, acquaintanceNotes, failedIronObjective, MIN, moodyAgent, PREFS, savedRelations, shutInSmallHome, smallHomeNote, takenObjectives, THEO_OFFER, tradingRuntime } from "./trade-fixtures.test.ts";
 
 const OPENING = { open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, I need iron: what do you want for it?" };
 /** The calls that move the body or dig with it, in order. */
@@ -486,3 +492,127 @@ test("an own goal's give to a partner an agreed trade still owes runs up to what
   assert.match(gives[0]?.detail ?? "", /^\[GIVE_OUTSIDE_TRADE\] .*which owes 5 bread more/u, "8 is more than the trade owes");
   assert.deepEqual(stockGivenRows(events), [], "the 5 pay what is owed");
 }));
+
+// Plan 2026-12-26-l7-trade-talk T2 (K2a, K2b): a bot's order and its trade with me. Theo is a bot of this brain on the trade board.
+const WOOD = (purpose: string) => ({ say: "On it.", route: "act", request: "collect 16 oak_log", work: purpose });
+
+/** Ayla with Theo, a bot of this brain whose offer of 5 iron_ingot for 5 bread stands on the board. */
+/** Theo, with his offer on the board: a bot (`asBot`, the default) or a player. */
+function withBotTheo(t: Parameters<typeof agentFor>[0], asBot = true) {
+  const runtime = tradingRuntime();
+  runtime.durations.collect_block = 100_000;
+  const board = new TradeBoard();
+  answersTo(board, "Theo");
+  board.post(THEO_OFFER);
+  const built = moodyAgent(t, runtime, 0, 0, { preferences: PREFS }, talkOptions({ tradeBoard: board, ...(asBot ? { otherAgents: others("Theo") } : {}) }));
+  return { runtime, ...built };
+}
+
+/** Theo's order to collect logs runs (its purpose `purpose`), then Theo's accept of the trade with him, which he pays first. */
+async function botOrderThenAgreedTrade(clock: FakeClock, built: ReturnType<typeof withBotTheo>, purpose: string) {
+  built.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
+  let ordered: Promise<unknown> = Promise.resolve();
+  if (purpose === "trading") {
+    // A trading order of Theo's with no errand is not reachable by a chat line while his offer stands (the line is refused as
+    // "trade open", `orderVerdict`; a trading line with no "trade" goes back, `chat-reply-checks.ts`): it is put on the stack as taken.
+    const seeded = built.agent as unknown as { stack: Work[]; wake: (() => void) | null };
+    seeded.stack.push(newWork({ text: "collect 16 oak_log", requester: "Theo", purpose: "trading" }));
+    seeded.wake?.();
+  } else {
+    built.chat.reply(WOOD(purpose));
+    ordered = built.agent.handle(say("Theo", "Ayla, collect 16 oak_log"));
+  }
+  await clockUntil(clock, () => built.runtime.submitted.some((call) => call.tool === "collect_block"));
+  await clock.settle(ordered, 60_000);
+  built.chat.reply(ACCEPT_THEO);
+  await clock.settle(built.agent.handle(say("Theo", "Ayla, take the deal")), 60_000);
+}
+
+const WAIT_FOR_THEO = "own: wait for Theo to give their side (trade)";
+const payIn = (built: ReturnType<typeof withBotTheo>) => { built.runtime.snapshot = { ...built.runtime.snapshot, inventory: [...built.runtime.snapshot.inventory, { name: "iron_ingot", count: 5 }] }; };
+
+test("K2a: the wait ends with Theo's side in, the trading order of that bot beneath it is done, and its own step is not asked again", onClock(async (clock, t) => {
+  const built = withBotTheo(t);
+  await botOrderThenAgreedTrade(clock, built, "trading");
+  await clockUntil(clock, () => takenObjectives(built.events).includes(WAIT_FOR_THEO));
+  assert.ok(built.runtime.cancelled.length >= 1, "the trading order's running step is set aside for the wait");
+  payIn(built);
+  await clockUntil(clock, () => built.runtime.submitted.some((call) => call.tool === "drop_item"));
+  await clockUntil(clock, () => built.events.some((event) => event.kind === "objective" && event.event === "finished" && event.text === "collect 16 oak_log"));
+  const ended = built.events.find((event) => event.kind === "objective" && event.event === "finished" && event.text === "collect 16 oak_log");
+  assert.equal(ended?.kind === "objective" ? ended.detail : null, "Theo's side of the trade is in; my give is still to come", "they paid first: the trade is not yet done");
+  assert.equal(built.action.requests.length, 1, "the order's own step is not asked again");
+}));
+
+test("K2a: the same wait with a woodcutting order beneath: the order runs again after the wait", onClock(async (clock, t) => {
+  const built = withBotTheo(t);
+  await botOrderThenAgreedTrade(clock, built, "woodcutting");
+  await clockUntil(clock, () => takenObjectives(built.events).includes(WAIT_FOR_THEO));
+  payIn(built);
+  await clockUntil(clock, () => built.action.requests.length >= 2);
+  assert.match(built.action.requests.at(-1)?.[1]?.content ?? "", /collect 16 oak_log/u, "the woodcutting order resumes");
+}));
+
+test("K2a: an order from that bot while the wait is on top is queued beneath the wait, not taken over it, and runs once the wait ends", onClock(async (clock, t) => {
+  const built = withBotTheo(t);
+  await botOrderThenAgreedTrade(clock, built, "woodcutting");
+  await clockUntil(clock, () => takenObjectives(built.events).includes(WAIT_FOR_THEO));
+  built.chat.reply({ say: "Coming.", route: "act", request: "collect 4 sand", work: "woodcutting" });
+  await clock.settle(built.agent.handle(say("Theo", "Ayla, and 4 sand too")), 60_000);
+  await clockUntil(clock, () => built.events.some((event) => event.kind === "objective" && event.event === "queued" && event.text === "collect 4 sand"));
+  assert.deepEqual(takenObjectives(built.events).filter((line) => line.includes("sand")), [], "it is not taken over the wait");
+  payIn(built);
+  await clockUntil(clock, () => built.action.requests.some((request) => /collect 4 sand/u.test(request[1]?.content ?? "")));
+}));
+
+test("K2b: a bot's line restating an agreed trade with me is refused whatever its activity", onClock(async (clock, t) => {
+  const built = withBotTheo(t);
+  built.chat.reply(ACCEPT_THEO);
+  await clock.settle(built.agent.handle(say("Theo", "Ayla, take the deal")), 60_000);
+  await clockUntil(clock, () => (built.agent as unknown as { relations: AgentRelations }).relations.book.trades()[0]?.state === "agreed");
+  built.chat.reply({ ...ACCEPT_THEO, route: "act", request: "collect 16 oak_log", work: "travelling" });
+  await clock.settle(built.agent.handle(say("Theo", "Ayla, collect 16 oak_log, the deal stands")), 60_000);
+  await clockUntil(clock, () => built.logs.some((line) => line.startsWith("not taken: the line repeats trade")));
+  assert.ok(!takenObjectives(built.events).includes("Theo: collect 16 oak_log"), "the bot's restated trade takes no order");
+}));
+
+test("K2a: Theo cancels while I wait: the trading order beneath runs again", onClock(async (clock, t) => {
+  const built = withBotTheo(t);
+  await botOrderThenAgreedTrade(clock, built, "trading");
+  await clockUntil(clock, () => takenObjectives(built.events).includes(WAIT_FOR_THEO));
+  built.chat.reply({ ...ACCEPT_THEO, say: "Never mind.", trade: { ...ACCEPT_THEO.trade, action: "cancel" } });
+  await clock.settle(built.agent.handle(say("Theo", "Ayla, forget the deal")), 60_000);
+  await clockUntil(clock, () => built.action.requests.length >= 2);
+  assert.match(built.action.requests.at(-1)?.[1]?.content ?? "", /collect 16 oak_log/u, "the trading order's step is asked again");
+}));
+
+test("K2a: a player's running order is not set aside for the wait for that player's side", onClock(async (clock, t) => {
+  const built = withBotTheo(t, false);
+  await botOrderThenAgreedTrade(clock, built, "woodcutting");
+  await clockUntil(clock, () => built.events.some((event) => event.kind === "objective" && event.event === "queued" && event.text === WAIT_FOR_THEO.slice("own: ".length)));
+  assert.equal(built.runtime.cancelled.length, 0, "the player's order keeps running: the wait for Theo waits beneath it, as today");
+}));
+
+test("K2a: tradingOrderUnderWait ends the order only when the trade is done or they paid first, and not for a failed wait, another requester, another purpose or an errand", () => {
+  const awaitTheo = { kind: "await" as const, tradeId: "Theo-Ayla-1", partner: "Theo" };
+  const theirOrder = (over: { requester?: string; purpose?: string; errand?: { partner: string } } = {}) => ({ objective: { requester: "Theo", purpose: "trading", errand: undefined, ...over } });
+  const ends = (state: string, outcome = "done", order = theirOrder()) => tradingOrderUnderWait(awaitTheo, outcome, { book: { trades: () => [{ id: "Theo-Ayla-1", state }] } }, [order]) !== undefined;
+  assert.deepEqual(["agreed", "i_gave", "they_gave", "done", "broken", "cancelled"].map((state) => ends(state)), [false, false, true, true, false, false]);
+  assert.deepEqual([ends("done", "failed"), ends("done", "done", theirOrder({ requester: "Steve" })), ends("done", "done", theirOrder({ purpose: "woodcutting" })), ends("done", "done", theirOrder({ errand: { partner: "Vex" } }))], [false, false, false, false]);
+});
+
+// K2b, the order verdict's conditions no agent test reaches (a bot on the board; a restated trade that is done, errand, dropped or with someone else).
+const restatedLine = (over: Record<string, unknown> = {}) => ({ request: "collect 16 oak_log", tradeRestated: { id: "Theo-Ayla-1", partner: "Theo", state: "agreed" }, ...over }) as unknown as ChatDecision;
+const verdictRelations = (bot: boolean) => ({ tradeOpenWith: () => null, trades: { walksTo: () => bot }, obeys: () => null }) as unknown as AgentRelations;
+for (const [name, bot, decision, purpose, kind] of [
+  ["a bot's restated agreed trade, travelling", true, restatedLine(), "travelling", "refused"],
+  ["a player's restated agreed trade, building", false, restatedLine(), "building", "taken"],
+  ["a bot's restated trade that was dropped", true, restatedLine({ tradeDropped: true }), "building", "taken"],
+  ["a bot's restated done trade", true, restatedLine({ tradeRestated: { id: "Theo-Ayla-1", partner: "Theo", state: "done" } }), "building", "taken"],
+  ["a bot's restated trade with an errand", true, restatedLine({ errand: { partner: "Vex" } }), "building", "taken"],
+  ["a bot restating a trade with someone else", true, restatedLine({ tradeRestated: { id: "Vex-Ayla-1", partner: "Vex", state: "agreed" } }), "building", "taken"],
+] as const) {
+  test(`K2b: ${name} is ${kind}`, () => {
+    assert.equal(orderVerdict(verdictRelations(bot), decision, "Theo", purpose, "Theo-Ayla-1").kind, kind);
+  });
+}

@@ -3,26 +3,28 @@ import { z } from "zod";
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pick-up-items/contract.js";
-import type { Step } from "../actions.ts";
+import { PILE_SCAN_RADIUS, recoveryPileOf } from "../../../src/bot-data/death-loss.ts";
+import { stepKey, type Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { notNear } from "../gathering/fetch-farther.ts";
 import { HUNT_CHANCE } from "../gathering/how-to-get.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
-import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
+import { act, lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
 import { arrivals } from "../stock-log.ts";
 import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
+import { huntFarther, isNotLoaded, newHuntScope, type HuntAttempt, type HuntWalkContext } from "../gathering/hunt-walk.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { failedStartNote, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
+import { failedStartNote, houseReserve, houseScaffoldKeep, leftOpenWords, openedClauses } from "../walks.ts";
 import { getItems } from "./get-items.ts";
+import { openDropCall, type DropCall, type DropStep } from "./held-drop.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { holeWalkField } from "../shelter/resume.ts";
-import { homeLayout } from "../shelter/home-shelter.ts";
-import { templateOfHouse } from "../building/templates.ts";
+import { layoutOfHouse } from "../shelter/home-shelter.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { placeText } from "#src/world/place-text.js";
 import { answered, bodyTaken, partDoneDetail, stepOf } from "./step-outcome.ts";
@@ -90,6 +92,17 @@ export const resultOf = stepOf;
 /** The end of a walk as `navigate` reports it (`navigationEvidenceSchema.end`, src/actions/navigate/contract.ts:115); loose, as gather-action.ts `navigationLossSchema`. */
 const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x: z.number(), y: z.number(), z: z.number() }) }) });
 
+/** The words a done go_to gets when it ended on the cell it began on (plan 2026-12-26-l7-find-words T3): nothing was walked. */
+const STOOD_WORDS = "; you already stood there: nothing was walked";
+
+/** {@link STOOD_WORDS} when the status read `start` and the walk's end in `result` are one cell (x, y, z floored); else "" (no start read or no end: no words). */
+function stoodWords(start: BotSnapshot | null, result: unknown): string {
+  const end = navigationEndSchema.safeParse(result);
+  if (start === null || !end.success) return "";
+  const cell = (at: { readonly x: number; readonly y: number; readonly z: number }) => `${Math.floor(at.x)},${Math.floor(at.y)},${Math.floor(at.z)}`;
+  return cell(start.position) === cell(end.data.navigation.end) ? STOOD_WORDS : "";
+}
+
 /**
  * A go_to with y walks to that block. Without y (spec D1) it walks to the open floor at x z (`open_floor`: never a cave floor
  * under it; `near_y`, the bot's own height, only picks among the open floors, say a roof or the ground under it), which is
@@ -98,43 +111,82 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
  * retry rule (plan 2026-11-14 Task 7b, spec open choice 4). What the walks opened to leave protected areas is said after
  * the result, once per area even when both walks saw it (plan 2026-11-29-destructive-orders-rest-a1 T6).
  */
-export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string, options: { readonly startNote?: boolean } = {}): Promise<SkillResult> {
-  const startNote = options.startNote ?? true;
-  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result; the
-  // doorway the last walk left open is said after those (spec D1: a walk's own words, the last walk only).
+export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string, options: { readonly startNote?: boolean; readonly drops?: boolean } = {}): Promise<SkillResult> {
+  // `drops`: the model's own go_to step, told of the drop below a held walk and able to take it (no other walk is).
+  const dropStep: DropStep | null = options.drops === true ? { key: stepKey(step), to: { x: step.x, y: step.y, z: step.z } } : null;
+  const call: GoToCall = { why, startNote: options.startNote ?? true, words: walkWords(), dropStep };
+  return step.y !== undefined
+    ? await goToBlock(context, { x: step.x, y: step.y, z: step.z }, call)
+    : await goToOpenFloor(context, step, call);
+}
+
+/** What one go_to call gives each of its walks: the reason told, whether a failure names where it started, the words kept, and the step a held drop is kept for. */
+interface GoToCall {
+  readonly why: string;
+  readonly startNote: boolean;
+  readonly words: ReturnType<typeof walkWords>;
+  /** The key and place of the step as the model sent it (an own door's x z keeps its own), null for a walk that is told no drop. */
+  readonly dropStep: DropStep | null;
+}
+
+/** The drop call of a go_to begun at `start`; null when the walk is told no drop or where it began cannot be read. */
+function dropOf(context: SkillContext, call: GoToCall, start: BotSnapshot | null): DropCall | null {
+  if (call.dropStep === null || start === null || context.pileTrips === undefined) return null;
+  return openDropCall(context.pileTrips, call.dropStep, start, context.requester);
+}
+
+/**
+ * What the walks of one go_to say after its result: the areas they opened to leave protected areas (once per area) and the
+ * tools they lost; the doorway the last walk left open is said after those (spec D1: a walk's own words, the last walk only).
+ */
+function walkWords() {
   const opened = new Set<string>();
   const lost = new Set<string>();
   let leftOpen = "";
-  const seen = (outcome: ActOutcome) => {
-    for (const clause of openedClauses(outcome)) opened.add(clause);
-    for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
-    leftOpen = leftOpenWords(outcome);
+  return {
+    saw: (outcome: ActOutcome): void => {
+      for (const clause of openedClauses(outcome)) opened.add(clause);
+      for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
+      leftOpen = leftOpenWords(outcome);
+    },
+    text: (): string => `${[...opened].join("")}${[...lost].join("")}${leftOpen}`,
   };
-  const words = () => `${[...opened].join("")}${[...lost].join("")}${leftOpen}`;
-  if (step.y !== undefined) {
-    // One status read gives the walk's start (its note) and the field of her shelter hole, which the walk out may cross (spec s9
-    // SF2); a failed read sends no field: the walk keeps the ordinary protection.
-    const start = await statusOrNull(context);
-    const keep = (await houseReserve(context)).keep;
-    const walkTo = (at: Position, range: number, field: { readonly open_own_plots?: true }) => walkRelaxing(context, keep, [], async (kept: WalkKeep) => {
-      const outcome = await context.body.act("navigate", { x: at.x, y: at.y, z: at.z, range, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
-      seen(outcome);
-      return outcome;
-    }, isNoPath);
-    // The inner cell of her own small home is walked to at range 0 (T2 of plan 2026-12-25-vg1-homes): the room's cell beside the door.
-    const cell: Position = { x: step.x, y: step.y, z: step.z };
-    const home = ownHomeInner(context, cell, start);
-    const outcome = await walkTo(home?.inner ?? cell, home === null ? GO_TO_RANGE : 0, holeField(context, start));
-    if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-    if (home === null || outcome.status !== "failed") return walkResult(context, cell, outcome, words(), start, startNote);
-    // A failed inner walk goes to the door cell instead, and the result is that walk's. A reflex that took the body (a cover
-    // refusal, a cancel) sends no second walk: the body is not free to walk again.
-    if (bodyTaken(outcome)) return walkResult(context, cell, outcome, words(), start, startNote);
-    // The door walk starts where the inner walk left the bot: its field is read again (RF4b #1, review r4 #2).
-    const second = await walkTo(home.door, GO_TO_RANGE, holeField(context, await statusOrNull(context)));
-    if (context.signal.aborted && !answered(second)) return { status: "stopped" };
-    return walkResult(context, home.door, second, `${words()}; the walk to the cell inside failed first, this result is the walk to the door`, start, startNote);
-  }
+}
+
+/** The walk of a go_to to the block `cell`; the inner cell of an own small home falls back to the walk to its door. */
+async function goToBlock(context: SkillContext, cell: Position, call: GoToCall): Promise<SkillResult> {
+  const { why, startNote, words } = call;
+  // One status read gives the walk's start (its note) and the field of her shelter hole, which the walk out may cross (spec s9
+  // SF2); a failed read sends no field: the walk keeps the ordinary protection.
+  const start = await statusOrNull(context);
+  const keep = (await houseReserve(context)).keep;
+  const drop = dropOf(context, call, start);
+  const closed = (last: ActOutcome, result: SkillResult) => drop?.close(last, result) ?? result;
+  const walkTo = (at: Position, range: number, field: { readonly open_own_plots?: true }) => walkRelaxing(context, keep, [], async (kept: WalkKeep) => {
+    const outcome = await context.body.act("navigate", { x: at.x, y: at.y, z: at.z, range, ...field, ...walkKeepInput(kept), ...drop?.input() }, why, { signal: context.signal });
+    words.saw(outcome);
+    drop?.saw(outcome);
+    return outcome;
+  }, isNoPath);
+  // The inner cell of her own small home is walked to at range 0 (T2 of plan 2026-12-25-vg1-homes): the room's cell beside the door.
+  // A hung door's column at its height (or one block above) is walked to inside (T2 of plan 2026-12-26-l7-homes, H4): the cell walked is then the inner one.
+  const home = ownHomeInner(context, cell, start) ?? ownHomeOfDoorColumn(context, cell, start);
+  const walked = home?.inner ?? cell;
+  const outcome = await walkTo(walked, home === null ? GO_TO_RANGE : 0, holeField(context, start));
+  if (context.signal.aborted && !answered(outcome)) return closed(outcome, { status: "stopped" });
+  // A failed inner walk goes to the door cell instead, and the result is that walk's. A reflex that took the body (a cover
+  // refusal, a cancel) sends no second walk: the body is not free to walk again.
+  if (home === null || outcome.status !== "failed" || bodyTaken(outcome)) return closed(outcome, await walkResult(context, walked, outcome, words.text(), start, startNote));
+  // The door walk starts where the inner walk left the bot: its field is read again (RF4b #1, review r4 #2).
+  const second = await walkTo(home.door, GO_TO_RANGE, holeField(context, await statusOrNull(context)));
+  if (context.signal.aborted && !answered(second)) return closed(second, { status: "stopped" });
+  // No standing words: the inner walk may have moved the bot, so the door walk's end says nothing of whether this step walked.
+  return closed(second, await walkResult(context, home.door, second, `${words.text()}; the walk to the cell inside failed first, this result is the walk to the door`, start, startNote, null));
+}
+
+/** The walk of a go_to with no y: to the open floor at x z, or the walk home when x z is an own small home's door. */
+async function goToOpenFloor(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, call: GoToCall): Promise<SkillResult> {
+  const { why, startNote, words } = call;
   let here: BotSnapshot;
   try {
     here = await context.runtime.status();
@@ -148,24 +200,25 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   // at the door's height, to the inner cell when the door is hung (its fallback to the door included), else to the door cell.
   // Any other x z is the walk to the open floor below.
   const ownDoor = ownSmallHomes(context, here).find(({ door }) => door.x === step.x && door.z === step.z);
-  if (ownDoor !== undefined) {
-    const entry = ownDoor.hung ? ownDoor.inner : ownDoor.door;
-    return goTo(context, { skill: "go_to", x: entry.x, y: entry.y, z: entry.z }, why, options);
-  }
+  if (ownDoor !== undefined) return goToBlock(context, ownDoor.hung ? ownDoor.inner : ownDoor.door, call);
   const field = holeWalkField(here.position, context.shelter?.() ?? null);
+  const drop = dropOf(context, call, here);
   const walk = async (kept: WalkKeep) => {
-    const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
-    seen(outcome);
+    const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept), ...drop?.input() }, why, { signal: context.signal });
+    words.saw(outcome);
+    drop?.saw(outcome);
     return outcome;
   };
   const doneDetail = (result: unknown): string => {
     const end = navigationEndSchema.safeParse(result);
-    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}` : `reached the ground at ${step.x} ${step.z}`;
+    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}${stoodWords(here, result)}` : `reached the ground at ${step.x} ${step.z}`;
   };
   // The house's blocks are read after the status read: a failed or stopped read sends no walk and asks nothing else.
   const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
-  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-  return noted(context, worded(resultOf("navigate", outcome, doneDetail), words()), here, startNote);
+  const result: SkillResult = context.signal.aborted && !answered(outcome)
+    ? { status: "stopped" }
+    : await noted(context, worded(resultOf("navigate", outcome, doneDetail), words.text()), here, startNote);
+  return drop?.close(outcome, result) ?? result;
 }
 
 /** The status read before a walk, or null when it cannot be read: the walk's note is then left out, never guessed. */
@@ -198,9 +251,12 @@ function worded(result: SkillResult, words: string): SkillResult {
   return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${words}` };
 }
 
-/** The step result of a walk to `at` with `words` after it, and the start note on a failure. A go_to with y whose block has no footing gets the x z offer (spec D1). */
-async function walkResult(context: SkillContext, at: Position, outcome: ActOutcome, words: string, start: BotSnapshot | null, startNote: boolean): Promise<SkillResult> {
-  const result = await noted(context, worded(resultOf("navigate", outcome, `reached ${placeText(at)}`), words), start, startNote);
+/**
+ * The step result of a walk to `at` with `words` after it, and the start note on a failure. A go_to with y whose block has no footing gets the x z offer (spec D1).
+ * `from` is the status the walk began at, read before it (`stoodWords`); null when the walk's start proves nothing about the step, so a done walk says no more.
+ */
+async function walkResult(context: SkillContext, at: Position, outcome: ActOutcome, words: string, start: BotSnapshot | null, startNote: boolean, from: BotSnapshot | null = start): Promise<SkillResult> {
+  const result = await noted(context, worded(resultOf("navigate", outcome, (answer) => `reached ${placeText(at)}${stoodWords(from, answer)}`), words), start, startNote);
   // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
   // decides, never its text (as claim-sign.ts `signOutcome`).
   if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
@@ -219,6 +275,15 @@ function ownHomeInner(context: SkillContext, at: Position, start: BotSnapshot | 
   return home === undefined ? null : { inner: home.inner, door: home.door };
 }
 
+/**
+ * The own hung small home whose door column `at` is: the door's x and z, at the door's height or one block above (T2 of plan
+ * 2026-12-26-l7-homes, H4); its inner cell and door, else null. An unhung door, or another height, is no column of the home.
+ */
+function ownHomeOfDoorColumn(context: SkillContext, at: Position, start: BotSnapshot | null): { readonly inner: Position; readonly door: Position } | null {
+  const home = ownSmallHomes(context, start).find(({ door, hung }) => hung && door.x === at.x && door.z === at.z && (at.y === door.y || at.y === door.y + 1));
+  return home === undefined ? null : { inner: home.inner, door: home.door };
+}
+
 /** An own small home: its inner cell, its door cell and whether its door is hung. */
 type OwnHome = { readonly inner: Position; readonly door: Position; readonly hung: boolean };
 
@@ -230,8 +295,7 @@ function ownSmallHomes(context: SkillContext, start: BotSnapshot | null): OwnHom
   const homes: OwnHome[] = [];
   for (const house of houses) {
     if (house.starter !== true || (house.dimension !== undefined && !sameDimension(house.dimension, start.dimension))) continue;
-    const template = templateOfHouse(house, context.templates);
-    const inner = template === undefined ? undefined : homeLayout({ template, house })?.inner;
+    const inner = layoutOfHouse(house, context.templates)?.inner;
     if (inner !== undefined) homes.push({ inner, door: house.door, hung: house.hung === true });
   }
   return homes;
@@ -242,27 +306,37 @@ function ownSmallHomes(context: SkillContext, start: BotSnapshot | null): OwnHom
  * error code and reason, then the gains and the counts (a cut keeps the start, prompt-parts.ts).
  * The first trip to a pile is never refused; a repeat from the same place with the same things carried, after a trip that
  * found no route or ended in a death, fails at once with no body action (`FailedSteps.pileTripRefusal`). A status that cannot
- * be read sends the trip as it was: the runtime decides, and no trip is recorded.
+ * be read sends a bare trip as it was: the runtime decides, and no trip is recorded. A chosen point with no status to read
+ * fails instead, since its pile cannot be looked up; nothing is sent.
  */
-export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
+export async function recoverItems(context: SkillContext, why: string, point: { readonly x: number; readonly z: number } | null = null): Promise<SkillResult> {
   // The status before the pickup tells which gear the pickup gained (a piece picked up is worn, even when the pickup is incomplete).
   const before = await context.runtime.status().catch(() => null);
+  // A chosen point names the retained pile at it (Task 8b); none there, or no status to read it from, is no pile: nothing is sent.
+  const chosen = point === null || before === null ? null : recoveryPileOf(before.lastDeath, before.recentDeaths ?? [], before.inventory, before.position, before.dimension, point);
+  if (point !== null && chosen === null) {
+    if (context.signal.aborted) return { status: "stopped" };
+    return { status: "failed", detail: before === null
+      ? `Your status could not be read, so the pile at ${point.x} ${point.z} was not looked up; send the same step again.`
+      : `[NOTHING_LOST] No pile of yours that can still be recovered lies within ${PILE_SCAN_RADIUS} blocks of ${point.x} ${point.z}; name one of the piles offered, or omit x and z.` };
+  }
   if (context.pileTrips !== undefined) {
     if (context.signal.aborted) return { status: "stopped" };
     if (before !== null) {
-      const refusal = context.pileTrips.pileTripRefusal(before);
+      const refusal = context.pileTrips.pileTripRefusal(before, chosen);
       if (refusal !== null) return { status: "failed", detail: refusal };
-      context.pileTrips.beginPileTrip(before);
+      context.pileTrips.beginPileTrip(before, chosen);
     }
   }
-  const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
+  const input = chosen === null ? { recover_death_items: true } : { recover_death_items: true, x: chosen.position.x, y: chosen.position.y, z: chosen.position.z };
+  const outcome = await context.body.act("pick_up_items", input, why, { signal: context.signal });
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
   // What the pile brought back is stock, told before an abort returns: the items are in the bag already (stock-log.ts).
   const after = await context.runtime.status().catch(() => null);
   const brought = before !== null && after !== null ? arrivals(before.inventory, after.inventory) : result.success ? Object.entries(result.data.pickup.gainedByItem).map(([item, count]) => ({ item, count })) : [];
-  // The pile the runtime visited is named by its receipt: it can be an earlier death's pile, not the last death's.
+  // The pile the runtime visited is named by its receipt, or else by the chosen point: it can be an earlier death's pile, not the last death's.
   const visited = result.success ? result.data.pickup.recovery?.observedAt : undefined;
-  if (brought.length > 0) context.recoveredPile?.(brought, visited ?? before?.lastDeath?.observedAt);
+  if (brought.length > 0) context.recoveredPile?.(brought, visited ?? chosen?.observedAt ?? before?.lastDeath?.observedAt);
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const picked = stepOf("pick_up_items", outcome,
     () => result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported",
@@ -366,10 +440,59 @@ type HuntStep = Extract<Step, { skill: "hunt" }>;
  */
 async function huntCall(context: SkillContext, mob: string, drop: string, count: number, why: string): Promise<SkillResult> {
   const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
+  if (step.status === "failed" && isNotLoaded(step)) return await huntWalked(context, mob, drop, count, why, step.detail);
   if (step.status === "failed") return await assessHuntFailure(context, drop, mob, step);
   if (step.status !== "done" || step.partly !== true || outcome?.error == null || !isHuntSourceFailure(outcome.error)) return step;
   const assessed = await assessHuntFailure(context, drop, mob, { status: "failed", detail: outcome.error });
   return assessed.status === "failed" ? { status: "done", partly: true, detail: partDoneDetail(assessed.detail) } : step;
+}
+
+/**
+ * A hunt refused as not loaded walks to where its animal was last seen (`huntFarther`), each walk kept as a means fetch's walk is
+ * (`houseScaffoldKeep`); the answer is the last hunt's, with the walks named (plan 2026-12-27-fix-meat-hunts Task 2, spec "Way 1").
+ */
+async function huntWalked(context: SkillContext, mob: string, drop: string, count: number, why: string, refusal: string): Promise<SkillResult> {
+  const start = await context.runtime.status().catch(() => null);
+  // The house's keep is read at the first walk, not before a hunt that walks nowhere.
+  let keep: Promise<WalkKeep> | null = null;
+  const walk: HuntWalkContext = {
+    runtime: context.runtime,
+    signal: context.signal,
+    progress: context.progress,
+    heading: context.heading,
+    walk: async (place, rationale) => {
+      keep ??= houseScaffoldKeep(context);
+      return walkRelaxing(context, await keep, [], (kept) => act(context, "navigate", { x: place.x, z: place.z, near_y: Math.floor(place.y), range: 12, ...walkKeepInput(kept) }, rationale), (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
+    },
+  };
+  let got = `got ${count} ${drop} from ${mob}`;
+  const farther = await huntFarther(walk, { mob, drop, purpose: why, scope: newHuntScope(), refusal: { status: "failed", detail: refusal } }, () => attemptHunt(context, mob, drop, count, why, (detail) => { got = detail; }));
+  if (farther.result === null) return { status: "done", detail: got };
+  const raw = farther.result;
+  if (raw.status !== "failed") return { status: "stopped" };
+  // A part-done hunt stays done even when the stop came during its read of the alternatives (`huntCall`'s rule).
+  const assessed = await assessHuntFailure(context, drop, mob, raw);
+  const named = `${farther.walked}${assessed.status === "failed" ? assessed.detail : raw.detail}`;
+  if (farther.part) return { status: "done", partly: true, detail: partDoneDetail(named) };
+  if (assessed.status !== "failed") return { status: "stopped" };
+  const now = farther.moved && start !== null ? await context.runtime.status().catch(() => null) : null;
+  const note = start !== null && now !== null ? await failedStartNote(context.runtime, start, now, "walk") : "";
+  return { ...assessed, detail: `${named}${note}` };
+}
+
+/**
+ * One `collect_mob_drop` sent by the walks of a refused hunt: its result (null: the drop was got, and `onGot` takes the step's words,
+ * with what came after it) and whether some of it was got.
+ */
+async function attemptHunt(context: SkillContext, mob: string, drop: string, count: number, why: string, onGot: (detail: string) => void): Promise<HuntAttempt> {
+  const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
+  if (step.status === "stopped") return { result: { status: "stopped" }, part: false };
+  if (step.status === "done" && step.partly !== true) {
+    onGot(step.detail);
+    return { result: null, part: false };
+  }
+  const detail = outcome?.error ?? (step.status === "failed" ? step.detail : "");
+  return { result: { status: "failed", detail }, part: step.status === "done" };
 }
 
 /** The result of a hunt for an item the mob does not drop but its raw drop smelts into; null when the hunt goes as asked (item dropped, nothing read, no smelting known). */

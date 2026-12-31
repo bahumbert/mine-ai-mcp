@@ -20,6 +20,12 @@ function noteBotBeforeFirstTimePacket(username: string) {
 
 const request = { note: "Bring a bucket", context: "Found lava while looking for iron." };
 
+test("a note over 4,000 characters, or a context over 20,000, is refused with the words that say how to shorten it; exactly 4,000 and 20,000 are accepted", () => {
+  assert.equal(parseNoteSaveRequest({ note: "n".repeat(4000), context: "c".repeat(20000) }).note.length, 4000);
+  assert.throws(() => parseNoteSaveRequest({ note: "n".repeat(4001), context: "why" }), /note holds at most 4000 characters: save it as shorter notes/u);
+  assert.throws(() => parseNoteSaveRequest({ note: "fact", context: "c".repeat(20001) }), /context holds at most 20000 characters: shorten it/u);
+});
+
 test("note contracts require meaningful text and a positive integer count", () => {
   assert.deepEqual(parseNoteSaveRequest({ note: "  A fact  ", context: "  Why  " }), {
     note: "A fact",

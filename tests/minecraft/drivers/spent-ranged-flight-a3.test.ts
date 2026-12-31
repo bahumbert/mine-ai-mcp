@@ -1,5 +1,6 @@
-// Run the spent-ranged-flight driver on the fake bot, both arms at 20 and 10 tps: the pass path arrives, each failing check
-// ends with its own result, and the observer, listeners and timers are released. The judge functions are read on literal receipts.
+// Run the spent-ranged-flight driver on the fake bot, each arm at 20 and 10 tps: the pass path arrives, each failing check
+// ends with its own result, and the observer, listeners, timers and forced chunks are released. The judge functions are read
+// on literal receipts.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadScenario } from "mine-labs";
@@ -13,7 +14,7 @@ import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts
 import type { ScenarioCall } from "../scenario.ts";
 import { chainProof, claimsOf, run } from "./spent-ranged-flight-a3.ts";
 
-type Arm = "cover" | "fallback";
+type Arm = "cover" | "fallback" | "return";
 const SCENE = (arm: Arm) => `tests/minecraft/scenarios/combat/spent-ranged-flight-a3-${arm}.yaml`;
 const FIRST = "[HOSTILE_CONTACT] evade response for skeleton#7 at 8,-60,0 (8.2 blocks) (hurt: health is below the engagement minimum).";
 const SECOND = "[HOSTILE_CONTACT] evade response for skeleton#7 at -41,-60,0 (14.9 blocks) (second_flight: the first flight ran out of time; one more before contact defence).";
@@ -70,6 +71,34 @@ test("a flight in another cell is that cell's first flight; a flight in the cell
   assert.equal(chainProof(located(...first, ...still), "fallback"), "red", "a second flight with no movement");
 });
 
+/** One flight claimed in `from` that runs out of its clock in `to`, with the reason its decision gave. */
+const spentFlight = (from: string, to: string, reason: string) =>
+  [[from, decision("evade", reason)], [from, claim("evade")], [to, flightEnd("clock", "ticks")]] as const;
+/** A first flight from A, the second from B that settles in C, and the stand-down there. */
+const CHAIN = [...spentFlight("A", "B", FIRST), ...spentFlight("B", "C", SECOND), ["C", standDown]] as const;
+
+test("one second flight from the start cell right after the spent second flight is no third flight; two are", () => {
+  const atStart = [...spentFlight("A", "D", SECOND), ["D", standDown]] as const;
+  assert.equal(chainProof(located(...CHAIN, ...atStart), "fallback"), "green");
+  const again = [...spentFlight("A", "E", SECOND), ["E", standDown]] as const;
+  assert.equal(chainProof(located(...CHAIN, ...atStart, ...again), "fallback"), "red", "a second flight from the start cell twice");
+});
+
+test("the return chain needs one first and one second flight from the start cell and a stand-down there", () => {
+  const back = [...spentFlight("A", "D", SECOND), ["D", standDown]] as const;
+  const stoodDownAtStart = ["A", standDown] as const;
+  assert.equal(chainProof(located(...CHAIN, ...back, stoodDownAtStart), "return"), "green");
+  // A shooter that walked into reach is defended against instead: no third flight either.
+  assert.equal(chainProof(located(...CHAIN, ...back, ["A", decision("fight", "[HOSTILE_CONTACT] fight response")]), "return"), "green");
+  assert.equal(chainProof(located(...CHAIN, ...back, ["A", decision("evade", SECOND)]), "return"), "red", "an evade decided in the start cell");
+  const firstAgain = [...spentFlight("A", "D", FIRST), ...spentFlight("D", "E", SECOND), ["E", standDown]] as const;
+  assert.equal(chainProof(located(...CHAIN, ...firstAgain, stoodDownAtStart), "return"), "red", "a second first flight from the start cell");
+  assert.equal(chainProof(located(...CHAIN, ...back, ...spentFlight("A", "E", FIRST), stoodDownAtStart), "return"), "red",
+    "a third flight from the start cell");
+  assert.equal(chainProof(located(...CHAIN, ...back), "return"), "red", "no stand-down back in the start cell");
+  assert.equal(chainProof(located(...CHAIN), "return"), "red", "the body never came back to the start cell");
+});
+
 test("the cover chain needs the cover hide after the spent flight and a closed shell", () => {
   const spent = [decision("evade", FIRST), claim("evade"), flightEnd("route_completed")];
   assert.equal(chainProof(events(...spent, decision("hide", COVER), claim("hide")), "cover", true), "green");
@@ -85,7 +114,7 @@ test("a claim takes its response from the claim receipt and its reason from the 
 });
 
 /** `pass` is the flow the driver must complete; the others each break one check, with the proof or message that ends on. */
-type Shape = "pass" | "never_claimed" | "no_second_flight" | "no_shell" | "shell_not_on_server" | "busy_forever" | "successor_hangs" | "cancel_rejects" | "death" | "no_observer" | "stall";
+type Shape = "pass" | "never_claimed" | "no_second_flight" | "no_shell" | "shell_not_on_server" | "busy_forever" | "successor_hangs" | "cancel_rejects" | "death" | "no_observer" | "stall" | "first_again_at_start" | "shooter_never_arrives" | "start_never_loads";
 
 /** Settle the driver's run, then let a minute pass: what it left pending or sent after it returned. */
 async function settleAndWatch(clock: ReturnType<typeof createFakeClock>, running: Promise<unknown>, ms: number, commands: readonly string[]) {
@@ -96,32 +125,46 @@ async function settleAndWatch(clock: ReturnType<typeof createFakeClock>, running
   return { settled, after: { pendingChanged: clock.pendingGlobalTimers() !== pending, sentLater: commands.length - sent } };
 }
 
-/** Drive one arm's driver on a fake bot at one server rate, with the receipts the real host would send. */
-async function drive(arm: Arm, rate: number, shape: Shape, offset = { x: 0, z: 0 }) {
-  const scenario = await loadScenario(SCENE(arm));
-  const clock = createFakeClock({ mode: "mocked" });
-  const arena = arenaFrame(offset);
-  const h = createFakeBot({ clock, position: new Vec3(0.5 + offset.x, -60, 0.5 + offset.z), health: arm === "cover" ? 14 : 4, food: 4,
-    groundY: -61, server: { ticksPerSecond: rate } });
-  using _timers = clock.install();
+/**
+ * Answer the driver's commands as the server and the reflex would, sending each receipt. Returns the commands it sent and,
+ * for each teleport back to the start cell, the ticks passed since the latest claim.
+ */
+function fakeChat(h: ReturnType<typeof createFakeBot>, arm: Arm, shape: Shape, send: (...receipts: SurvivalReceipt[]) => void) {
   const commands: string[] = [];
-  let observer: ((value: SurvivalReceipt) => void) | undefined;
-  let unsubscribes = 0;
-  let busyAnswers = 0;
-  let cancels = 0;
+  const quietBeforeReturn: number[] = [];
+  let claimedAt = 0;
   let lastQuery = "";
   const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(h.bot.version);
-  const send = (...receipts: SurvivalReceipt[]) => { for (const value of receipts) observer?.(value); };
   const closeShell = () => {
     const feet = h.bot.entity.position.floored();
     for (const cell of protectionShell(feet, [feet])) h.world.setCell(cell, "stone");
   };
   // Each flight carries the body one block west: its outcome arrives in another cell than its claim.
-  const flight = (...started: SurvivalReceipt[]) => { send(...started); h.bot.entity.position.translate(-1, 0, 0); send(flightEnd("clock", "ticks")); };
+  const flight = (...started: SurvivalReceipt[]) => {
+    claimedAt = h.bot.time.age;
+    send(...started);
+    h.bot.entity.position.translate(-1, 0, 0);
+    send(flightEnd("clock", "ticks"));
+  };
+  // The return arm's teleports: each arrival on the start cell (where the first flight was claimed) gets what the reflex
+  // answers there, the start cell's second flight first and its stand-down after.
+  let start: Vec3 | undefined;
+  let returns = 0;
+  const teleport = (to: Vec3) => {
+    h.bot.entity.position.set(to.x, to.y, to.z);
+    if (!start || !to.equals(start)) return;
+    quietBeforeReturn.push(h.bot.time.age - claimedAt);
+    if (++returns > 1) { send(standDown); return; }
+    flight(decision("evade", shape === "first_again_at_start" ? FIRST : SECOND), claim("evade"));
+    if (shape === "first_again_at_start") flight(decision("evade", SECOND), claim("evade"));
+    send(standDown);
+  };
   h.bot.chat = command => {
     commands.push(command);
+    if (command.startsWith("/tp @s ")) teleport(new Vec3(...command.slice("/tp @s ".length).split(" ").map(Number) as [number, number, number]));
     if (command.startsWith("/execute store success")) lastQuery = command;
     if (command.startsWith("/summon minecraft:skeleton") && shape !== "never_claimed") {
+      start = h.bot.entity.position.clone();
       flight(decision("evade", FIRST), claim("evade"));
       if (shape === "death") h.bot.emit("death");
       if (arm === "cover") {
@@ -139,6 +182,26 @@ async function drive(arm: Arm, rate: number, shape: Shape, offset = { x: 0, z: 0
     const answer = shape === "shell_not_on_server" && lastQuery.includes("unless block") ? 0 : 1;
     h.server.answer(() => h.bot.emit("messagestr", `${text}${answer}`, "system", new ChatMessage("reply")));
   };
+  return { commands, quietBeforeReturn };
+}
+
+/** Drive one arm's driver on a fake bot at one server rate, with the receipts the real host would send. */
+async function drive(arm: Arm, rate: number, shape: Shape, offset = { x: 0, z: 0 }) {
+  const scenario = await loadScenario(SCENE(arm));
+  const clock = createFakeClock({ mode: "mocked" });
+  const arena = arenaFrame(offset);
+  // The return arm's shooter stands at its post beside the start cell, one block west of the spawn.
+  const h = createFakeBot({ clock, position: new Vec3(0.5 + offset.x, -60, 0.5 + offset.z), health: arm === "cover" ? 14 : 4, food: 4,
+    groundY: -61, server: { ticksPerSecond: rate },
+    ...(shape === "start_never_loads" && { loadedColumns: [] }),
+    ...(arm === "return" && shape !== "shooter_never_arrives" &&
+      { entities: { 7: { name: "skeleton", kind: "Hostile mobs", position: new Vec3(4.5 + offset.x, -60, 0.5 + offset.z) } } }) });
+  using _timers = clock.install();
+  let observer: ((value: SurvivalReceipt) => void) | undefined;
+  let unsubscribes = 0;
+  let busyAnswers = 0;
+  let cancels = 0;
+  const { commands, quietBeforeReturn } = fakeChat(h, arm, shape, (...receipts) => { for (const value of receipts) observer?.(value); });
   const result = (action: string): ScenarioCall => ({ action, durationMs: 0, summary: action, result: { status: "succeeded" } }) as ScenarioCall;
   const navigated: number[][] = [];
   let endForeground: ((value: ScenarioCall) => void) | undefined;
@@ -173,25 +236,37 @@ async function drive(arm: Arm, rate: number, shape: Shape, offset = { x: 0, z: 0
   } };
   const added = listenersAddedSince(h.bot);
   const { settled, after } = await settleAndWatch(clock, run(context), (scenario.goal.timeout ?? 120) * 1000 * 20 / rate, commands);
-  return { settled, commands, navigated, busyAnswers, cancels, unsubscribes, addedDeath: added("death"), addedMessage: added("messagestr"), after };
+  const forced = (verb: "add" | "remove") => commands.filter(command => command.startsWith(`/forceload ${verb} `)).length;
+  return { settled, commands, quietBeforeReturn, forced: { added: forced("add"), removed: forced("remove") }, navigated, busyAnswers, cancels,
+    unsubscribes, addedDeath: added("death"), addedMessage: added("messagestr"), after };
 }
 
 const BROKEN: readonly { shape: Shape; arms: readonly Arm[]; proof?: string; error?: RegExp; cancelled?: number }[] = [
-  { shape: "never_claimed", arms: ["cover", "fallback"], proof: "red" },
+  { shape: "never_claimed", arms: ["cover", "fallback", "return"], proof: "red" },
+  { shape: "first_again_at_start", arms: ["return"], proof: "red" },
   { shape: "no_second_flight", arms: ["fallback"], proof: "red" },
   { shape: "no_shell", arms: ["cover"], proof: "red" },
   { shape: "shell_not_on_server", arms: ["cover"], proof: "red" },
   { shape: "successor_hangs", arms: ["cover", "fallback"], proof: "green", cancelled: 2 },
   { shape: "cancel_rejects", arms: ["cover", "fallback"], error: /cancel refused/u },
-  { shape: "death", arms: ["cover"], proof: "died" },
+  { shape: "death", arms: ["cover", "return"], proof: "died" },
   { shape: "no_observer", arms: ["cover"], error: /receipt observation required/u },
-  { shape: "stall", arms: ["cover"], error: /stalled/u },
+  { shape: "stall", arms: ["cover", "return"], error: /stalled/u },
+  { shape: "shooter_never_arrives", arms: ["return"], error: /did not arrive/u },
+  { shape: "start_never_loads", arms: ["return"], error: /did not arrive/u },
 ];
 
 for (const rate of [20, 10]) {
-  for (const arm of ["cover", "fallback"] as const) {
+  for (const arm of ["cover", "fallback", "return"] as const) {
     test(`spent ranged flight driver passes the ${arm} arm and arrives after the threat clears at ${rate} tps`, async () => {
-      const { settled, commands, navigated, unsubscribes, addedDeath, addedMessage, after } = await drive(arm, rate, "pass");
+      const { settled, commands, quietBeforeReturn, forced, navigated, cancels, unsubscribes, addedDeath, addedMessage, after } =
+        await drive(arm, rate, "pass");
+      if (arm === "return") {
+        assert.equal(cancels, 1, "the walk is cancelled before the shooter exists");
+        assert.deepEqual(forced, { added: 1, removed: 1 }, "the start area was not held and released");
+        assert.equal(quietBeforeReturn.length, 2);
+        assert.ok(quietBeforeReturn.every(ticks => ticks >= 40), `teleported back ${quietBeforeReturn} ticks after a claim`);
+      }
       if ("error" in settled) throw settled.error;
       const value = settled.value as { status: string; detail: string };
       const detail = JSON.parse(value.detail) as { proof: string; arrived: boolean; sealed: boolean };
@@ -223,6 +298,7 @@ for (const rate of [20, 10]) {
           assert.equal((JSON.parse(value.detail) as { proof: string }).proof, proof);
           if (cancelled) assert.equal(run.cancels, cancelled, "a successor still running at its bound was not cancelled");
         }
+        assert.equal(run.forced.removed, run.forced.added, "a forced start area outlived the driver");
         assert.equal(run.addedDeath, 0, "the driver left a death listener on the bot");
         assert.equal(run.addedMessage, 0, "the driver left a messagestr listener on the bot");
         assert.equal(run.after.sentLater, 0, "the driver sent a command after it returned");

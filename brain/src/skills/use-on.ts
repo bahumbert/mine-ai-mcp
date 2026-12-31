@@ -4,6 +4,7 @@ import { useOnAnimalsOutcomes, useOnAnimalsResultSchema, type UseOnAnimalsReceip
 import type { Step } from "../actions.ts";
 import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
+import { homeHereIn, setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { penStep } from "./pen-note.ts";
@@ -83,5 +84,20 @@ export async function useOn(context: SkillContext, step: Extract<Step, { skill: 
   if (receipt !== null && receipt.gained.length > 0) context.rememberAnimalUse?.({ animal: step.animal, item: step.item, gained: receipt.gained });
   const result = resultOf("use_on_animals", outcome, receipt === null ? `used ${step.item} on ${step.animal}` : describeReceipt(receipt));
   if (result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`
-  return await afterPenCall(context, { end: endOf(outcome), sent: own, notChecked: penNotChecked }, result);
+  return await afterPenCall(context, { end: endOf(outcome), sent: own, notChecked: penNotChecked }, await withSetDownWords(context, step.item, result));
+}
+
+type DoneOrFailed = Extract<SkillResult, { status: "done" | "failed" }>;
+
+/**
+ * A failed use of a carried item of a kind no step sets down says how it is set down (set-down-words.ts): the words follow the
+ * refusal's text and replace none of it.
+ */
+async function withSetDownWords(context: SkillContext, item: string, result: DoneOrFailed): Promise<DoneOrFailed> {
+  if (result.status !== "failed") return result;
+  // Read after the use: a read that fails keeps the refusal as it is, so the pen's gates are still checked after it (pen-visit.ts).
+  const after = await context.runtime.status().catch(() => null);
+  if (after === null) return result;
+  const words = setDownWordsFor(after.inventory.filter((stack) => stack.name === item), homeHereIn(context.home?.() ?? null, after.dimension));
+  return words === null ? result : { ...result, detail: `${result.detail}; ${words}` };
 }

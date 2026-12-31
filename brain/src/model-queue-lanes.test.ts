@@ -73,9 +73,7 @@ test("two bot chat calls with no work: the second is held with two slots idle; a
   assert.equal(queue.waiting(), 1);
 });
 
-test("freeFor is false while a bot chat call runs or waits, true with two shared calls running and none; freeWithin times out while a bot chat call holds the lane", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
+test("freeFor is false while a bot chat call runs or waits, true with two shared calls running and none", async () => {
   const { queue, model } = lanes(3, 1);
   assert.equal(queue.freeFor("ada"), true, "nothing runs");
   void work(model, "w1");
@@ -83,14 +81,11 @@ test("freeFor is false while a bot chat call runs or waits, true with two shared
   assert.equal(queue.freeFor("ada"), true, "two shared calls run, no chat call: the bot chat lane is free");
   void botChat(model, "c1");
   assert.equal(queue.freeFor("ada"), false, "a bot chat call runs");
-  assert.equal(await clock.settle(queue.freeWithin("ada", 50, signal), 50), false, "a bot chat call holds the lane until the time-out");
   void botChat(model, "c2");
   assert.equal(queue.waiting(), 1, "every slot is busy, so the second bot chat call waits");
 });
 
-test("freeWithin waits for a held bot chat call; aborting it resolves true with no call ending", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
+test("freeFor is false while a bot chat call is held; aborting it makes it true with no call ending", async () => {
   const { queue, model } = lanes(3, 1);
   void work(model, "w1");
   void work(model, "w2");
@@ -98,14 +93,10 @@ test("freeWithin waits for a held bot chat call; aborting it resolves true with 
   const abort = new AbortController();
   const held = botChat(model, "c1", { signal: abort.signal });
   assert.equal(queue.waiting(), 1, "every slot is busy, so the bot chat call is held");
-  let result: boolean | undefined;
-  const waited = queue.freeWithin("ada", 5_000, signal).then((value) => { result = value; });
-  await tick();
-  assert.equal(result, undefined, "freeWithin waits while the held call is there");
+  assert.equal(queue.freeFor("ada"), false, "a held bot chat call keeps the lane");
   abort.abort(new Error("stopped"));
   await assert.rejects(held, /stopped/u);
-  await waited;
-  assert.equal(result, true, "the held call left the queue, so the lane is free");
+  assert.equal(queue.freeFor("ada"), true, "the held call left the queue, so the lane is free");
   assert.equal(queue.inFlight(), 3, "no call ended: the three running calls still run");
 });
 
@@ -429,21 +420,18 @@ test("with work in its own two slots only, a person's line takes back the bot ch
   void work(model, "w1");
   void work(model, "w2");
   const chat = botChat(model, "c1");
-  let result: boolean | undefined;
-  const waited = queue.freeWithin("ada", 5_000, signal).then((value) => { result = value; });
   const line = person(model, "p");
   await clock.advance(0);
   assert.deepEqual(fake.entered, ["w1", "w2", "c1", "p"]);
   assert.equal(queue.waiting(), 1, "c1 is back in line");
-  assert.equal(result, undefined, "c1 is only back in line: the lane is not free");
+  assert.equal(queue.freeFor("ada"), false, "c1 is only back in line: the lane is not free");
   fake.settle(3);
   await line;
   await clock.advance(0);
   assert.equal(fake.entered.at(-1), "c1");
   fake.settle(4);
   await chat;
-  await waited;
-  assert.equal(result, true);
+  assert.equal(queue.freeFor("ada"), true);
 });
 
 test("at a release, a bot chat call over the cap stays held and runs when the cap has room", async () => {

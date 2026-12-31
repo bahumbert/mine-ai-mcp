@@ -11,7 +11,7 @@ import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioCall } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
-import { buildInput, partInputs } from "./template-build.ts";
+import { buildInput, partInputs } from "./template-build-shared.ts";
 
 const inputSchema = z.record(z.string(), z.unknown());
 /** A block cell in the lane's world coordinates (a claim check's cells are parsed into the lane by `arenaCell`). */

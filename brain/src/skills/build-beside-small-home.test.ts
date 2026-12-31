@@ -31,7 +31,7 @@ test("a site over a normal house of hers and over her small home is still told a
   runtime.areas.push({ regionId: 90, label: "small medieval house", owner: "Ayla", min: { x: 7, y: 63, z: 2 }, max: { x: 17, y: 72, z: 12 } });
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL_HOUSE };
   const refusal = failed(await runStep({ ...NORMAL, x: 6, y: 64, z: 2 }, fresh(context)));
-  assert.match(refusal, /#90 'small medieval house' \(yours: the house you built there\)/u);
+  assert.match(refusal, /#90 "small medieval house" \(yours: the house you built there\)/u);
   assert.doesNotMatch(refusal, CLEAR_SITE);
 });
 

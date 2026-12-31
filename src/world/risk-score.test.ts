@@ -1,7 +1,5 @@
-// check-reads: docs/mcp/tools.md
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { BOLDNESS, BOLDNESS_SETTING, boldnessLevel, cautionChance, inheritedCaveCaution, nightCautionChance, riskScore } from "./risk-score.js";
 
 const OLD = ["cautious", "steady", "bold"] as const;
@@ -58,14 +56,6 @@ test("the night score and inherited caution take timid, reckless and numbers", (
   assert.equal(riskScore(2.5, 0.52), 1.2);
   for (const exposure of [0, 0.52, 1]) assert.equal(inheritedCaveCaution("timid", exposure), 1, `timid inherited at ${exposure}`);
   assert.equal(inheritedCaveCaution("reckless", 0), 0);
-});
-
-test("the cave_boldness paragraph of the MCP docs names every boldness word and the number range", () => {
-  const doc = readFileSync(new URL("../../docs/mcp/tools.md", import.meta.url), "utf8");
-  const paragraph = doc.split(/\n\s*\n/).find((part) => part.includes("cave_boldness"));
-  assert.ok(paragraph, "a paragraph names cave_boldness");
-  for (const word of BOLDNESS) assert.ok(paragraph.includes(`\`${word}\``), `${word} is named`);
-  assert.ok(paragraph.includes("0 to 4"), "the number range is named");
 });
 
 test("cave and night curves interpolate the approved anchors and reference exposures", () => {

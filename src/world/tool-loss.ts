@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { harvestToolsOf } from "./block-kind.js";
 import { familyIndexOf, type ItemFamily } from "./item-families.js";
 import { equipmentClass, rankedItem, snapshotTools, type EquipmentClass, type ToolSnapshotEntry } from "./tool-tiers.js";
 
@@ -24,8 +25,13 @@ export interface ToolTierLoss {
  * breaking beside a better one, is no loss; a loss with a spare of the class carried names it as `remaining`.
  * By default the first loss aborts at the navigator/process safe boundary. Continuing observers record each downgrade
  * against the last observed loss without aborting, so a walk can go on with the tools it still carries.
+ * `passes` lets a caller accept a loss it does not need to stop for: a passed loss is recorded and watching goes on
+ * against the new best tool, and the first loss that does not pass aborts.
  */
-export function observeToolTierLoss(bot: Bot, options: { readonly continuing?: boolean } = {}): {
+export function observeToolTierLoss(bot: Bot, options: {
+  readonly continuing?: boolean;
+  readonly passes?: (loss: ToolTierLoss) => boolean;
+} = {}): {
   signal: AbortSignal;
   loss: () => ToolTierLoss | null;
   losses: () => readonly ToolTierLoss[];
@@ -39,7 +45,7 @@ export function observeToolTierLoss(bot: Bot, options: { readonly continuing?: b
   let inspectionScheduled = false;
   let closed = false;
   const inspect = () => {
-    if (closed || (!options.continuing && losses.length > 0)) return;
+    if (closed || controller.signal.aborted) return;
     const current = new Map(snapshotTools(bot).tools.map((entry) => [entry.class, entry]));
     const index = familyIndexOf(bot);
     for (const kind of relevant) {
@@ -50,9 +56,10 @@ export function observeToolTierLoss(bot: Bot, options: { readonly continuing?: b
       const position = bot.entity?.position?.floored?.() ?? bot.entity?.position ?? { x: 0, y: 0, z: 0 };
       const remaining = now.item ? `${now.item} remains` : `no ${kind} remains`;
       const reason = `[TOOL_TIER_LOST] ${before.item} was lost at ${position.x},${position.y},${position.z}; family: ${kind}; ${remaining}.`;
-      losses.push({ class: kind, before, now, remaining: now.item, reason });
+      const loss: ToolTierLoss = { class: kind, before, now, remaining: now.item, reason };
+      losses.push(loss);
       initial.set(kind, now);
-      if (!options.continuing) {
+      if (!options.continuing && !(options.passes?.(loss) ?? false)) {
         controller.abort(reason);
         return;
       }
@@ -85,4 +92,15 @@ export function observeToolTierLoss(bot: Bot, options: { readonly continuing?: b
       bot.off?.("heldItemChanged", scheduleInspect);
     },
   };
+}
+
+/**
+ * The `passes` of a collection with `on_tool_loss` `stop` (other values: no loss passes): a loss passes while a tool of
+ * its class remains and no block of the request needs a tool to harvest (dirt, not stone). A request of a block that
+ * needs a tool stops at its first loss, as before.
+ */
+export function toolLossPasses(bot: Bot, onToolLoss: string, blockNames: Iterable<string>): (loss: ToolTierLoss) => boolean {
+  if (onToolLoss !== "stop") return () => false;
+  const toolGated = [...blockNames].some((name) => harvestToolsOf(bot, name).length > 0);
+  return (loss) => loss.remaining !== null && !toolGated;
 }

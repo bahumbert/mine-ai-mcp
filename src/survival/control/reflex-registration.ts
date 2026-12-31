@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import { isDeepStrictEqual } from "node:util";
 import { BodyAbort, type BodyAbortCause } from "../../session/abort.js";
 import type { ActionRunner } from "../../session/action-runner.js";
-import type { Answered, Facts, TemporalPremise } from "../state/answered.js";
+import type { Answered, AnsweredEntry, AnsweredScope, Facts, TemporalPremise } from "../state/answered.js";
 import {
   type DangerObservation,
   type HeldThreatEnd,
@@ -49,6 +49,8 @@ interface ClaimRun<Response> {
   readonly world: number;
   readonly limits: ReflexLimits;
   readonly progress: ReflexProgress;
+  /** The start scope the response declared, built before the body moved; null when none. */
+  readonly start: AnsweredScope | null;
   interrupted: { action: string; startedAt: string } | null;
   signal: AbortSignal | null;
 }
@@ -261,6 +263,7 @@ export class ReflexRegistration<Danger, Response, Outcome> implements Registered
     this.#active = active;
     const limits = definition.limits(response);
     const progress = new ReflexProgress();
+    const start = definition.startScope?.(response) ?? null;
     const run: ClaimRun<Response> = {
       response,
       decisionFacts,
@@ -268,6 +271,7 @@ export class ReflexRegistration<Danger, Response, Outcome> implements Registered
       world: host.world(),
       limits,
       progress,
+      start,
       interrupted: null,
       signal: null,
     };
@@ -375,12 +379,7 @@ export class ReflexRegistration<Danger, Response, Outcome> implements Registered
     // Movement or construction can change the attempted arrangement.
     // Remember the settled scope, including its identity, so an evade
     // cannot buy another full attempt just by moving before it fails.
-    if (failure)
-      host.answered.remember(
-        definition.facts(run.response),
-        failure,
-        definition.temporal?.(outcome) ?? this.#retryTemporal(failure.why),
-      );
+    if (failure) this.#rememberFailure(run, failure, definition.temporal?.(outcome) ?? this.#retryTemporal(failure.why));
     if (limit) this.#standDown(run, limit);
     definition.settled?.(run.response, outcome, run.interrupted);
     host.publish({
@@ -418,8 +417,7 @@ export class ReflexRegistration<Danger, Response, Outcome> implements Registered
       return;
     }
     // An exception is evidence of an execution failure, never proof that geometry is impossible.
-    if (!cancelled)
-      host.answered.remember(definition.facts(run.response), { kind: "execution_failed", why }, this.#retryTemporal(why));
+    if (!cancelled) this.#rememberFailure(run, { kind: "execution_failed", why }, this.#retryTemporal(why));
     host.publish({
       kind: "outcome",
       reflex: definition.name,
@@ -430,6 +428,16 @@ export class ReflexRegistration<Danger, Response, Outcome> implements Registered
         why,
       },
     });
+  }
+
+  /**
+   * A settled failure is remembered under the scope the response settled in, and also under its start scope when the
+   * body moved to another one: the cell it began in stays answered with the same failure and premise.
+   */
+  #rememberFailure(run: ClaimRun<Response>, failure: AnsweredEntry["failure"], temporal: TemporalPremise | null): void {
+    const settled = this.definition.facts(run.response);
+    this.host.answered.remember(settled, failure, temporal);
+    if (run.start && run.start.scope !== settled.scope) this.host.answered.remember(run.start, failure, temporal);
   }
 
   #limitOutcome(run: ClaimRun<Response>, limit: ReflexLimitCause): Facts {

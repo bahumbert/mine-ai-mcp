@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { StepRecord } from "./mind.ts";
 import { Misses } from "./agent/searches.ts";
+import { heldDropLead } from "./skills/held-drop.ts";
 import type { ExploreOutcome } from "./skills.ts";
 import { failureClass, loopVerdict, type LoopState } from "./step-loop-rules.ts";
 
@@ -23,6 +24,13 @@ test("the same step failing the same way in a row ends the objective", () => {
   const lost = failed("collect 5 birch_log", "no birch_log within 64 blocks");
   assert.equal(verdictOf(stateAfter([lost, lost])), null);
   assert.equal(verdictOf(stateAfter([lost, lost, lost])), "collect 5 birch_log failed the same way 3 times in a row: no birch_log within 64 blocks");
+});
+
+// Plan 2026-12-27-fix-stuck-bots Task 5: the lead a held go_to puts before its detail differs only in numbers from walk to walk.
+test("three held walks that differ only in numbers still end the objective", () => {
+  const lead = (blocks: number, damage: number, health: number) => heldDropLead({ blocks, damage, health, criticalHealth: 6, takeable: true, carried: `No block carried to build with. In reach for collect_block: ${blocks} oak_log (nearest ${blocks} 63 0).` }, false);
+  const walks = [lead(6, 3, 20), lead(7, 4, 19.5), lead(8, 5, 18)].map((words) => failed("go to -6 63 0", `${words}[NAVIGATION_STOPPED] Pathfinder stopped: no path.`));
+  assert.match(verdictOf(stateAfter(walks), "go_to") ?? "", /^go to -6 63 0 failed the same way 3 times: You are held here: /u);
 });
 
 test("the same step done in a row with the inventory unchanged changed nothing; with it changing, it is the same step not reaching the objective", () => {

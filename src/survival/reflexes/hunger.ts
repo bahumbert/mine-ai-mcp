@@ -4,11 +4,10 @@ import type { CombatController } from "../control/combat/contract.js";
 import type { ReflexLimits } from "../control/contract.js";
 import type { ReflexDriver } from "../control/driver.js";
 import { fallsUnder, risesOver, watchBodyTicks } from "../control/reflex-progress.js";
-import { selectPolicyFood } from "../perception/food.js";
+import { rawMealAllowed, selectPolicyFood } from "../perception/food.js";
 import { BodyAbort } from "../../session/abort.js";
 import { isRawFood } from "../../world/food.js";
 import { familyIndexOf } from "../../world/item-families.js";
-import { rawFoodPermitted } from "../policy/food.js";
 import type { SurvivalPolicyState } from "../state/survival-policy.js";
 import { decideHungerResponse, needsFood } from "../policy/environment.js";
 
@@ -86,7 +85,7 @@ export function attachHungerReflex(
     progress: (food, mark) => mealProgress(bot, food, mark),
     act: async (food, signal) => {
       // A policy edit can land after sensing but before body admission.
-      if (isRaw(food) && !rawFoodPermitted(policy.food.raw, { health: bot.health, hunger: bot.food }).permitted)
+      if (isRaw(food) && !rawMealAllowed(bot, policy.food, food))
         throw new BodyAbort({ kind: "policy_changed", revision: policy.snapshot().revision }, "Food policy revoked this meal.");
       const hungerBefore = bot.food;
       const saturationBefore = bot.foodSaturation;
@@ -113,7 +112,7 @@ export function attachHungerReflex(
   });
   const unsubscribe = policy.onChange(async (snapshot) => {
     if (activeFood === null || !isRaw(activeFood)) return;
-    if (rawFoodPermitted(policy.food.raw, { health: bot.health, hunger: bot.food }).permitted) return;
+    if (rawMealAllowed(bot, policy.food, activeFood)) return;
     await driver.cancel(HUNGER_REFLEX,
       new BodyAbort({ kind: "policy_changed", revision: snapshot.revision }, "Food policy revoked this meal."));
   });

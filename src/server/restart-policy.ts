@@ -13,6 +13,16 @@ export type RestartDecision =
   | { readonly kind: "give_up"; readonly of: number; readonly streak: RestartStreak };
 
 /**
+ * The streak a failure at `failedAt` counts from: a runtime that stayed ready for `healthyMs` before it starts a new
+ * streak. Called at each failure, and at a lost connection, which must settle the streak before the reconnect's
+ * `ready` overwrites `readyAt`.
+ */
+export function streakAt(streak: RestartStreak, failedAt: number, healthyMs: number): RestartStreak {
+  const played = streak.readyAt !== null && failedAt - streak.readyAt >= healthyMs;
+  return played ? NO_STREAK : streak;
+}
+
+/**
  * What to do with a runtime that failed at `failedAt` (monotonic ms, the clock of `readyAt`): start again after the
  * delay range of its attempt, or give up once `settings.attempts` attempts failed in a row. A runtime that stayed
  * ready for `healthyMs` before this failure starts a new streak. `random` is `Math.random`, injected for tests.
@@ -23,8 +33,7 @@ export function decideRestart(
   settings: RestartSettings,
   random: () => number,
 ): RestartDecision {
-  const played = streak.readyAt !== null && failedAt - streak.readyAt >= settings.healthyMs;
-  const current = played ? NO_STREAK : streak;
+  const current = streakAt(streak, failedAt, settings.healthyMs);
   if (current.attempts >= settings.attempts) return { kind: "give_up", of: settings.attempts, streak: current };
   const attempt = current.attempts + 1;
   const { minMs, maxMs } = settings.delays[Math.min(attempt, settings.delays.length) - 1]!;

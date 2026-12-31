@@ -1,10 +1,12 @@
 // One bot = one host process and one brain process, started and stopped together (spec D3).
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appEntry } from "./paths.ts";
 import { findPersona, listPersonas, type PersonaEntry } from "./personas.ts";
 import { isPersonaId, settingsPath } from "./settings.ts";
-import { isStopRequested, logFile, waitUntilReady, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
+import { isStopRequested, logFile, otherAgentsFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
+import { watchBotConnection } from "./stack-connection.ts";
+
+export { writeOtherAgents };
 
 const HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 const BOT_STOP_TIMEOUT_MS = 10_000;
@@ -14,7 +16,6 @@ export type BotOutcome =
   | { readonly ok: false; readonly reason: "unknown-persona" | "not-ready" | "already-running" | "not-running" | "failed"; readonly message: string };
 
 const personasFolder = (state: StackState): string => join(state.root, "personas");
-const otherAgentsFile = (state: StackState): string => join(state.root, "run", "other-agents.json");
 
 /**
  * The personas a bot can start from: a file whose id the settings refuse (a hidden file, a folder part) is none, so a bot
@@ -31,31 +32,6 @@ function findStartablePersona(state: StackState, name: string): PersonaEntry | n
 
 function unknownPersona(state: StackState, name: string): BotOutcome {
   return { ok: false, reason: "unknown-persona", message: `No persona "${name}": no file in ${personasFolder(state)} has that id or username. A persona file is <id>.json holding a "username" of 1 to 16 letters, digits or underscores; its id must not start with a dot.` };
-}
-
-/** Failed writes already said: a failed state is said once, and a write that works makes the next failure news again. */
-const writeFailureSaid = new WeakSet<StackState>();
-
-/**
- * Writes `<root>/run/other-agents.json` `{ "usernames": [...] }` (temporary file, then rename) for the brains
- * (`--other-agents-file`): the bots starting, running or stopping, plus the listener while it is joined. Called on every
- * bot status change; a brain re-reads the file, so two bots never answer each other. A failed write is said to the
- * player once, never thrown: running brains keep their last list, a brain started since has none.
- */
-export function writeOtherAgents(state: StackState, listenerName: string | null = state.listenerJoined): void {
-  const usernames = [...state.bots.values()].filter((bot) => bot.status !== "ended").map((bot) => bot.username);
-  if (listenerName !== null) usernames.push(listenerName);
-  const file = otherAgentsFile(state);
-  try {
-    mkdirSync(join(state.root, "run"), { recursive: true });
-    writeFileSync(`${file}.tmp`, `${JSON.stringify({ usernames })}\n`);
-    renameSync(`${file}.tmp`, file);
-    writeFailureSaid.delete(state);
-  } catch (error) {
-    if (writeFailureSaid.has(state)) return;
-    writeFailureSaid.add(state);
-    state.deps.say(`Could not write ${file} (${(error as Error).message}). A bot started now does not know the other bots and may answer each other. Delete or fix ${join(state.root, "run")}, then stop and start the bots.`);
-  }
 }
 
 /** Sets the status of a bot and tells the brains. */
@@ -152,6 +128,8 @@ async function launchBot(state: StackState, bot: RunningBot, persona: PersonaEnt
   setStatus(state, bot, "running");
   reportEndOf(state, bot, "host", host.exited);
   reportEndOf(state, bot, "brain", brain.exited);
+  // Watches the host's connection until the bot stops or is removed (`stack-connection.ts`); a stack test supplies a no-op.
+  void (deps.watchBotConnection ?? watchBotConnection)(state, bot);
   return null;
 }
 

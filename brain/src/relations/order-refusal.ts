@@ -66,6 +66,11 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
     const repeated = decision.tradeRestated;
     if (repeated !== undefined) return { kind: "refused", log: `not taken: the line repeats trade ${repeated.id} with ${repeated.partner}, which is ${repeated.state} (${request})` };
   }
+  // K2b: a bot's line restating its own trade with me, not yet done, is no order whatever its activity (plan 2026-12-26-l7-trade-talk T2).
+  const restated = decision.tradeRestated;
+  if (restated !== undefined && restated.state !== "done" && restated.partner.toLowerCase() === speaker.toLowerCase() && relations.trades.walksTo(speaker) && decision.errand === undefined && decision.tradeDropped === undefined) {
+    return { kind: "refused", log: `not taken: the line repeats trade ${restated.id} with ${restated.partner}, which is ${restated.state} (${request})` };
+  }
   const mood = relations.obeys(speaker);
   if (mood !== null && !mood.obeys) {
     return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(mood.chance * 100)} %, rolled no (${request})`, byMood: true };

@@ -22,6 +22,14 @@ test("parseStatus keeps the kept sighting places of the situation", () => {
   assert.deepEqual(parseStatus(statusReply({ sightings })).sightings, sightings);
 });
 
+test("parseStatus keeps a kept place's caveDepth, and a place without one stays valid", () => {
+  const sightings = [{ species: "pig", places: [
+    { x: 10, y: 44, z: 4, distance: 19, minutesAgo: 2, count: 3, caveDepth: 20 },
+    { x: 30, y: 64, z: 4, distance: 39, minutesAgo: 5, count: 1 },
+  ] }];
+  assert.deepEqual(parseStatus(statusReply({ sightings })).sightings, sightings);
+});
+
 test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });
@@ -71,4 +79,14 @@ test("free is the nearest free animal of all age groups, whichever group is list
     assert.equal(sheep?.protected, 2);
     assert.deepEqual(sheep?.free, { distance: 10, position: { x: 10, y: 64, z: 0 } });
   }
+});
+
+test("T1 parseStatus keeps where each carried stack is, so worn armour is told from a bag slot; an older runtime sends no location", () => {
+  const stack = (name: string, location: string | undefined, count: number) => ({ slot: 0, ...(location === undefined ? {} : { location }), name, count, held: false, durability: null, families: [] });
+  const stacks = [stack("iron_helmet", "head", 1), stack("cobblestone", "main", 3), stack("stone", undefined, 2)];
+  assert.deepEqual(parseStatus(statusReply({ inventory: { stacks, foods: [] } })).inventory, [
+    { name: "iron_helmet", count: 1, durability: null, families: [], location: "head" },
+    { name: "cobblestone", count: 3, durability: null, families: [], location: "main" },
+    { name: "stone", count: 2, durability: null, families: [] },
+  ]);
 });

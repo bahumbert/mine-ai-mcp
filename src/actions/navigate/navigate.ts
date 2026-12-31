@@ -4,10 +4,7 @@ import { navigateCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import {
-  canOccupyWater,
   dryLandGoal,
-  isWater,
-  liveBlockReader,
   createMovements,
   type Goal,
   type Navigate,
@@ -28,17 +25,19 @@ import { recordingHeldRoutes, regionsOpenedBy, requestMovementOptions, retryAfte
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeRefusedDrop } from "./describe-escape.js";
-import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
+import { describeRouteEvidence, dropPassedHeldDrop, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
+import { observeNavigateProgress } from "./navigate-progress.js";
+import { walksAnyHeight } from "./open-floor.js";
+import { protectedTargetRefusal, stoppedWords } from "./target-words.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
-import { logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
+import { consentedDropOf, dropOptions } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
 import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
 import { groundBelow, highestFloor, targetSupported } from "./target-ground.js";
-/** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
-const MAX_CROSSINGS = 2;
+import { dropIntoWaterForBoat, fallIntoTheWaterFirst, MAX_CROSSINGS, type DropWalk } from "./boat-drop.js";
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
 const BOAT_FIRST_LENGTH = 24;
 import {
@@ -52,7 +51,6 @@ import {
   type NavigateRequest,
   type NavigateResult,
 } from "./contract.js";
-
 export interface NavigateDependencies {
   readonly createMovements: typeof createMovements;
   readonly navigate: Navigate;
@@ -125,7 +123,7 @@ export async function navigate(
 ): Promise<NavigateResult> {
   const lifetime = new AbortController();
   try {
-    return settleToolsLost(bot, withHeldMark(await beginNavigate(bot, request, dependencies, lifetime.signal)(context), lifetime.signal), toolLossObservers.get(lifetime.signal) ?? null);
+    return settleToolsLost(bot, withHeldMark(dropPassedHeldDrop(await beginNavigate(bot, request, dependencies, lifetime.signal)(context), bot), lifetime.signal), toolLossObservers.get(lifetime.signal) ?? null);
   } finally {
     lifetime.abort("Navigation request settled.");
   }
@@ -172,6 +170,8 @@ export interface NavigateLeg extends NoPathLeg {
   swimFree: boolean;
   /** The destination was moved from a column's top to the floor beside a filled cell of a house (`besideFilledCell`): a doorway is no arrival. */
   besideFilled?: boolean;
+  /** A walk with `any_height` (see {@link walksAnyHeight}): arrival on x and z at any height, no destination frozen. */
+  anyHeight?: true;
 }
 
 function beginNavigate(
@@ -219,55 +219,16 @@ function startLeg(
     destination: request.y === null ? null : { x: request.x, y: request.y, z: request.z },
     swimFree: options.unbudgeted ?? false,
     regionExitTried: false,
+    ...(walksAnyHeight(bot, request) && { anyHeight: true as const }),
   };
   takeWalkBaseline(leg);
   return leg;
 }
 
-/** The progress a resumable navigate reports: its baseline, its current destination and whether it is there. */
-function observeNavigateProgress(leg: NavigateLeg, observe: ObserveRequest): void {
-  const { bot, request, start, startDimension } = leg;
-  observe(() => {
-    const remainingDistance = leg.destination && bot.game.dimension === startDimension
-      ? bot.entity.position.distanceTo(asVec3(leg.destination)) : null;
-    const arrived = arrivedAt(leg);
-    return {
-      baseline: { dimension: startDimension, position: { ...start } },
-      objective: remainingDistance === null ? null : { remaining: remainingDistance, tolerance: Math.max(1, request.range) },
-      goalMet: arrived,
-      checkpoint: {
-        destination: leg.destination,
-        remainingDistance,
-        dimension: bot.game.dimension,
-        positionedDimension: startDimension,
-        died: false,
-        portal: null,
-      },
-      completion: {
-        kind: "current",
-        observed: arrived,
-        owes: "Current destination distance and supported footing or admitted water.",
-      },
-    };
-  });
-}
-
-/** Whether the leg's body stands at its destination now: the feet cell within range, in the start dimension, on footing or admitted water. */
-function arrivedAt(leg: NavigateLeg): boolean {
-  const { bot, request, startDimension } = leg;
-  const feet = navigationFeet(bot.entity.position, bot.entity.onGround);
-  return (
-    leg.destination !== null &&
-    bot.game.dimension === startDimension &&
-    asVec3(feet).distanceTo(asVec3(leg.destination)) <= request.range &&
-    (bot.entity.onGround || canOccupyWater(bot, feet))
-  );
-}
-
 /** The evidence of the leg as it stands, measured against its resolved destination once there is one. */
 function legEvidence(leg: NavigateLeg): NavigationEvidence {
   const request = leg.destination ? { ...leg.request, ...leg.destination } : leg.request;
-  const evidence = { ...farmlandLandingsOf(leg.lifetime), ...navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
+  const evidence = { ...farmlandLandingsOf(leg.lifetime), ...consentedDropOf(leg.lifetime), ...navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
     scaffoldBefore: leg.scaffoldInventoryBefore, bucketBefore: leg.bucketBefore,
     digs: digCounterOf(leg.bot, leg.lifetime).facts(),
   }) };
@@ -368,7 +329,7 @@ function refusalBeforeRoute(leg: NavigateLeg): NavigateResult | null {
       navigation: legEvidence(leg),
     };
   }
-  return null;
+  return protectedTargetRefusal(bot, request, () => legEvidence(leg));
 }
 
 /**
@@ -382,7 +343,8 @@ async function crossByBoatFirst(leg: NavigateLeg, context: ActionContext): Promi
   // Not from high above the water (live 2026-10-10: Lena, 23 blocks up, crashed here): no boat goes in from a
   // cliff; the route is planned first, and from a perch it falls into the water before crossing.
   const nearTheWater = ahead !== null && bot.entity.position.y - ahead.start.y <= DEFAULT_MAXIMUM_DROP + 1;
-  if (ahead === null || !nearTheWater || ahead.shore === null || ahead.length < BOAT_FIRST_LENGTH) return null;
+  // No launch spot at the water's level: the route is planned first, and a drop into the water is tried if it stops (boat-drop.ts).
+  if (ahead === null || !nearTheWater || ahead.shore === null || ahead.length < BOAT_FIRST_LENGTH || launchSpot(bot, ahead.start) === null) return null;
   return crossDeepWater(leg, {
     status: "failed",
     error: navigateOutcomes.deepWater(request, ahead.start, ahead.length),
@@ -431,8 +393,7 @@ function attemptRoute(
     goal,
     signal: context.signal, reportOpenDoorway: true,
     ...(stopSignal && { stopSignal }),
-    ...(!scaffoldFallback && request.scaffold
-      && { hurtingDropRetry: ({ held }: { readonly held: boolean }) => scaffoldFallbackFor(bot, request) === null && !(logsStepFollows && held && logsStepFor(bot, request) !== null) }),
+    ...dropOptions(bot, request, leg.lifetime, Boolean(scaffoldFallback), Boolean(logsStepFollows)),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }
@@ -450,7 +411,7 @@ async function judgeRoute(
   if (evidence.endDimension !== evidence.startDimension) {
     return { status: "failed", error: navigateOutcomes.dimensionChanged(evidence.startDimension, evidence.endDimension), navigation: evidence };
   }
-  noteRouteEvidence(evidence, route);
+  noteRouteEvidence(evidence, route, leg.bot, request.acceptFallDamage);
   const swum = swim?.exceeded();
   if (swum && route.status === "stopped") {
     return { status: "failed", error: navigateOutcomes.deepWater(request, swum.start, swum.blocks), navigation: evidence };
@@ -458,12 +419,12 @@ async function judgeRoute(
   if (route.status === "stopped") {
     const slow = walkWindowOf(leg).reason();
     if (slow !== null) return { status: "failed", error: slow, navigation: evidence };
-    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route), navigation: evidence };
+    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route) + stoppedWords(leg, route), navigation: evidence };
     // The caller refused this route and said why: a climb, swim or boat leg would answer a question nobody asked.
     if (route.routeRefused) return stopped;
     return (await climbOutFirst(leg, stopped, context)) ?? crossDeepWater(leg, stopped, route, context);
   }
-  if (leg.destination === null) {
+  if (leg.destination === null && !leg.anyHeight) {
     return crossDeepWater(leg, {
       status: "failed",
       error: "[NAVIGATION_SURFACE_UNOBSERVED] The destination surface was not observed; horizontal proximity is not arrival.",
@@ -488,7 +449,7 @@ async function judgeRoute(
 async function climbOutFirst(leg: NavigateLeg, stopped: NavigateResult, context: ActionContext): Promise<NavigateResult | null> {
   const { bot, request } = leg;
   context.signal?.throwIfAborted();
-  if (leg.climbed || !request.dig) return null;
+  if (leg.climbed || !request.dig || leg.anyHeight) return null;
   const feet = bot.entity.position;
   const above = highestFloor(bot, Math.floor(feet.x), Math.floor(feet.z));
   const goal = leg.destination?.y ?? request.y;
@@ -516,35 +477,18 @@ async function crossDeepWater(
   const here = bot.entity.position.clone();
   const water = deepWaterOnTheWay(bot, here, request);
   if (water === null) return stopped;
-  const fell = await fallIntoTheWaterFirst(leg, stopped, route, here, context);
+  const walk = walkOf(leg, context);
+  const fell = await fallIntoTheWaterFirst(bot, request, walk, leg.crossings, stopped, route, here);
   if (fell !== null) return fell;
   if (!carriesBoat(bot)) {
     return { ...stopped, status: "failed", error: navigateOutcomes.deepWater(request, water.start, water.length) };
   }
-  return crossByBoatFromHere(leg, stopped, water, context);
+  return crossByBoatFromHere(leg, stopped, water, context, route);
 }
 
-/**
- * Perched high over deep water with no way down but the fall into it (live 2026-10-10: Lena, on a furnace 23 blocks
- * up): the planner offers the landing but never plans on from it, because swimming deep water is for a bot already
- * out on it. So the fall is made first, to the node the search reached, and the way on is planned from the sea.
- * Null when that does not apply or the fall did not succeed.
- */
-async function fallIntoTheWaterFirst(
-  leg: NavigateLeg,
-  stopped: NavigateResult,
-  route: NavigationResult | undefined,
-  here: Vec3,
-  context: ActionContext,
-): Promise<NavigateResult | null> {
-  const { bot, request } = leg;
-  const landing = route?.status === "stopped" ? route.closest : undefined;
-  if (landing === undefined || landing.y >= Math.floor(here.y) - DEFAULT_MAXIMUM_DROP ||
-    !isWater(liveBlockReader(bot)(landing.x, landing.y, landing.z))) return null;
-  const fell = await nextLeg(leg, { ...request, x: landing.x, y: landing.y, z: landing.z, range: 0 }, { crossings: MAX_CROSSINGS }, context);
-  if (fell.status !== "succeeded") return null;
-  const onward = await nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
-  return { ...onward, navigation: { ...onward.navigation, start: stopped.navigation.start } };
+/** The leg's further walks to a cell (the same call, sharing its lifetime), as the drop and the fall make them. */
+function walkOf(leg: NavigateLeg, context: ActionContext): DropWalk {
+  return (request, options) => nextLeg(leg, request, options, context);
 }
 
 /**
@@ -557,13 +501,26 @@ async function crossByBoatFromHere(
   stopped: NavigateResult,
   water: NonNullable<ReturnType<typeof deepWaterOnTheWay>>,
   context: ActionContext,
+  route?: NavigationResult,
+  afterDrop = false,
 ): Promise<NavigateResult> {
   const { bot, request } = leg;
   const atSea = water.shore === null;
-  if (atSea && leg.crossings > 0) return nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
+  if (atSea && leg.crossings > 0 && !afterDrop) return nextLeg(leg, request, { crossings: leg.crossings + 1 }, context);
   // To the water's edge, at the water's level: from a cliff the water is out of reach for a boat.
   const spot = atSea ? bot.entity.position.floored() : launchSpot(bot, water.start);
-  if (spot === null) return { ...stopped, status: "failed", error: navigateOutcomes.boatCrossingFailed("no shore at the water's level near where the deep water starts") };
+  // No shore at that level, after a route that stopped: the fall into the deep water first, then the boat goes in from there.
+  if (spot === null && route !== undefined) {
+    const dropped = await dropIntoWaterForBoat(bot, request, walkOf(leg, context), water, context.signal);
+    if (dropped !== null) {
+      const ahead = deepWaterOnTheWay(bot, bot.entity.position.clone(), request);
+      const onward = ahead === null
+        ? await nextLeg(leg, request, { crossings: leg.crossings + 1 }, context)
+        : await crossByBoatFromHere(leg, stopped, ahead, context, undefined, true);
+      return { ...onward, navigation: { ...onward.navigation, start: stopped.navigation.start } };
+    }
+  }
+  if (spot === null) return { ...stopped, navigation: { ...stopped.navigation, end: position(bot.entity.position) }, status: "failed", error: navigateOutcomes.boatCrossingFailed("no shore at the water's level near where the deep water starts") };
   if (!atSea && bot.entity.position.distanceTo(spot.offset(0.5, 0, 0.5)) > 1.5) {
     const shore = { ...request, x: spot.x, y: spot.y, z: spot.z, range: 0 };
     const atShore = await nextLeg(leg, shore, { crossings: MAX_CROSSINGS }, context);
@@ -639,7 +596,7 @@ export function createNavigateAction(
     parse: parseNavigateRequest,
     begin: (request, lifetime, observe) => {
       const run = beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe });
-      return async (context) => settleToolsLost(bot, withHeldMark(await run(context), lifetime), toolLossObservers.get(lifetime) ?? null);
+      return async (context) => settleToolsLost(bot, withHeldMark(dropPassedHeldDrop(await run(context), bot), lifetime), toolLossObservers.get(lifetime) ?? null);
     },
   });
 }

@@ -15,7 +15,8 @@ import { nonStarters, TEMPLATES, templateFor } from "#brain/building/templates.t
 import { ZERO_ARENA, arenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "#src/survival/policy/contract.ts";
-import { buildInput, doorStandingProblem, flaggedStages, handDoorCell, partInputs, scaffoldCarriedMismatch, scaffoldListKeepingBill, stageOfCutCall, templateBuildParams } from "./template-build.ts";
+import { doorStandingProblem, flaggedStages, handDoorCell, scaffoldCarriedMismatch, stageOfCutCall, templateBuildParams } from "./template-build.ts";
+import { buildInput, partInputs, scaffoldListKeepingBill } from "./template-build-shared.ts";
 
 // check-reads: tests/minecraft/scenarios/build/*.yaml, brain/building-templates/*.json
 const BUILD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../scenarios/build");

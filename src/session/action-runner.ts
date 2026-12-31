@@ -425,7 +425,7 @@ export class ActionRunner {
       if (verdict.kind !== "resume") {
         if (reasons.length) {
           interruptions.push(...heldInterruptions(reasons, suffix));
-          result = appendHeldReasons(result, reasons, suffix);
+          result = appendHeldReasons(result, reasons, suffix, preemption.reason);
         }
         return returned();
       }

@@ -85,7 +85,11 @@ function zoneWords(zone: Zone, level: number): string {
 /** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
 type TileOptions = LevelOptions & { readonly fillWith?: string; readonly part: true; readonly ownWay?: () => Promise<string> };
 
-/** A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on. */
+/**
+ * A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on.
+ * Levelling is preparation, so a finished one never says the goal is whole (`whole` is for houses, small homes, walls, pens
+ * and farms; plan 2026-12-27-l7-live-findings T1).
+ */
 async function levelOneTile(context: SkillContext, zone: Zone, level: number, what: string, options: TileOptions & { readonly claims: readonly SignClaimFact[] }): Promise<SkillResult> {
   let counts: LevelCounts = { moved: 0, left: 0 };
   const result = await levelZone(context, zone, level, what, { ...options, report: (got) => { counts = got; } });
@@ -160,6 +164,7 @@ async function levelNearestTile(context: SkillContext, job: TiledZone, options: 
     if (checked === tiles.length) return { status: "done", detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
     return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ}` };
   }
+  // No tile moved a block: the zone is level, or cells in it were refused; either way levelling never says the goal whole.
   return { status: "done", detail: wholeZoneLevel(job, left) };
 }
 

@@ -6,9 +6,10 @@
  */
 import { Vec3 } from "vec3";
 import { nearGoal, nearXzGoal, type Goal } from "../../navigation/index.js";
+import { caveReader } from "../../world/cave.js";
 import { navigateOutcomes } from "./contract.js";
 import type { NavigateLeg } from "./navigate.js";
-import { ambiguousDestination, arrivalOffDoors, arrivalOutsideCaves, besideFilledCell, NO_STANDABLE_SURFACE } from "./open-floor.js";
+import { ambiguousDestination, arrivalOffDoors, arrivalOutsideCaves, arrivesAtAnyHeight, besideFilledCell, NO_STANDABLE_SURFACE } from "./open-floor.js";
 import { takeWalkBaseline } from "./slow-walk.js";
 import { SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt } from "./target-ground.js";
 
@@ -21,6 +22,7 @@ export function destinationGoal(leg: NavigateLeg, portalProblem: (leg: NavigateL
   const { request } = leg;
   return {
     resolve(observation) {
+      if (leg.anyHeight) return anyHeightGoal(leg, observation);
       if (leg.destination === null) {
         const surface = surfaceAt(leg.bot, request.x, request.z);
         if (surface === null) {
@@ -36,6 +38,18 @@ export function destinationGoal(leg: NavigateLeg, portalProblem: (leg: NavigateL
       return leg.besideFilled ? arrivalOffDoors(leg.bot, goal) : goal;
     },
   };
+}
+
+/**
+ * The goal of a walk with `any_height` (`leg.anyHeight`): within range on x and z at any height, its destination never
+ * frozen (`leg.destination` stays null), each feet cell judged by `arrivesAtAnyHeight`.
+ */
+function anyHeightGoal(leg: NavigateLeg, observation: Parameters<Goal["resolve"]>[0]): ReturnType<Goal["resolve"]> {
+  const goal = nearXzGoal(leg.request, leg.request.range).resolve(observation);
+  if (goal.kind !== "active") return goal;
+  const reader = caveReader(leg.bot);
+  const { endpoints: _enumerated, ...rest } = goal;
+  return { ...rest, isSatisfied: (node, world) => goal.isSatisfied(node, world) && arrivesAtAnyHeight(leg.bot, reader, leg.request, node.feet) };
 }
 
 /**

@@ -3,7 +3,7 @@ import type { ClientCompletion } from "mine-labs/client";
 import type { NavigationEvent } from "../../../src/navigation/telemetry/index.ts";
 import type { BlockPosition } from "../../../src/navigation/world/world.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
-import { run as sequence } from "./action-sequence.ts";
+import { runActionSequence as sequence } from "./action-sequence-shared.ts";
 
 type Owner = { requestId: number | null; current: string | null };
 interface RecordEntry {

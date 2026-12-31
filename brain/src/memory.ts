@@ -404,12 +404,13 @@ export function queuePensNote(body: Body, log: (line: string) => void, pens: rea
   void savePensNote(body, log, pens);
 }
 
-/** The note and context `note_save` stores for one memory. */
+/** The note and context `note_save` stores for one memory: the note is cut to 4,000 units (`note_save`'s limit), the context whole. */
 export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: string; readonly context: string } {
   // A relation's context names its partner (`relation:Theo`), so the book finds the old note of that partner to replace.
   const kind = memory.kind === "relation" ? relationNote(memory.relation).context : memory.kind;
   const stored = memory.kind === "relation" ? { ...memory, relation: versioned(memory.relation) } : memory;
-  return { note: describe(memory, scoring), context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
+  const note = describe(memory, scoring).slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, "");
+  return { note, context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
 
 function describe(memory: Memory, scoring: Scoring | undefined): string {
