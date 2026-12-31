@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import { isBodyCause, lookAgainAtBodyCells } from "../../../world/index.js";
 import { packKey } from "../../index.js";
 import type { BuildRequest, BuildResult, BuildTargeting } from "./build-process.js";
+import { allowHurtingFalls } from "./hurting-falls.js";
 
 /** Drop the refusal of each body-held cell the look finds free (one look per cell per block placed or dug); true when any. */
 async function reopenBodyHeldCells(bot: Bot, request: BuildRequest, targeting: BuildTargeting): Promise<boolean> {
@@ -24,7 +25,7 @@ async function reopenBodyHeldCells(bot: Bot, request: BuildRequest, targeting: B
 
 /**
  * Where a build would end short for `reason`: its stopped result (a stop signal that fired during the look gives its own
- * reason), or null when a body left one of its cells and the build goes on.
+ * reason), or null when the build goes on: a body left one of its cells, or a dig was held back only for a fall that hurts.
  */
 export async function endShortUnlessCellFreed(
   bot: Bot,
@@ -35,5 +36,6 @@ export async function endShortUnlessCellFreed(
 ): Promise<BuildResult | null> {
   if (await reopenBodyHeldCells(bot, request, targeting)) return null;
   if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
+  if (allowHurtingFalls(bot, targeting)) return null;
   return targeting.result("stopped", reason, routeStop);
 }
