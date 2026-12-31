@@ -91,4 +91,8 @@ test("the survival policy reminder appears only when combat or a policy refusal 
   assert.equal(formatPolicyReminder({ ...survival, policy: { ...survival.policy, overrides: [] } }, fought.reflexActivity),
     "**Survival policy in effect:** defaults, no overrides (revision 7).");
   assert.equal(formatPolicyReminder(undefined, fought.reflexActivity), null);
+  const kept = [{ item: "bread", count: 5 }, { item: "apple", count: 1 }];
+  const override = { path: "food.keep", value: kept, lifetime: { kind: "session" as const }, reason: "owed", since: 1, expiresAt: null };
+  assert.match(formatPolicyReminder({ ...survival, policy: { ...survival.policy, overrides: [override] } }, fought.reflexActivity)!,
+    /food\.keep=bread x5\\\|apple x1 /);
 });

@@ -21,7 +21,7 @@ import {
   type HideResponseResult,
   type HostileResponseResult,
 } from "./response-result.js";
-import { answeredResponses, responseScope } from "./scopes/response.js";
+import { answeredResponses, evadeStartScope, responseScope } from "./scopes/response.js";
 import { observeCombatDecision } from "./observation.js";
 import { completeResponse, responseFailure } from "./settlement.js";
 import { creeperEscape } from "../../policy/combat/tactics.js";
@@ -210,6 +210,9 @@ async function followOccupiedShelter(
     previousPolicy = controller.policy.combat;
   });
   const followUpSignal = AbortSignal.any([signal, changed.signal]);
+  // A flight moves the body: its start cell (and the threats it flees) is fixed before it runs and stays answered with the
+  // same failure, as the reflex's start scope does.
+  const startScope = next.kind === "evade" ? evadeStartScope(bot, responseScope(bot, policy, "evade"), next.threats.map((threat) => threat.id)) : null;
   let physical: HostileResponseResult;
   try {
     physical = await executeHostileResponse(bot, navigation, controller, next, context, healthBefore, followUpSignal);
@@ -219,9 +222,12 @@ async function followOccupiedShelter(
   }
   if (physical.response !== "fight" && physical.response !== "evade") return null;
   const failure = responseFailure(completeResponse(physical, signal));
-  if (failure && bot.health > 0) context.survival.answered.remember(
-    responseScope(bot, policy, next.kind, next.kind === "fight" ? next.targetId : undefined), failure,
-    next.kind === "fight" ? { premise: "unreachable", ticks: COMBAT_LIMITS.noProgressTicks, why: failure.why } : null);
+  if (failure && bot.health > 0) {
+    const settled = responseScope(bot, policy, next.kind, next.kind === "fight" ? next.targetId : undefined);
+    context.survival.answered.remember(settled, failure,
+      next.kind === "fight" ? { premise: "unreachable", ticks: COMBAT_LIMITS.noProgressTicks, why: failure.why } : null);
+    if (startScope && startScope.scope !== settled.scope) context.survival.answered.remember(startScope, failure);
+  }
   return physical;
 }
 

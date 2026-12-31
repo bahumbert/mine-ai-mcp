@@ -1,6 +1,6 @@
 /** The Mineflayer surface the navigation actuator reads and controls. */
 import type { CellResync } from "../bot.js";
-import type { holdWaterPosition } from "../steering/hold-water-position.js";
+import type { DigStanceControl } from "../steering/hold-climbable-dig.js";
 import type { BlockPosition, Position3 } from "../world/world.js";
 import type { NavigationDig } from "./dig-observer.js";
 import type { ServerChangeWatch } from "./server-block-changes.js";
@@ -34,10 +34,10 @@ export interface MineflayerBotSurface {
   /** The world age the client last heard, null before the first time packet. Optional so fakes need no change. */
   worldAge?(): number | null;
   setControlState(control: "forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak", state: boolean): void;
-  /** Holds a water stance counted on the connected bot itself, the bot `runtime.steering` asks (review 2026-10-19 #2). */
-  holdWaterStance(
+  /** `holdDigStance` on the connected bot: a water stance is counted on it, the bot `runtime.steering` asks (review 2026-10-19 #2). */
+  holdDigStance(
     signal: AbortSignal | undefined,
-    setControl: NonNullable<Parameters<typeof holdWaterPosition>[2]>,
+    setControl: DigStanceControl,
     stance?: BlockPosition,
   ): () => void;
   /** Wait, bounded, for a body held over `stance`'s solid floor to land on it; see `landOnStanceFloor`. Optional so fakes need no change. */

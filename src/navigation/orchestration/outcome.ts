@@ -4,6 +4,7 @@ import type { MovementKind } from "../movements/movement.js";
 import type { BlockPosition, NavigationObservation } from "../world/world.js";
 import type { UnrestoredPassage } from "../execution/opened-passages.js";
 import type { RefusedDrop } from "../movements/catalogue.js";
+import type { HeldDrop } from "./hurting-drop.js";
 export type SearchReason =
   | "initial"
   | "segment_continuation"
@@ -109,6 +110,8 @@ export type NavigationFailure =
   | {
       readonly kind: "no_path";
       readonly refusedDrop?: RefusedDrop;
+      /** The drop below a held walk that was not taken (`hurting-drop.ts`). */
+      readonly heldDrop?: HeldDrop;
       readonly health?: number;
       readonly criticalHealth?: number;
       readonly search: SearchEvidence;

@@ -4,10 +4,24 @@ import { chatSystemPrompt } from "../llm-mind.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
 import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { chestLines, chestReplyFields } from "./chest-chat-lines.ts";
-import { type OfferHold,offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
+import { askAnswerPrompt, badSwapNote, describeAsk, type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, type SwapJudgement, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
 const good = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
+
+test("askAnswerPrompt counts the chests near as carried, and with one chest line stays within today's length", () => {
+  const prompt = askAnswerPrompt("PERSONA");
+  assert.match(prompt, /Someone asks everyone for a trade\. Answer yes only if you want this trade; otherwise you say nothing\./u);
+  assert.match(prompt, /You cannot hand over what you neither carry nor have in your chests near\./u);
+  assert.doesNotMatch(prompt, /says who hands over first/u);
+  // Today's length for this persona: 562 characters.
+  assert.ok(prompt.length + "In your own chests near: 1 iron_ingot.".length <= 562, `${prompt.length} characters`);
+});
+
+test("describeAsk says what the bot holds in its chests near, after its inventory", () => {
+  const text = describeAsk({ asker: "Ayla", want: ["iron_ingot"], offer: [], bag: [{ name: "bread", count: 1 }], stored: [{ x: 3, y: 64, z: 0, blockName: "chest", item: "iron_ingot", count: 5, distance: 3 }], lacks: [], opinion: "", where: "Ayla is 3 blocks away." });
+  assert.ok(text.includes("Inventory: 1 bread.\nIn your own chests near: 5 iron_ingot."), text);
+});
 
 test("parseTrade reads each action", () => {
   for (const action of ["propose", "accept", "decline", "cancel"]) {
@@ -101,6 +115,12 @@ test("openingRelationLines tells what a partner said it has that the objective l
   assert.match(lines[0] ?? "", /Theo said 1 min ago they have iron_ingot/u);
   assert.match(lines[0] ?? "", /You lack iron_ingot/u);
   assert.match(lines[1] ?? "", /not dealt with Ayla/u);
+});
+
+test("openingRelationLines: a said item the game has no id for is quoted in 'You lack'", () => {
+  const theo = withSaid(newRelation("Theo", 0, 0), ["deep-vein riches"], [], 0);
+  const [line] = openingRelationLines([{ partner: "Theo", relation: theo }], ["deep-vein riches"], 60_000, testScoring());
+  assert.ok((line ?? "").endsWith(' You lack "deep-vein riches".'), line);
 });
 
 
@@ -284,4 +304,11 @@ test("who gives first: an offer's proposer view and a trade's own view map to th
   assert.equal(offerGiver({ ...offerFromBruno, first: "me" }), "they", "the proposer's 'me' is the speaker");
   assert.equal(tradeGiver("me"), "you", "a trade's 'me' is me, the reader");
   assert.equal(tradeGiver("them"), "they", "a trade's 'them' is the partner");
+});
+
+test("a bad swap's note quotes both amounts, its own quotes escaped", () => {
+  const judged: SwapJudgement = { handOver: '3 "oak" logs', receive: "1 emerald", verdict: "bad" };
+  const note = badSwapNote({ give: [{ item: "bread", count: 2 }], get: [{ item: "emerald", count: 1 }] }, judged);
+  assert.ok(note.includes(`(${JSON.stringify('3 "oak" logs')})`), note);
+  assert.ok(note.includes(`(${JSON.stringify("1 emerald")})`), note);
 });

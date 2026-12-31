@@ -339,6 +339,8 @@ export interface TradeReach {
   readonly owed?: readonly OwedItem[];
   /** Its own chests, whose items are its own too. */
   readonly stock?: OwnStock;
+  /** The partners this objective already asked and was turned down by: the objective's second ask goes on to the others. */
+  readonly turnedDown?: readonly string[];
 }
 
 /**
@@ -376,7 +378,8 @@ export function anyoneWant(objective: string, wanted: readonly string[], invento
  * What a trading objective sets out to do: the items it asks for and the partner to ask (with nothing to ask for and a
  * partner's `heard` need the bot carries: the item to offer that partner), or why it cannot. `reach` is the partners in
  * reach (omitted: every partner) or a {@link TradeReach}. Only `inReach` partners are asked; an objective naming one who
- * is not fails, whoever else is near.
+ * is not fails, whoever else is near. An objective naming partners asks only those: when each refused the wanted items
+ * the plan fails naming them, and no other partner is picked.
  */
 export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | TradeReach = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
   const around: TradeReach = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as TradeReach;
@@ -401,10 +404,16 @@ export function tradePlan(objective: string, needs: readonly string[], partners:
   const tooFar = partners.find((partner) => namesWord(objective, partner) && !inReach.includes(partner));
   if (tooFar !== undefined) return { failed: `${tooFar} is too far away to trade with` };
   if (partners.length > 0 && inReach.length === 0) return { failed: `no one within reach to trade ${want.join(", ")} with` };
-  const eligible = inReach.filter((partner) => !asks.leftOut(partner, want, now));
+  // A partner the objective names is the only one asked: when each of them refused, the plan fails and says so, it does not ask another.
+  // One the objective already asked and was turned down by is not held: its second ask goes on to the others.
+  // Nor is one whose answer a village vote holds, which refused nothing: the others are asked meanwhile.
+  const namedPartners = inReach.filter((partner) => namesWord(objective, partner) && !(around.turnedDown ?? []).includes(partner) && asks.heldBy(partner) === null);
+  const candidates = namedPartners.length > 0 ? namedPartners : inReach;
+  const eligible = candidates.filter((partner) => !asks.leftOut(partner, want, now));
+  if (namedPartners.length > 0 && eligible.length === 0) return { failed: `${namedPartners.join(" and ")} did not trade ${want.join(", ")} lately; ask someone else, or get the items yourself` };
   const partner = eligible.length === 0 ? null : pickPartner(objective, eligible, snapshot);
   if (partner !== null) return { want, partner };
-  const held = inReach.map((name) => asks.heldBy(name)).find((fact) => fact !== null);
+  const held = candidates.map((name) => asks.heldBy(name)).find((fact) => fact !== null);
   return { failed: `no one to trade ${want.join(", ")} with${held === undefined ? "" : `: ${held}`}` };
 }
 

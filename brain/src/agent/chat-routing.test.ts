@@ -1976,13 +1976,14 @@ test("a player's stop ends the errand, and a new need can be taken after it", on
   const { board } = needBoard();
   const bot = helperAgent(board);
   post(board, "n1");
-  bot.chat.reply(helpReply("yes"), { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" }, helpReply("yes"));
+  // The stop ends the talk with Theo, and its summary is asked at once.
+  bot.chat.reply(helpReply("yes"), { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" }, { gist: "Theo asked for logs." }, helpReply("yes"));
   await handled(clock, bot, theoWhisper());
   await handled(clock, bot, say("Steve", "Ayla, stop"));
   assert.deepEqual(bot.stack, []);
   post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
   await handled(clock, bot, theoWhisper("and some coal?"));
-  assert.deepEqual(onStack(bot.stack), ["ore"]);
+  assert.deepEqual(onStack(bot.stack), ["ore"], bot.logs.join("\n"));
 }));
 
 // A village vote (collaboration S4, spec D3): its asker's whisper is heard, the chat call shows the vote, and the
@@ -2360,6 +2361,10 @@ test("a proposing whisper that names the bot does not join its talk with a third
 type Helper = ReturnType<typeof helperAgent>;
 const GOODBYE = { spoken_to: ["Ayla"], say: "Bye Theo.", route: "talk", request: "", close: true };
 const goodbyeLine = { username: "Theo", channel: "chat" as const, message: "Ayla, see you", addressed: true, distance: 3 };
+/** An ended talk's summary is asked at once, so it takes the next scripted reply. */
+const GOODBYE_GIST = { gist: "Said goodbye." };
+/** The chat calls made, the talks' summaries left out. */
+const chatCalls = ({ chat }: Helper) => chat.requests.filter((turns) => turns[1]?.content.startsWith("You talked with ") !== true).length;
 
 /** A helper to whom one kind of village question can be put, what Theo whispers with it, her answer and what that answer does. */
 interface Question {
@@ -2438,13 +2443,13 @@ test("a line that answers a village question drops the swap it was sent to make"
 for (const { question, line, reply, arrange } of QUESTIONS) {
   test(`${question} whispered right after her goodbye is no last word: it is heard and answered`, onClock(async (clock) => {
     const { bot, ask, answered } = arrange();
-    bot.chat.reply(GOODBYE, reply);
+    bot.chat.reply(GOODBYE, GOODBYE_GIST, reply);
     await handled(clock, bot, goodbyeLine);
     assert.equal(bot.agent["talks"]?.isMember("Theo"), false, "her goodbye ends the talk");
     await clock.advance(5_000);
     ask();
     await handled(clock, bot, theoWhisper(line));
-    assert.equal(bot.chat.requests.length, 2, bot.logs.join("\n"));
+    assert.equal(chatCalls(bot), 2, bot.logs.join("\n"));
     answered();
   }));
 }
@@ -2453,7 +2458,7 @@ for (const { question, line, reply, arrange } of QUESTIONS) {
 test("a second need whispered right after the goodbye that closed the first need's talk is heard and answered too: a third chat call, a third talk opened, its errand taken (the join of main's one line per closed talk and the collaboration track's village questions)", onClock(async (clock) => {
   const { board } = needBoard();
   const bot = helperAgent(board);
-  bot.chat.reply(GOODBYE, helpReply("no", { close: true }), helpReply("yes"));
+  bot.chat.reply(GOODBYE, GOODBYE_GIST, helpReply("no", { close: true }), GOODBYE_GIST, helpReply("yes"));
   await handled(clock, bot, goodbyeLine);
   await clock.advance(5_000);
   post(board, "wood");
@@ -2462,7 +2467,7 @@ test("a second need whispered right after the goodbye that closed the first need
   assert.deepEqual([bot.runtime.said, bot.agent["talks"]?.isMember("Theo")], [["Bye Theo.", "Alright."], false], "her no, a goodbye again, ends the talk the first need opened");
   post(board, "ore", ["Ayla"], { activity: "mining", items: [{ item: "coal", count: 8 }] });
   await handled(clock, bot, theoWhisper("Ayla, and some coal?"));
-  assert.equal(bot.chat.requests.length, 3, bot.logs.join("\n"));
+  assert.equal(chatCalls(bot), 3, bot.logs.join("\n"));
   assert.equal(bot.events.filter((event) => event.kind === "conversation" && event.event === "opened").length, 3);
   assert.deepEqual(onStack(bot.stack), ["ore"]);
 }));

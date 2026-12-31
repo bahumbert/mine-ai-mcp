@@ -72,8 +72,11 @@ export interface SkillContext {
   /** Told true while a `sleep` step is in the shelter it dug for its bed, false when that ends. */
   readonly shelterPhase?: (on: boolean) => void;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
-  /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
-  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
+  /**
+   * The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its
+   * own trip. Beside them the drop a held `go_to` told of, which the same `go_to` may take.
+   */
+  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip" | "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop">;
   /** Told what a step took from its own chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
   readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
   /** Told what a recovered death pile brought back, with the death it came from. */
@@ -325,11 +328,15 @@ export type SkillResult =
   /** `usedOwn`: for a fetch, "used 3 oak_planks of what you carried" when its crafts took carried items and none was near to replace them. */
   | {
     readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
+    /** `noFreeCell` (as on `failed`): a `store_items` whose chest found no free cell at the home, done by its bed. */
+    readonly noFreeCell?: true;
     readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
     /** For a small home told as lacking its sign: its door, and the detail's words that ask for the sign (false once one hangs). */
     readonly noSign?: { readonly door: Position; readonly words: string };
+    /** Nothing of the step's work is left: the job it was for is done, no part of it goes on (spec 2026-12-26-l7-goal-end D1). */
+    readonly whole?: true;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
     /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */
@@ -386,8 +393,8 @@ async function runSkill(step: Step, context: SkillContext): Promise<SkillResult>
   switch (step.skill) {
     case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
     case "go_to_player": return await come(context, step.player);
-    case "go_to": return await goTo(context, step, why);
-    case "recover_items": return await recoverItems(context, why);
+    case "go_to": return await goTo(context, step, why, { drops: true });
+    case "recover_items": return await recoverItems(context, why, step.x === undefined || step.z === undefined ? null : { x: step.x, z: step.z });
     case "explore": return await explore(context, step, why);
     case "collect_block": return await collectBlock(context, step, why);
     case "give_item": return await giveItem(context, step.player, step.item, step.count);

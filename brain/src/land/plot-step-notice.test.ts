@@ -8,12 +8,14 @@ import type { KnownFarm, KnownPen } from "../memory.ts";
 import type { HomeRecord, WorkInput } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { plotStepNotice } from "./plot-step-notice.ts";
+import { forgetFarmNotice, plotStepNotice } from "./plot-step-notice.ts";
 
 const DOOR = { x: 0, y: 64, z: 0 };
 /** The land's first farm plot ("farm" alone, "farm 1" with a second) and farm 2. */
 const A = { x: 17, y: 63, z: 0 };
 const B = { x: -17, y: 63, z: 0 };
+/** A pen plot north of the door, of the bot's own area. */
+const PEN = { x: 0, y: 64, z: 14 };
 
 const note = (centre: Position, extra: Partial<KnownFarm> = {}): KnownFarm =>
   ({ crop: "wheat_seeds", size: 3, centre, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 }, ...extra });
@@ -31,17 +33,19 @@ interface Scene {
   readonly at?: readonly [number, number];
   /** The home the bot has: by default the one at its door; null: none. */
   readonly home?: HomeRecord | null;
+  /** Pen plots of the bot's own areas, at these centres (none by default). */
+  readonly penPlots?: readonly Position[];
 }
 
 const HOME: HomeRecord = { name: "your home", door: DOOR, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: 0 }, max: { x: 3, y: 68, z: 6 }, house: { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {} } };
 
 /** A work turn of a bot with a home plot at its door and a farm plot on each of `plots`, standing at `at`. */
 function turn(scene: Scene = {}): WorkInput {
-  const { plots = [A], pens, at = [0, 0], home = HOME } = scene;
+  const { plots = [A], pens, at = [0, 0], home = HOME, penPlots = [] } = scene;
   // "farms: undefined" is a scene with no farm notes given.
   const farms = "farms" in scene ? scene.farms : [note(A)];
   const runtime = new FakeRuntime();
-  runtime.seedLand({ home: DOOR, farms: plots, owner: "Ayla" });
+  runtime.seedLand({ home: DOOR, farms: plots, pens: penPlots, owner: "Ayla" });
   return {
     persona: testPersona(), objective: { text: "make a wheat farm", requester: "Steve", purpose: null },
     snapshot: { ...runtime.snapshot, position: { x: at[0], y: 64, z: at[1] } },
@@ -149,7 +153,18 @@ test("a \"beside\" that names nothing on the land is told the names that exist, 
     assert.equal(reasonOf(farm(place)), "beside-unknown", JSON.stringify(place));
   }
   const first = plotStepNotice(stepSchema.parse({ skill: "farm", beside: "this plot" }), turn({ plots: [], farms: undefined }))?.message;
-  assert.equal(first, `"this plot" names nothing on your land, which has: home. From here, a bare {"skill":"farm","crop":"<item to plant>"}, with no "beside" and no "side", asks for a new farm. ${NEW_PLACE}`);
+  // No farm kept and no farm plot: the first farm's words, the step finds the place itself (plan 2026-12-27-fix-building-places Task 5).
+  assert.equal(first, `"this plot" names nothing on your land, which has: home. You have no farm yet: send {"skill":"farm","crop":"<item to plant>"} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`);
+  // A model's own quotes stay inside one escaped quote: they cannot end ours.
+  const copied = plotStepNotice(stepSchema.parse({ skill: "farm", beside: '#1 "a" b' }), turn({ plots: [], farms: undefined }))?.message ?? "";
+  assert.ok(copied.startsWith(`"#1 \\"a\\" b" names nothing on your land, which has: home. `), copied);
+});
+
+test("a \"beside\" that names nothing is cut at 96 characters, the closing quote after the 96th", () => {
+  // The schema caps beside at 96 (placeName), so a 97-character step is built past it on purpose.
+  const over = { ...stepSchema.parse({ skill: "farm", beside: "x" }), beside: "a".repeat(97) };
+  const long = plotStepNotice(over, turn({ plots: [], farms: undefined }))?.message ?? "";
+  assert.ok(long.startsWith(`"${"a".repeat(96)}" names nothing on your land`), long);
 });
 
 test("with four farms kept, a \"beside\" that names nothing is told no fifth is made instead of how a new one is asked", () => {
@@ -248,4 +263,29 @@ test("a bare pen build at a pen that stands is asked once: its answer runs, with
   const decision = await mind.next(input, signal);
   assert.deepEqual(decision.kind === "step" ? decision.step : null, stepSchema.parse({ skill: "pen", do: "build", size: 5 }));
   assert.equal(action.requests.length, 1, "a pen step is never sent back");
+});
+
+/** The region id of the bot's own plot of `kind` in a work turn's areas. */
+const plotId = (input: WorkInput, kind: "farm" | "pen"): number => input.areas.find((area) => area.plot?.kind === kind)!.regionId;
+
+test("a farm step beside the bot's own pen by its number is not told of an unknown name, beside the number of a farm plot of the bot's own it still is (plan 2026-12-27-fix-building-places Task 2)", () => {
+  const pen = turn({ plots: [], penPlots: [PEN] });
+  assert.equal(told(farm({ beside: `#${plotId(pen, "pen")}` }), pen), null);
+  const farmed = turn({ plots: [A], penPlots: [PEN] });
+  assert.equal(told(farm({ beside: `#${plotId(farmed, "farm")}` }), farmed)?.reason, "beside-unknown");
+});
+
+test("after a farm step not done forgets its new-farm notice, the next new farm asked is told again and the step sent back runs (plan 2026-12-27-fix-building-places Task 1)", async () => {
+  const { action, chat, planner } = scriptedMind();
+  const mind = new LlmMind({ chat, action, planner });
+  const signal = new AbortController().signal;
+  const input = { ...turn(), sentBackSteps: new Set<string>() };
+  action.reply(reply(NEW_FARM), reply(NEW_FARM));
+  await mind.next(input, signal);
+  assert.equal(action.requests.length, 2, "the first new farm is told once");
+  // The step sent back was not done: the notice is forgotten, so the same new farm is told again before it runs.
+  forgetFarmNotice(input.sentBackSteps);
+  action.reply(reply(NEW_FARM), reply(NEW_FARM));
+  assert.equal((await mind.next(input, signal)).kind, "step");
+  assert.equal(action.requests.length, 4, "the next new farm is told again after the forget");
 });

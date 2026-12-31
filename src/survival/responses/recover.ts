@@ -13,6 +13,7 @@ import { hasRegeneration } from "../perception/combat/recovery.js";
 import type { SurvivalPolicy } from "../policy/contract.js";
 import { type SurvivalResources } from "../state/resources.js";
 import type { Vec3 } from "vec3";
+import { HELD_BY_THREAT_WORDS } from "../state/request-stall.js";
 
 /** The first term that makes the recovery position unusable, in the order the hold checks them. */
 export type Hazard = "open" | "fire" | "lava" | "projectile";
@@ -245,13 +246,13 @@ export async function recoverUnderCover(bot: Bot, options: CoveredRecoveryOption
   const endCause = await unlessCleared();
   if (endCause) return { kind: "exposed", ate, cause: endCause };
   if (options.protective) return options.protective.near()
-    ? held("exhausted", `the ${Math.round(options.maximumMs / 1000)}-second hold ran out; the threat still prevents leaving cover`)
+    ? held("exhausted", `the ${Math.round(options.maximumMs / 1000)}-second hold ran out; ${HELD_BY_THREAT_WORDS}`)
     : held("unavailable", unavailableRecoveryText(bot, selectPolicyFood(bot, options.policy().food)), false);
   return bot.health >= options.recoverTo && !options.holdWhile?.()
     ? { kind: "recovered", ate }
     : held(
         "exhausted",
-        `the ${Math.round(options.maximumMs / 1000)}-second hold ran out at health ${bot.health}; required ${options.recoverTo}${options.holdWhile?.() ? "; the threat still prevents leaving cover" : ""}`,
+        `the ${Math.round(options.maximumMs / 1000)}-second hold ran out at health ${bot.health}; required ${options.recoverTo}${options.holdWhile?.() ? `; ${HELD_BY_THREAT_WORDS}` : ""}`,
       );
 }
 

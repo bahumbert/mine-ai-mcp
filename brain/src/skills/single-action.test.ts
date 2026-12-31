@@ -361,12 +361,30 @@ for (const { name, context, walk, reached } of [
   assert.deepEqual(result, { status: "done", detail: reached });
 });
 
-test("a go_to with the x and z of my small home's door, and refused the inner walk, walks to the door cell and says so", async () => {
+for (const { name, step } of [
+  { name: "x and z", step: { skill: "go_to", x: DOOR.x, z: DOOR.z } },
+  { name: "x, y and z", step: { skill: "go_to", ...DOOR } },
+] as const) test(`a go_to with the ${name} of my small home's door, and refused the inner walk, walks to the door cell and says so`, async () => {
   const runtime = new FakeRuntime();
   answerWalksInOrder(runtime, [{ status: "failed", error: "[NAVIGATION_FAILED] inner" }, { status: "succeeded", error: null }]);
-  const result = await runStep({ skill: "go_to", x: DOOR.x, z: DOOR.z }, contextFor(runtime, HUNG));
+  const result = await runStep(step, contextFor(runtime, HUNG));
   assert.deepEqual(navigates(runtime).map(({ input }) => input), [{ ...INNER, range: 0 }, { ...DOOR, range: 1 }]);
   assert.deepEqual(result, { status: "done", detail: `reached x=0 y=64 z=0; ${WALKED_FIRST}` });
+});
+
+// T2 of plan 2026-12-26-l7-homes (H4): a go_to to the door's column at the door's height or one block above, in my hung small home, walks inside.
+for (const { name, y, context, walk, reached } of [
+  { name: "the door's feet height in my hung small home walks to the inner cell at range 0", y: DOOR.y, context: HUNG, walk: { ...INNER, range: 0 }, reached: "reached x=0 y=64 z=1" },
+  { name: "the block above the door in my hung small home walks to the inner cell at range 0", y: DOOR.y + 1, context: HUNG, walk: { ...INNER, range: 0 }, reached: "reached x=0 y=64 z=1" },
+  { name: "the door's height in my unhung small home walks to the door cell at range 1", y: DOOR.y, context: HOME, walk: { ...DOOR, range: 1 }, reached: "reached x=0 y=64 z=0" },
+  { name: "one block below the door's height in my hung small home walks to that cell at range 1", y: DOOR.y - 1, context: HUNG, walk: { x: DOOR.x, y: DOOR.y - 1, z: DOOR.z, range: 1 }, reached: "reached x=0 y=63 z=0" },
+  { name: "two blocks above the door in my hung small home walks to that cell at range 1", y: DOOR.y + 2, context: HUNG, walk: { x: DOOR.x, y: DOOR.y + 2, z: DOOR.z, range: 1 }, reached: "reached x=0 y=66 z=0" },
+] as const) test(`a go_to with the door's x y z: ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded" } };
+  const result = await runStep({ skill: "go_to", x: DOOR.x, y, z: DOOR.z }, contextFor(runtime, context));
+  assert.deepEqual(navigates(runtime).map(({ input }) => input), [walk]);
+  assert.deepEqual(result, { status: "done", detail: reached });
 });
 
 test("a go_to with the x and z beside my small home's door, or the door's x and z in another dimension, keeps the walk to the open floor", async () => {
@@ -469,6 +487,48 @@ test("go_to x z whose walk answers no end says the ground it reached", async () 
   runtime.succeedNext.navigate = { result: { status: "succeeded" } };
   const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
   assert.deepEqual(result, { status: "done", detail: "reached the ground at 40 12" });
+});
+
+// Task 3 of plan 2026-12-26-l7-find-words: a go_to that ends on the cell it began on says nothing was walked.
+const STOOD = "; you already stood there: nothing was walked";
+for (const { name, step } of [
+  { name: "x z", step: { skill: "go_to", x: 0, z: 0 } },
+  { name: "x y z", step: { skill: "go_to", x: 0, y: 64, z: 0 } },
+] as const) test(`go_to ${name} that is done on the cell the bot stands on says so`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(0, 64, 0) } };
+  assert.deepEqual(await runStep(step, contextFor(runtime)), { status: "done", detail: `reached x=0 y=64 z=0${STOOD}` });
+});
+
+test("go_to x z that is done on another cell, or in the same column at another height, says nothing of standing", async () => {
+  for (const [start, end, reached] of [[{ x: 20, y: 64, z: 0 }, { x: 0, y: 64, z: 0 }, "x=0 y=64 z=0"], [{ x: 0, y: 40, z: 0 }, { x: 0, y: 69, z: 0 }, "x=0 y=69 z=0"]] as const) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { ...start } };
+    runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(end.x, end.y, end.z) } };
+    const result = await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(runtime));
+    assert.deepEqual(result, { status: "done", detail: `reached ${reached}` });
+  }
+});
+
+test("go_to x z is done with standing words when the status read and the walk's end share a floored cell", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.7, y: 64, z: 0.3 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(0.3, 64, 0.7) } };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(runtime)), { status: "done", detail: `reached x=0 y=64 z=0${STOOD}` });
+});
+
+test("go_to x z is done with no standing words when the walk's end is across a cell edge from the status read", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: -0.3, y: 64, z: 0 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(0.3, 64, 0) } };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 0, z: 0 }, contextFor(runtime)), { status: "done", detail: "reached x=0 y=64 z=0" });
+});
+
+test("go_to with y that is done on the cell the bot stands on adds no words when the status read fails", async () => {
+  const unread = new FakeRuntime();
+  unread.status = async () => { throw new Error("transport closed"); };
+  unread.succeedNext.navigate = { result: { status: "succeeded", ...endAt(0, 64, 0) } };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 0, y: 64, z: 0 }, contextFor(unread)), { status: "done", detail: "reached x=0 y=64 z=0" });
 });
 
 test("go_to x z whose status read throws fails and sends no walk", async () => {

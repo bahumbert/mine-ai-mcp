@@ -8,8 +8,6 @@ import { positionSchema } from "./status-schema.ts";
 /** The part of a tool's JSON input schema that tells the values a property accepts. */
 export const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ enum: z.array(z.string()).optional() })).optional() });
 
-export const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
-
 export const craftingRequirementsSchema = z.object({ result: z.object({
     status: z.string(), error: z.string().optional(),
     requirements: z.object({ plan: z.object({

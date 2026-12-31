@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { containerContentSchema } from "#src/actions/use-container/contract.ts";
 import type { ActOutcome } from "../body.ts";
-import { chestStockSql, grantRow, grantSql, sameDimension } from "../bot-data-sql.ts";
+import { chestStockSql, contentsTotals, grantRow, grantSql, sameDimension, seenContentsSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
@@ -10,6 +10,7 @@ import { leftToTake, opOf, type ChestBoard, type ChestLoan, type ChestOp, type C
 import type { BotRuntime, BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
+import { stalledRequest } from "./gather-action.ts";
 import { CHEST_STOCK_ROWS, MAX_CHEST_STOPS } from "./limits.ts";
 import { carried, readBag, type Stacks } from "./stacks.ts";
 
@@ -228,6 +229,8 @@ export interface ChestTaking {
   readonly gaveAt: number;
   /** Why the last stop gave nothing, when the survival reflex had the body there. */
   readonly cut?: string;
+  /** The text of a spent hold (`stalledRequest`) that ended the stops: the next leg would send the same order again. */
+  readonly held?: string;
 }
 
 /** The two codes a withdraw keeps its clause for even when it moved some items (a grant that allowed less, a window that closed). */
@@ -241,9 +244,10 @@ const KEPT_CODES = /\[CONTAINER_OVER_GRANT\]|\[CONTAINER_WINDOW_CLOSED\]/u;
  * the leg heads (a long walk gains no item). A refusal the runtime gave (another's chest, a chest that holds none now) is said
  * in its clause, so the detail shows it; a partial that moved items keeps its took clause and names the runtime's error after
  * it (the chest's own words, not a verdict on the stop). A `partial` that moved items counts. Each stop made is run by
- * `atStop`, which gets what it gave as it ends, so that is kept though a later stop throws. An abort stops before the next stop. `givesStock`:
- * which stops give the character's stock (`tookStock`): its own chests, the village warehouse's and the lent ones; what
- * another chest gives is a gain like a gathered one. Absent: every stop gives stock.
+ * `atStop`, which gets what it gave as it ends, so that is kept though a later stop throws. An abort stops before the next stop.
+ * A spent hold (`stalledRequest`) ends the stops too: the next leg would be refused the same way, so it is handed back as
+ * `held`, in no clause. `givesStock`: which stops give the character's stock (`tookStock`): its own chests, the village
+ * warehouse's and the lent ones; what another chest gives is a gain like a gathered one. Absent: every stop gives stock.
  */
 export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, atStop: AtStop, givesStock: (stop: ChestStop) => boolean = () => true): Promise<ChestTaking> {
   const clauses: string[] = [];
@@ -277,11 +281,14 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
       gaveAt += 1;
       clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}${lent}`);
     }
-    const refused = outcome.error !== null && (outcome.status === "failed" || outcome.status === "refused" || (outcome.status === "partial" && KEPT_CODES.test(outcome.error)));
+    const held = stalledRequest(outcome.error ?? undefined) ? outcome.error : null;
+    const refused = held === null && outcome.error !== null && (outcome.status === "failed" || outcome.status === "refused" || (outcome.status === "partial" && KEPT_CODES.test(outcome.error)));
     if (refused) clauses.push(gave.length > 0 ? `the ${stop.blockName} at ${placeText(stop)}: ${outcome.error}` : `could not take from the ${stop.blockName} at ${placeText(stop)}: ${outcome.error}`);
     cut = gave.length === 0 && (outcome.preempted || bodyTaken(outcome)) ? outcome.error ?? `use_container ${outcome.status}` : undefined;
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true, made, gaveAt };
+    // The cut of a stop the reflex took is kept on this way out too (`partner-chest.ts` `fetchLeft` reads it).
+    if (held !== null) return { clauses, stopped: false, made, gaveAt, held, ...(cut !== undefined && { cut }) };
   }
   return { clauses, stopped: false, made, gaveAt, ...(cut !== undefined && { cut }) };
 }
@@ -330,7 +337,7 @@ type Moved = { readonly counts: readonly ItemCount[]; readonly read: boolean };
 async function movedFrom(context: SkillContext, stop: ChestStop, before: Stacks): Promise<Moved> {
   try {
     const after = (await context.runtime.status()).inventory;
-    return { counts: given(stop, (item) => carried(after, item) - carried(before, item)), read: true };
+    return { counts: atMost(stop.takes, (item) => carried(after, item) - carried(before, item)), read: true };
   } catch {
     return { counts: stop.takes, read: false };
   }
@@ -355,22 +362,23 @@ interface TellingTrades {
 }
 
 /**
- * Runs `withdraw` at the chest of `stop` with the trades told what comes out (`takingOut`), and then what did: by the
+ * Runs `withdraw` at the chest of `stop` with the trades told which items come out (`takingOut`, with no upper count, as for
+ * a craft: a payment made meanwhile must not fill up a count the chest's goods then overflow), and then what did: by the
  * withdrawal's own answer, else by what the chest was seen to hold before and after (a cut one, or one that throws, answers
  * nothing), never by the bag. Where neither is known, nothing is said to have come out.
  */
 export async function tellingTrades(context: SkillContext, stop: ChestStop, { takingOut, at, heard }: TellingTrades, withdraw: () => Promise<ActOutcome>): Promise<{ readonly gave: readonly ItemCount[]; readonly outcome: ActOutcome }> {
   const held = await contentsOf(context, stop, at.dimension);
-  const answered = takingOut(stop.takes, at.inventory);
+  const answered = takingOut(stop.takes.map(({ item }) => ({ item, count: Infinity })), at.inventory);
   const seenGone = async (): Promise<readonly ItemCount[]> => {
     const left = await contentsOf(context, stop, at.dimension);
-    return held === null || left === null ? [] : given(stop, (item) => countOf(held, item) - countOf(left, item));
+    return held === null || left === null ? [] : atMost(stop.takes, (item) => countOf(held, item) - countOf(left, item));
   };
   let gave: readonly ItemCount[] = [];
   try {
     const outcome = await withdraw();
     const moved = transfersOf(outcome);
-    gave = moved === null ? await seenGone() : given(stop, (item) => countOf(moved, item));
+    gave = moved === null ? await seenGone() : atMost(stop.takes, (item) => countOf(moved, item));
     return { gave, outcome };
   } catch (error) {
     gave = await seenGone();
@@ -388,11 +396,11 @@ function useChest(context: SkillContext, { x, y, z, takes }: ChestStop, operatio
   return context.body.act("use_container", { operation, x, y, z, ...items }, why, { signal: context.signal });
 }
 
-/** What a stop's chest gave, by `lost` per item: never more than was asked, only what it gave some of. */
-const given = ({ takes }: ChestStop, lost: (item: string) => number): readonly ItemCount[] =>
-  takes.map(({ item, count }) => ({ item, count: Math.min(count, lost(item)) })).filter(({ count }) => count > 0);
+/** What of `asked` moved, by `moved` per item: never more than was asked, only what some of moved. */
+export const atMost = (asked: readonly ItemCount[], moved: (item: string) => number): readonly ItemCount[] =>
+  asked.map(({ item, count }) => ({ item, count: Math.min(count, moved(item)) })).filter(({ count }) => count > 0);
 
-const countOf = (items: readonly ItemCount[], item: string): number => items.filter((entry) => entry.item === item).reduce((sum, { count }) => sum + count, 0);
+export const countOf = (items: readonly ItemCount[], item: string): number => items.filter((entry) => entry.item === item).reduce((sum, { count }) => sum + count, 0);
 
 const lookSchema = z.object({ container: z.object({ contents: z.array(containerContentSchema), slotCount: z.number().optional() }) });
 
@@ -420,6 +428,19 @@ async function contentsOf({ runtime, self }: SkillContext, { x, y, z }: Position
   if (self === undefined) return null;
   const known = await runtime.knownContainers(self, { x, y, z }, 1, dimension).catch(() => []);
   return known.find((chest) => chest.x === x && chest.y === y && chest.z === z)?.items ?? null;
+}
+
+/**
+ * What this bot last saw in the chest at `at`, whoever owns it: the contents of its last opening, from what the bot itself
+ * observed (`observed_containers`), not from a list of the owner's chests (a partner's chest is in no list of mine). Null when
+ * it saw none there, or the read fails or cannot be parsed.
+ */
+export async function seenContents(runtime: Pick<BotRuntime, "queryBotData">, at: Position, dimension: string): Promise<readonly ItemCount[] | null> {
+  const sql = seenContentsSql(at, dimension);
+  if (sql === null) return null;
+  const rows = await runtime.queryBotData(sql).catch(() => null);
+  const json = rows?.[0]?.[0];
+  return typeof json === "string" ? contentsTotals(json) : null;
 }
 
 /**

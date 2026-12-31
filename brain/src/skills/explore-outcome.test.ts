@@ -147,7 +147,7 @@ test("the report names the biomes the walk saw for the first time, after the wal
   runtime.succeedEffects.navigate = () => { runtime.biomes = { ...runtime.biomes, river: [{ x: 70, z: 0 }], dark_forest: [{ x: 60, z: 0 }] }; };
   const result = await explore(runtime, "east");
   assert.equal(result.status, "done");
-  assert.match(textOf(result), /; new here: dark_forest, river; unseen land from here: /u);
+  assert.match(textOf(result), /; new here: dark_forest, river; unseen land: /u);
 });
 
 test("a walk that saw no biome for the first time has no new-here clause", async () => {
@@ -164,7 +164,7 @@ test("the new-here clause names five biomes at most, in name order", async () =>
   runtime.succeedEffects.navigate = () => {
     runtime.biomes = { ...runtime.biomes, badlands: [{ x: 40, z: 0 }], birch_forest: [{ x: 41, z: 0 }], cherry_grove: [{ x: 42, z: 0 }], desert: [{ x: 43, z: 0 }], dripstone_caves: [{ x: 44, z: 0 }], flower_forest: [{ x: 45, z: 0 }] };
   };
-  assert.match(textOf(await explore(runtime, "east")), /; new here: badlands, birch_forest, cherry_grove, desert, dripstone_caves; unseen land from here: /u);
+  assert.match(textOf(await explore(runtime, "east")), /; new here: badlands, birch_forest, cherry_grove, desert, dripstone_caves; unseen land: /u);
 });
 
 test("no new-here clause when a biome read fails, before the walk or after it", async () => {
@@ -221,6 +221,28 @@ test("an explore for a creature with a kept sighting names the place and does no
   assert.ok(navigations(runtime) > 0, "the same explore walks");
   assert.doesNotMatch(textOf(second), /not walked/u);
   assert.equal(exploredOf(second)?.target, "sheep");
+});
+
+test("a kept place across deep water is told with the boat it needs when none is carried", async () => {
+  // The chunks the line to the place crosses after the start's are mostly water (waterShareAlong averages the known ones).
+  const runtime = sheepKept([place(1158, -2335, 128)]);
+  runtime.water = { "0,-1": 0.9, "0,-2": 0.9 };
+  const first = await exploreTold(runtime, new Set<string>(), "sheep");
+  assert.equal(textOf(first), "not walked: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you: go_to 1158 -2335 (deep water on the way needs a boat: get_items oak_boat) first; this explore sent again walks its own way");
+  assert.equal(toldOf(first), true);
+});
+
+test("a boat read that fails leaves the kept place told, not an error that loses it", async () => {
+  const runtime = sheepKept([place(1158, -2335, 128)]);
+  runtime.water = { "0,-1": 0.9, "0,-2": 0.9 };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 3 }] };
+  const read = runtime.blockKinds.bind(runtime);
+  runtime.blockKinds = async (names) => { if (names.includes("oak_log")) throw new Error("no block kinds"); return read(names); };
+  const told = new Set<string>();
+  const first = await exploreTold(runtime, told, "sheep");
+  assert.equal(first.status, "done");
+  assert.match(textOf(first), /^not walked: a sheep .*: go_to 1158 -2335 first; this explore sent again walks its own way$/u);
+  assert.deepEqual([...told], ["sheep:1158:-2335"]);
 });
 
 test("a second, other kept place is told once more, nearest first; then the explore walks", async () => {

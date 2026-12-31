@@ -51,6 +51,44 @@ test("the outcome line retains evade details, stalled requests and response chai
   }
 });
 
+test("a stalled hunt names its action and leaves out the distance wording", () => {
+  const line = formatSurvivalOutcome({ kind: "outcome", source: "hostile_reflex", status: snapshot(),
+    evidence: { outcome: { outcome: "safe_separation", stall: { requestId: "hunt", action: "hunt_mob", responses: 10,
+      evades: 10, ticks: 300, threats: [{ id: 5550, name: "zombie" }], best: -1, current: -1, limit: "evades",
+      evadesOnly: true } } } });
+  assert.match(line, /\[HOSTILE_STALLED\] 10 hostile responses \(10 evades\) from zombie#5550 over 300 server ticks without progress on hunt_mob; the reflex still protects the body; choose the next action\./, line);
+  assert.doesNotMatch(line, /best remaining/);
+});
+
+test("a stalled walk says where its flights ended, and an old receipt without the ends reads as before", () => {
+  const stall = { requestId: "walk", action: "navigate", responses: 10, evades: 10, ticks: 300,
+    threats: [{ id: 7, name: "skeleton" }], best: 20, current: 20, limit: "evades" };
+  const withEnds = formatSurvivalOutcome({ kind: "outcome", source: "hostile_reflex", status: snapshot(),
+    evidence: { outcome: { outcome: "safe_separation", stall: { ...stall, ends: { min: 15.6, max: 19.2,
+      who: [{ id: 7, name: "skeleton" }] } } } } });
+  assert.match(withEnds, /\[HOSTILE_STALLED\] 10 hostile responses \(10 evades\) from skeleton#7 over 300 server ticks without progress on navigate \(best remaining 20\.0, now 20\.0\); 10 flights from skeleton#7 ended 16 to 19 blocks from it, and the order walked back to it each time; the reflex still protects the body; choose the next action\./, withEnds);
+  const old = formatSurvivalOutcome({ kind: "outcome", source: "hostile_reflex", status: snapshot(),
+    evidence: { outcome: { outcome: "safe_separation", stall } } });
+  assert.doesNotMatch(old, /flights from/);
+  assert.match(old, /; the reflex still protects the body; choose the next action\./, old);
+});
+
+test("a receipt whose flights' ends are malformed reads no flights sentence", () => {
+  const stall = { requestId: "walk", action: "navigate", responses: 10, evades: 10, ticks: 300,
+    threats: [{ id: 7, name: "skeleton" }], best: 20, current: 20, limit: "evades" };
+  const malformed = [
+    { min: "15.6", max: 19.2, who: [{ id: 7, name: "skeleton" }] },
+    { min: 15.6, max: 19.2, who: [{ id: 7 }] },
+    { min: 15.6, max: 19.2, who: "skeleton" },
+  ];
+  for (const ends of malformed) {
+    const line = formatSurvivalOutcome({ kind: "outcome", source: "hostile_reflex", status: snapshot(),
+      evidence: { outcome: { outcome: "safe_separation", stall: { ...stall, ends } } } });
+    assert.doesNotMatch(line, /flights from/, line);
+    assert.match(line, /; the reflex still protects the body; choose the next action\./, line);
+  }
+});
+
 test("ordinary replies omit diagnostics without losing them from JSON", () => {
   const status = snapshot();
   const before = structuredClone(status);

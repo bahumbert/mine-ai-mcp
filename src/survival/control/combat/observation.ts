@@ -24,7 +24,7 @@ import type { HostileDirective, HostileThreat } from "../../policy/combat/respon
 import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCombatItems } from "../../weapons/equipment.js";
 import { estimateShelter } from "../../responses/shelter-estimate.js";
 import { contextPolicy, type HostileContext } from "./context.js";
-import { answeredEvadeKind, responseScope } from "./scopes/response.js";
+import { answeredEvadeKind, answeredResponses, responseScope } from "./scopes/response.js";
 import { NO_FOES } from "../../state/foe-marks.js";
 const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES };
 function inContact(threat: HostileThreat, context: HostileContext): boolean {
@@ -105,17 +105,9 @@ function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: read
   return { answeredFights, quarryAnsweredFights, reachHeldFights };
 }
 
-/** Read shared relationship, exposure and equipment once before deciding. */
-export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CONTEXT): CombatDecisionFacts {
-  const policy = context.policy ?? DEFAULT_COMBAT_POLICY;
-  const canRecover = recoveryAvailable(bot, context.food ?? DEFAULT_FOOD_POLICY);
-  const fireball = incomingFireball(bot, HOSTILE_OBSERVATION_RANGE);
-  const answered = new Set(context.blockedResponses);
-  if (fireball && context.survival) {
-    const scope = responseScope(bot, contextPolicy(context), "deflect", fireball.id);
-    if (context.survival.answered.find(scope.capability, scope.scope)) answered.add("deflect");
-  }
-  const contacts: CombatContact[] = observeExposedAvoidanceContact(bot, context)
+/** The exposed contacts a ground decision judges, each with what the bot reads of it now. */
+function observeContacts(bot: Bot, context: HostileContext): CombatContact[] {
+  return observeExposedAvoidanceContact(bot, context)
     .filter((threat) => threat.name !== "ender_dragon")
     .map((threat) => {
       const entity = bot.entities[threat.id]!;
@@ -130,6 +122,31 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
         utility: targetFacts(bot, entity, context.attackerIds.has(entity.id)),
       };
     });
+}
+
+/**
+ * What the decision may not repeat. A reader that hands in `blockedResponses` has no contacts at hand, so the answers
+ * that depend on them (a flight's start cell) are read here, against what this decision sees.
+ */
+function observeAnswered(bot: Bot, context: HostileContext, contacts: readonly CombatContact[], fireballId: number | null): Set<string> {
+  const answered = new Set(context.blockedResponses);
+  const survival = context.survival;
+  if (!survival) return answered;
+  if (fireballId !== null) {
+    const scope = responseScope(bot, contextPolicy(context), "deflect", fireballId);
+    if (survival.answered.find(scope.capability, scope.scope)) answered.add("deflect");
+  }
+  const contactIds = contacts.map((contact) => contact.id);
+  for (const response of answeredResponses(bot, contextPolicy(context), survival, contactIds)) answered.add(response);
+  return answered;
+}
+
+/** Read shared relationship, exposure and equipment once before deciding. */
+export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CONTEXT): CombatDecisionFacts {
+  const policy = context.policy ?? DEFAULT_COMBAT_POLICY;
+  const canRecover = recoveryAvailable(bot, context.food ?? DEFAULT_FOOD_POLICY);
+  const fireball = incomingFireball(bot, HOSTILE_OBSERVATION_RANGE);
+  const contacts = observeContacts(bot, context);
   return {
     policy,
     health: bot.health,
@@ -158,8 +175,9 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     a3DecisionVersion: 2,
     p426DecisionVersion: 1,
     contactHealthVersion: 1,
-    answeredEvade: context.survival ? answeredEvadeKind(bot, contextPolicy(context), context.survival) : null,
-    answered,
+    answeredEvade: context.survival
+      ? answeredEvadeKind(bot, contextPolicy(context), context.survival, contacts.map((contact) => contact.id)) : null,
+    answered: observeAnswered(bot, context, contacts, fireball?.id ?? null),
   };
 }
 

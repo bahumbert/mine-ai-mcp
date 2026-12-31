@@ -585,6 +585,25 @@ test("a full inventory ends a cull done and its checkpoint says the goal is met"
   assert.equal(evidence.goalMet, true);
 });
 
+test("the published objective counts kills: 0 before, minus the kills after, with only the flight limit", async (t) => {
+  const inventory = { count: 0 };
+  const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
+  const { id } = await ownPen(bot, t);
+  const killed: number[] = [];
+  const action = createCollectMobDropAction(bot, fakeNavigation, fakeCombat, createDiscardedItems(),
+    { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
+  const lifetime = new AbortController();
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = action.begin(action.parse({ mob_name: "cow", max_kills: 2, region_id: id, keep_adults: 1 }), lifetime.signal, (read) => { observed.read = read; });
+  const before = observed.read!().objective;
+  const result = await run({});
+  lifetime.abort();
+
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -2, tolerance: 1, evadesOnly: true });
+});
+
 test("parse: the cull request carries the region, the kill bound and the floor, and no drop", () => {
   const request = parseHuntMobRequest({ mob_name: "cow", max_kills: 3, region_id: 2, keep_adults: 2 });
   assert.deepEqual(request.cull, { maxKills: 3, regionId: 2, keepAdults: 2 });

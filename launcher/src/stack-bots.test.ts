@@ -6,6 +6,8 @@ import type { RosterEvent } from "../../brain/src/roster-protocol.ts";
 import { settingsPath } from "./settings.ts";
 import { hostHealth, json, stackFixture, startedFixture, type StackFixture } from "./stack-test-support.ts";
 import { describeStack, startBot, startStack, stopBot, type StackState } from "./stack.ts";
+import { otherAgentsFile, type RunningBot } from "./stack-state.ts";
+import { watchBotConnection } from "./stack-connection.ts";
 
 for (const [label, settingsFileExists, expected] of [
   [
@@ -428,4 +430,205 @@ test("an idle brain that fails to stop does not fail the bot's stop: the stop an
   };
   assert.deepEqual(await stopBot(state, "ayla"), { ok: true, message: "Ayla stopped." });
   assert.ok(fixture.said.some((line) => line.includes("brain") && line.includes("brain would not end")), fixture.said.join("\n"));
+});
+
+// Plan 2026-12-27-fix-lost-connection Task 4: the launcher says when a running bot loses its connection, is back, or does not try again.
+const LOST_REASON = "Minecraft kicked MineAI: Flying is not enabled";
+const LOST_LINE = `Ayla lost the server (${LOST_REASON}); trying again.`;
+const BACK_LINE = "Ayla is back.";
+const GAVE_UP_LINE = `Ayla lost the server (${LOST_REASON}) and does not try again: its host gave up starting it. Fix that, then: mine-ai bot start ayla`;
+const HOST_DIAGNOSTICS = "http://127.0.0.1:25575/diagnostics/runtime";
+
+/** One host answer of `GET /diagnostics/runtime` (`runtime-supervisor-requests.ts`): an outage with these fields, else ready. */
+const outageOf = (fields: { final?: string | null; retrying?: boolean; reason?: string; attempt?: number }) => ({
+  state: "failed",
+  outage: { reason: LOST_REASON, final: null, attempt: 1, retrying: true, ...fields },
+});
+const READY = { state: "ready", outage: null };
+
+/** Answers the host's diagnostics one request after the other; `"refused"` is a refused connection. A request past the list is a refusal. */
+function diagnosticsAnswers(fixture: StackFixture, answers: (object | "refused")[]): void {
+  fixture.network.route("GET", HOST_DIAGNOSTICS, () => {
+    const next = answers.shift();
+    return next === undefined || next === "refused" ? Promise.reject(new TypeError("refused")) : json(next);
+  });
+}
+
+const diagnosticsRequests = (fixture: StackFixture): number => fixture.network.requests.filter((request) => request.url === HOST_DIAGNOSTICS).length;
+
+/** The other-agents file the brains read (`stack-state.ts` `otherAgentsFile`). */
+const readOtherAgents = (state: StackState): unknown => JSON.parse(readFileSync(otherAgentsFile(state), "utf8"));
+
+/**
+ * Runs a bot's connection watch by hand: each `turn()` releases its wait, then reports `"waiting"` once the watch waits
+ * again, or `"ended"` once it has returned. The watch's own sleep (5 s) is replaced for this test only: the stack's other
+ * waits (a brain's answer to a stop or a start) go on as the fixture sleeps.
+ */
+function watchByTurns(state: StackState, bot: RunningBot) {
+  const releases: (() => void)[] = [];
+  const reached: { next: (() => void) | null } = { next: null };
+  const sleepOfStack = state.deps.sleep;
+  state.deps.sleep = (ms) =>
+    ms !== 5_000
+      ? sleepOfStack(ms)
+      : new Promise<void>((resolve) => {
+          releases.push(resolve);
+          reached.next?.();
+        });
+  const ended = watchBotConnection(state, bot).then(() => "ended" as const);
+  return {
+    async turn(): Promise<"waiting" | "ended"> {
+      const waiting = new Promise<"waiting">((resolve) => (reached.next = () => resolve("waiting")));
+      releases.shift()?.();
+      return Promise.race([waiting, ended]);
+    },
+  };
+}
+
+/** A started Ayla on port 25575 (its own watch is not running: the stack fixture supplies a no-op). */
+async function runningAyla() {
+  const { fixture, state } = await stackWithoutBots();
+  const started = await startBot(state, "ayla");
+  assert.equal(started.ok, true, started.message);
+  const bot = state.bots.get("ayla")!;
+  return { fixture, state, bot, said: fixture.said.length };
+}
+
+test("a lost connection is said once over three turns of outage, and the bot being back is said once after it", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  diagnosticsAnswers(fixture, [outageOf({ attempt: 1 }), outageOf({ attempt: 2 }), outageOf({ attempt: 3 }), READY, READY]);
+  const watch = watchByTurns(state, bot);
+  await watch.turn();
+  await watch.turn();
+  await watch.turn();
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE]);
+  assert.equal(bot.status, "running");
+  await watch.turn();
+  await watch.turn();
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE, BACK_LINE]);
+});
+
+test("an NBT kick reason reads as its words in the lost line", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  const nbtReason = JSON.stringify({ type: "compound", value: { text: { type: "string", value: "Flying is not enabled" } } });
+  diagnosticsAnswers(fixture, [outageOf({ reason: nbtReason })]);
+  await watchByTurns(state, bot).turn();
+  assert.deepEqual(fixture.said.slice(said), ["Ayla lost the server (Flying is not enabled); trying again."]);
+});
+
+const GIVE_UPS = [
+  ["name_in_use", "another player is on the server with that name"],
+  ["banned", "the server banned it"],
+  ["not_whitelisted", "it is not on the server's whitelist"],
+  [null, "its host gave up starting it"],
+] as const;
+
+for (const [final, why] of GIVE_UPS) {
+  test(`a lost connection that does not try again (${final ?? "host gave up"}) says why, ends the bot, and "bot start" starts it`, async () => {
+    const { fixture, state, bot, said } = await runningAyla();
+    assert.deepEqual(readOtherAgents(state), { usernames: ["Ayla"] });
+    diagnosticsAnswers(fixture, [outageOf({ final, retrying: false })]);
+    const watch = watchByTurns(state, bot);
+    assert.equal(await watch.turn(), "ended");
+    assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: ${why}. Fix that, then: mine-ai bot start ayla`]);
+    assert.equal(bot.status, "ended");
+    assert.deepEqual(readOtherAgents(state), { usernames: [] });
+    // The one brain gets the bot's remove, and stops: no bot plays in it.
+    assert.equal(fixture.children.brainCommands().at(-1)?.cmd, "remove");
+    assert.equal(state.brain, null);
+    const restart = await startBot(state, "ayla");
+    assert.equal(restart.ok, true, restart.message);
+    assert.equal(state.bots.get("ayla")!.status, "running");
+    assert.deepEqual(spawnedFor(fixture, "ayla"), ["host-ayla", "host-ayla"]);
+    assert.equal(fixture.children.spawns.filter((call) => call.name === "brain").length, 2, "a new brain takes it in");
+  });
+}
+
+/** Each way a bot's watch must end at once: the stop happens while the watch waits, and the watch then says nothing. */
+const ENDED_WITHOUT_A_LINE: [string, (state: StackState, bot: RunningBot) => Promise<unknown> | void][] = [
+  ["stopped", async (state) => assert.equal((await stopBot(state, "ayla")).ok, true)],
+  ["no longer in the stack", (state, bot) => void state.bots.delete(bot.id)],
+  ["with status stopping", (_state, bot) => void (bot.status = "stopping")],
+  ["while its stack is stopping", (state) => void (state.phase = "stopping")],
+];
+
+for (const [label, stop] of ENDED_WITHOUT_A_LINE) {
+  test(`a bot ${label} ends its watch with no line and asks its host nothing`, async () => {
+    const { fixture, state, bot, said } = await runningAyla();
+    diagnosticsAnswers(fixture, [outageOf({})]);
+    const watch = watchByTurns(state, bot);
+    await stop(state, bot);
+    assert.equal(await watch.turn(), "ended");
+    assert.deepEqual(fixture.said.slice(said), []);
+    assert.equal(diagnosticsRequests(fixture), 0);
+  });
+}
+
+test("a bot stopped while its host answers gets no line and keeps its stopping status", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  fixture.network.route("GET", HOST_DIAGNOSTICS, () => {
+    bot.status = "stopping";
+    return json(outageOf({}));
+  });
+  const watch = watchByTurns(state, bot);
+  assert.equal(await watch.turn(), "waiting");
+  assert.deepEqual(fixture.said.slice(said), []);
+  assert.equal(await watch.turn(), "ended");
+  assert.deepEqual(fixture.said.slice(said), []);
+  assert.equal(bot.status, "stopping");
+});
+
+test("a lost connection the host then gives up on is said as given up, after its lost line", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  diagnosticsAnswers(fixture, [outageOf({}), outageOf({ retrying: false })]);
+  const watch = watchByTurns(state, bot);
+  assert.equal(await watch.turn(), "waiting");
+  assert.equal(await watch.turn(), "ended");
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE, GAVE_UP_LINE]);
+  assert.equal(bot.status, "ended");
+});
+
+test("a refusal the host still retries on is said at once, as its final line", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  diagnosticsAnswers(fixture, [outageOf({ final: "banned" })]);
+  assert.equal(await watchByTurns(state, bot).turn(), "ended");
+  assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: the server banned it. Fix that, then: mine-ai bot start ayla`]);
+  assert.equal(bot.status, "ended");
+});
+
+test("a host that is starting again is not yet back", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  diagnosticsAnswers(fixture, [outageOf({}), { state: "starting", outage: null }, READY]);
+  const watch = watchByTurns(state, bot);
+  assert.equal(await watch.turn(), "waiting");
+  assert.equal(await watch.turn(), "waiting");
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE]);
+  assert.equal(await watch.turn(), "waiting");
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE, BACK_LINE]);
+});
+
+test("a started bot is watched by the real watch, which first waits 5 s", async () => {
+  const { state } = await stackWithoutBots();
+  delete state.deps.watchBotConnection;
+  const sleepOfStack = state.deps.sleep;
+  const waits: number[] = [];
+  state.deps.sleep = (ms) => {
+    waits.push(ms);
+    return ms === 5_000 ? new Promise<void>(() => {}) : sleepOfStack(ms);
+  };
+  assert.equal((await startBot(state, "ayla")).ok, true);
+  assert.equal(waits.includes(5_000), true);
+});
+
+test("a diagnostics request that is refused says nothing, and the next answer is read as usual", async () => {
+  const { fixture, state, bot, said } = await runningAyla();
+  diagnosticsAnswers(fixture, ["refused", "refused", outageOf({})]);
+  const watch = watchByTurns(state, bot);
+  await watch.turn();
+  await watch.turn();
+  assert.deepEqual(fixture.said.slice(said), []);
+  assert.equal(bot.status, "running");
+  await watch.turn();
+  assert.deepEqual(fixture.said.slice(said), [LOST_LINE]);
+  assert.equal(diagnosticsRequests(fixture), 3);
 });

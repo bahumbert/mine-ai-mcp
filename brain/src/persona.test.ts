@@ -225,7 +225,7 @@ test("every character may wait, whatever its own list says, and its work prompt 
 test("conversation settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
-    sociability: 0.15, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20,
+    sociability: 0.15, checkEverySeconds: 30, pairCooldownMinutes: 10, declineCooldownMinutes: 5, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20,
     silenceSeconds: 60, groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
   };
   assert.deepEqual(personaSchema.parse(base).settings.conversation, defaults);
@@ -413,7 +413,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 78);
+  assert.equal(paths.length, 79);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

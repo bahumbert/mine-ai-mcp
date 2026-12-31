@@ -118,6 +118,28 @@ test("a refused furnace is not named once nothing is left to smelt", async () =>
   assert.doesNotMatch(result.detail, /furnace close by/u);
 });
 
+/** A home 20 blocks from the bot (which stands at 0,64,0): the walk back to it is needed (farther than 3 blocks). */
+const FAR_HOME = { x: 20, y: 64, z: 0 };
+
+test("the walk back to the site ends with no route, a standing furnace out of reach, one carried: the furnace is set down where the bot stands, and the smelt is done", async () => {
+  const runtime = smeltRuntime([{ name: "raw_iron", count: 3 }, { name: "coal", count: 2 }, { name: "furnace", count: 1 }], "3,64,0");
+  runtime.failures.navigate = NO_ROUTE;
+  const result = await gatherMaterials(gathering(runtime), IRON, "supplies", FAR_HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(furnaceCalls(runtime), ["smelt_item"], calledTools(runtime).join(", "));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "smelt_item").at(-1)?.input.temporary_workstation, true);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate" && call.input.x === 3).length, 1, "the standing furnace is walked to once");
+});
+
+test("the walk back to the site ends with no route, a standing furnace out of reach, none carried: one is crafted and the smelt is done", async () => {
+  const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");
+  runtime.failures.navigate = NO_ROUTE;
+  const result = await gatherMaterials(gathering(runtime), IRON, "supplies", FAR_HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(furnaceCalls(runtime), ["craft furnace", "smelt_item"], calledTools(runtime).join(", "));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate" && call.input.x === 3).length, 1, "the standing furnace is walked to once");
+});
+
 test("a standing furnace whose walk fails at first smelts on the retry, and no furnace is crafted", async () => {
   const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");
   runtime.failNext.navigate = { error: NO_ROUTE };
@@ -148,8 +170,6 @@ for (const { name, tool, error, times, calls } of SETBACKS) {
 const NOT_THE_FURNACE: readonly { readonly name: string; readonly refuse: (runtime: FakeRuntime) => void; readonly answer: RegExp }[] = [
   { name: "a reflex that held the body to its limit", answer: /REFLEX_LIMIT/u,
     refuse: (runtime) => { runtime.failNext.smelt_item = { error: "[REFLEX_LIMIT] hostile_reflex held the body for 60 s, its limit; it was stopped and the body released." }; } },
-  { name: "a walk the runtime refused to run", answer: /RUNTIME_UNAVAILABLE/u,
-    refuse: (runtime) => { runtime.refuseNext = { state: "refused", code: "RUNTIME_UNAVAILABLE", error: "The bot connection has ended.", activeActionId: null, unretrievedActionId: null }; } },
 ];
 for (const { name, refuse, answer } of NOT_THE_FURNACE) {
   test(`${name} is no refusal of the standing furnace: the gathering ends with it, no furnace is crafted`, async () => {
@@ -162,6 +182,15 @@ for (const { name, refuse, answer } of NOT_THE_FURNACE) {
     assert.ok(!furnaceCalls(runtime).includes("craft furnace"), calledTools(runtime).join(", "));
   });
 }
+
+// A walk the runtime refused with RUNTIME_UNAVAILABLE is a restart under the body (body.ts RESTART_CODES): it throws out of
+// the gathering like any restart, for the step runner to handle; it is not a failed walk, and no furnace is crafted.
+test("a walk the runtime refused to run is a restart, not a refusal of the standing furnace: no furnace is crafted", async () => {
+  const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");
+  runtime.refuseNext = { state: "refused", code: "RUNTIME_UNAVAILABLE", error: "The bot connection has ended.", activeActionId: null, unretrievedActionId: null };
+  await assert.rejects(gather(runtime, IRON), /\[BODY_RESTARTED\] the body restarted: navigate was not done/u);
+  assert.ok(!furnaceCalls(runtime).includes("craft furnace"), calledTools(runtime).join(", "));
+});
 
 test("a cancel at the walk to the standing furnace stops the gathering: nothing smelted, nothing crafted", async () => {
   const runtime = smeltRuntime(KIT_AND_STONE, "3,64,0");

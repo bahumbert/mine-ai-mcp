@@ -6,6 +6,7 @@ import { isPersonaId, settingsPath } from "./settings.ts";
 import { addToBrain, dropFromBrain, removeFromBrain, stopIdleBrainOrSay, stoppedWhileStarting } from "./stack-brain.ts";
 import type { ChildExit } from "./processes.ts";
 import { describeExit, isStopRequested, logFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
+import { watchBotConnection } from "./stack-connection.ts";
 
 const HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 const BOT_STOP_TIMEOUT_MS = 10_000;
@@ -123,6 +124,8 @@ async function launchBot(state: StackState, bot: RunningBot): Promise<string | n
   }
   setStatus(state, bot, "running");
   reportEndOf(state, bot, host.exited);
+  // Watches the host's connection until the bot stops or is removed (`stack-connection.ts`); a stack test supplies a no-op.
+  void (deps.watchBotConnection ?? watchBotConnection)(state, bot);
   return null;
 }
 

@@ -2,16 +2,18 @@
 import { claimCentre, describeClaim, sameNameIn } from "./claim-text.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { livesWith } from "./village/shared-lands.ts";
+import { ownPlots } from "./land/plots.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { INVENTORY_SLOTS } from "./inventory-room.ts";
-import { stayPart } from "./stay-part.ts";
+import { stayPart } from "./prompt-parts-stay.ts";
+import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
+import { saidName, saidText } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBillText } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
@@ -20,7 +22,7 @@ import { MAX_STEP_FAILURES, PROMPT_STEPS, stepDetailWithHint, type ChatLine, typ
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, shownAt, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
-import { areaWords, areasByHolder } from "../../src/world/protected-regions.ts";
+import { areasByHolder, ownerWords } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
@@ -120,13 +122,15 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 }
 
 /**
- * Her own area as `#4 the patch (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
- * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`; a village row's label and owner are quoted too.
+ * Her own area as `#4 "the patch" (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
+ * may write a label): `"Tom's house" of another bot (held by Tom, owner Tom, 1 60 0 to 9 80 8)`. A label is one line, cut and quoted.
+ * A seen or village row's owner is a sign's text, so it stays quoted as one (`ownerWords`).
  */
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
-  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
-  return area.village === true ? `#${area.regionId} ${JSON.stringify(area.label)} (owner ${areaWords(area).owner}, ${box})` :`#${area.regionId} ${area.label} (owner ${areaWords(area).owner}, ${box})`;
+  if (area.holder !== undefined) return `${saidText(area.label, 80)} of another bot (held by ${saidName(area.holder)}, owner ${saidName(area.owner)}, ${box})`;
+  const owner = area.seen === true || area.village === true ? ownerWords(area) : saidName(area.owner);
+  return `#${area.regionId} ${saidText(area.label, 80)} (owner ${owner}, ${box})`;
 }
 
 /**
@@ -156,7 +160,7 @@ function joined(items: readonly string[], more: string): string {
   return [...items, ...(more === "" ? [] : [more])].join("; ");
 }
 
-const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
+const describeLand = (area: ProtectedArea) => `#${area.regionId} ${saidText(area.label, 80)} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
 /**
  * Others' sign claims, nearest box centre first (spec 2026-11-25-sign-claims D7): facts the model weighs, said to be
@@ -184,7 +188,7 @@ function describeInventory(snapshot: BotSnapshot): string {
   if (snapshot.inventory.length === 0) return "empty";
   const totals = new Map<string, number>();
   for (const stack of snapshot.inventory) totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
-  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${snapshot.inventory.length} of ${INVENTORY_SLOTS} slots used)`;
+  return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${carriedRows(snapshot.inventory).length} of ${INVENTORY_SLOTS} slots used)`;
 }
 
 function fixedPart(key: string, text: string, before = "\n"): PromptPart {
@@ -204,11 +208,11 @@ export interface KnownGround {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
  * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims, situationEvent }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims, situationEvent }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView, home?: string): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
-    fixedPart("condition", conditionLine(snapshot, places, combatStance)),
+    fixedPart("condition", conditionLine(snapshot, places, combatStance, home)),
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
@@ -225,7 +229,7 @@ export function historyPart(history: readonly ChatLine[]): PromptPart {
   const render = (level: number): string => {
     if (history.length === 0) return "Recent chat: (none)";
     // Whom each line spoke to, as she read it then ("unclear" says nothing, so it is left out).
-    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.join(", ")}`;
+    const to = (line: ChatLine) => line.to === undefined || line.to.length === 0 || line.to.includes("unclear") ? "" : ` to ${line.to.map(saidName).join(", ")}`;
     const shown = history.slice(-shownAt(HISTORY_SHOWN, level));
     return `Recent chat (with whom each line spoke to, as you read it then):\n${shown.map((line) => `${line.speaker}${to(line)}: ${JSON.stringify(line.text)}`).join("\n")}`;
   };
@@ -244,13 +248,17 @@ export function describeStepLines(shown: readonly StepRecord[], detailChars: num
 }
 
 /** The latest steps, numbered within the shown slice; at a shrunk level the older details are cut, the last two never. */
-function stepsPart(steps: readonly StepRecord[]): PromptPart {
+function stepsPart(steps: readonly StepRecord[], taken?: number): PromptPart {
   const recent = steps.slice(-PROMPT_STEPS);
+  // The work keeps only its last 20 records, so the steps taken count the ones it has dropped too.
+  const recorded = Math.max(steps.length, taken ?? 0);
   const shownAtLevel = (level: number) => recent.slice(-shownAt(STEPS_SHOWN, level));
   const render = (level: number): string => {
     if (recent.length === 0) return "Steps so far: none yet.";
+    const shown = shownAtLevel(level).length;
     const lines = describeStepLines(shownAtLevel(level), level > 0 ? STEP_DETAIL_CHARS : Infinity);
-    return `Steps so far, oldest first:\n${lines.join("\n")}`;
+    const head = shown < recorded ? `Steps so far (last ${shown} of ${recorded}), oldest first:` : "Steps so far, oldest first:";
+    return `${head}\n${lines.join("\n")}`;
   };
   const label = (level: number) => {
     const shown = shownAtLevel(level).length;
@@ -364,16 +372,28 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
   return input.canBreed === true && input.situation === undefined;
 }
 
-/** The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `ask_chest`, `wall`, `move_things`), each only when its flag is true. */
+/**
+ * Whether the work prompt of this input shows the farm line without a farm: the bot keeps no farm (`farms` is given and empty;
+ * absent means not checked) and owns no farm plot in its dimension. The one place that says it (plan 2026-12-27-fix-building-places Task 4).
+ */
+export function noFarmOffered(input: Pick<WorkInput, "snapshot" | "farms" | "areas" | "persona">): boolean {
+  return input.farms !== undefined && input.farms.length === 0 && !ownPlots(input.areas, input.persona.username, input.snapshot.dimension).some((plot) => plot.kind === "farm");
+}
+
+/**
+ * The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `ask_chest`,
+ * `wall`, `move_things`), each only when its flag is true; `noFarm` picks the farm line without a farm.
+ */
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean; readonly moveThings?: boolean; // moveThings: the old house's land is left to empty and no situation event decides
   readonly breed?: boolean; readonly askChest?: boolean; readonly askOps?: readonly ("take" | "put")[]; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: a chest offer in the chest lines, for askOps
+  readonly noFarm?: boolean;
 }
 
-/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, `offersAskChest`, the wall list, the old land). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "chestLines" | "wall" | "oldHouseDoor">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), askOps: askedOps(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined };
+/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, `offersAskChest`, the wall list, the old land), and which farm line it shows (`noFarmOffered`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "chestLines" | "wall" | "oldHouseDoor" | "farms" | "areas" | "persona">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), askOps: askedOps(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined, noFarm: noFarmOffered(input) };
 }
 
 /**
@@ -461,7 +481,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null && objective.needErrand === undefined ? "your own goal" : `asked by ${objective.requester ?? objective.needErrand?.poster}`;
   const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [], situationEvent: input.situation !== undefined };
-  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance, input.situation === undefined ? input.houseStep : undefined);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
     ...situation.slice(0, afterPlaces),
@@ -473,7 +493,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
-    stepsPart(input.steps),
+    stepsPart(input.steps, input.made?.stepsTaken),
     madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", carriedNote(input), "\n\n"),

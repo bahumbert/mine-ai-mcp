@@ -1,0 +1,53 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: bed-at-home
+tags: [acceptance]
+description: >-
+  The real Agent builds a small home by day (the build skill, template small-home-europe, asked by a scripted model) on grass,
+  from the 26 full blocks it carries. Then, with one white bed in its bag, a scripted model asks for store_items of the bed.
+  Witnesses: S1 the store ends done and says the bed is out of the bag at the home; S2 a bed block stands in the room; S3 the
+  bag holds no bed. Not proven: the model's own choice to store (it is scripted), and where the game puts the bed in the room.
+
+# The arena is the one of small-home-at-hand.yaml: grass at y -61, the bot stands at y -60. Regions, plots and claims are in
+# temporary storage: each run starts with none.
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The levelling tools of the site, as in small-home-at-hand.yaml.
+      - { item: iron_shovel, count: 1 }
+      - { item: iron_hoe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      # The 26 full blocks of the home: 12 dirt, 8 cobblestone, 6 netherrack. Then the one bed the store is asked for.
+      - { item: dirt, count: 12 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+      - { item: white_bed, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/store-bed-at-home.ts, --without-runtime]
+
+params:
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+
+# Bounds are not measured yet (the first run of this scene sets them): the build as small-home-at-hand (listening 200, first
+# build 1440 server ticks), the store 1200 and the bed 400 (`drivers/store-bed-at-home.ts`). Summed, about 3240 ticks, 162 game
+# seconds: the goal timeout is 190.
+goal:
+  kind: all
+  timeout: 190
+  goals:
+    - { kind: completion, who: Actor }

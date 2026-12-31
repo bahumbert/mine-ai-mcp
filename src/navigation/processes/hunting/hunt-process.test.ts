@@ -73,6 +73,30 @@ function waterFixture(rate: number) {
   return { ...harness, lifetime, create, packetMs: 20_000 / rate };
 }
 
+test("a hunt whose last route timed out says unreachable, with the last target's position as `at`", async () => {
+  // Every route to the rabbit times out, so its stops are final and the hunt settles on the last one it made.
+  const { bot } = fakeBot([{ id: 7, at: new Vec3(20, 64, 0) }]);
+  const result = await hunt(bot, request({
+    route: async () => ({ status: "stopped", reason: "search timed out after 2000 ms compute (limit 2000 ms); no path or usable partial route found", elapsedMs: 0 }),
+  }));
+  assert.equal(result.status, "unreachable");
+  assert.match(result.reason ?? "", /^search timed out after 2000 ms/);
+  assert.deepEqual({ x: result.at?.x, y: result.at?.y, z: result.at?.z }, { x: 20, y: 64, z: 0 });
+});
+
+test("a hunt satisfied after a stopped route returns no `at`", async () => {
+  const { bot } = fakeBot([{ id: 7, at: new Vec3(20, 64, 0) }]);
+  let satisfied = false;
+  const result = await hunt(bot, request({
+    isSatisfied: () => satisfied,
+    route: async () => {
+      satisfied = true;
+      return { status: "stopped", reason: "search timed out after 2000 ms compute", elapsedMs: 0 };
+    },
+  }));
+  assert.deepEqual(result, { status: "satisfied", reason: null });
+});
+
 for (const rate of [20, 10]) {
   for (const stopped of [false, true]) test(`${rate} tps: in-flight water route joins on ${stopped ? "stopped-clock wall" : "server-tick"} expiry`, async () => {
     const f = waterFixture(rate);
@@ -605,7 +629,7 @@ test("a second stop on the same target is final, and the reason names its last s
 
     assert.equal(attempts, row.attempts, row.name);
     assert.deepEqual(selected, [7], `${row.name}: same-target retries are not retargets`);
-    assert.deepEqual(result, row.result, row.name);
+    assert.deepEqual(result, { ...row.result, at: { x: row.at.x, y: row.at.y, z: row.at.z } }, row.name);
   }
 });
 

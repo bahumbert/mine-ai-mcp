@@ -1,22 +1,21 @@
 // The protected areas a skill knows and checks: the nearest clear spot, how one is named, and the agent's list of them,
 // kept in place by the skills that protect or release one; the overlap tests live in `protected-areas.ts`.
-import { areaWords } from "../../../src/world/protected-regions.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { SITE_SEARCH } from "../building/house-site.ts";
-import { describeOverlaps as describeAreas, overlapsOf } from "../protected-areas.ts";
+import { describeOverlaps as describeAreas, overlapsOf, ownerSaid } from "../protected-areas.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { saidText } from "../said-text.ts";
 
 export { overlapsOf, SITE_SEARCH };
 export { isLevelingMargin, LEVELING_LABEL, overlapsBox as boxesOverlap } from "../protected-areas.ts";
 
 /**
- * "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's
- * name). A village row's label and owner are a sign's text: quoted, as the prompt's area lines quote them.
+ * `#2 "farm" (yours)`, `#1 "home" (owned by Tom)`: an area named by its id, its label and whose it is (`self` is the bot's
+ * name). A village row's owner is a sign's text: quoted, as the prompt's area lines quote it.
  */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
-  const words = areaWords(area);
-  return `#${area.regionId} ${words.label} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${words.owner}`})`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${ownerSaid(area)}`})`;
 }
 
 /** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */

@@ -52,17 +52,20 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
 test("a carried door hangs (hung record, its wood remembered); the build is told complete only once a sign of her own is placed", async () => {
   const sign = { name: "oak_sign", count: 1, families: ["sign"] };
   const open = new RegExp(`^built a small europe home, door at x=0 y=64 z=2 facing north; it has no sign yet: fetch a sign, then ${REPEAT_PATTERN} again$`, "u");
-  for (const { name, door, extra, owed, signs, detail } of [
+  for (const { name, door, extra, owed, signs, detail, whole, refused } of [
     { name: "no sign: the words of a finished build wait for it", door: "birch_door", extra: [], owed: [], signs: 0, detail: open },
-    { name: "a carried sign", door: "oak_door", extra: [sign], owed: [], signs: 1, detail: /; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u },
+    { name: "a carried sign", door: "oak_door", extra: [sign], owed: [], signs: 1, detail: /; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u, whole: true },
     { name: "a sign a trade owes stays in the bag", door: "oak_door", extra: [sign], owed: [{ item: "oak_sign", count: 1, partner: "Tom", tradeId: "t1" }], signs: 0, detail: open },
+    // How often a refused sign is tried is the claim's own business (claim-sign.test.ts).
+    { name: "a carried sign the game refuses: its claim is still to write", door: "oak_door", extra: [sign], owed: [], signs: undefined, detail: /; no claim sign yet: /u, refused: "[PLACE_SIGN_NO_SUPPORT] Choose a supported cell." },
   ]) {
     const runtime = site([{ name: "dirt", count: 25 }, { name: door, count: 1 }, ...extra]);
+    if (refused !== undefined) runtime.failures.place_sign = refused;
     const { context } = agent(runtime, { owed: () => owed });
     const result = await runStep(STEP, context);
-    assert.equal(result.status, "done", `${name}: ${detailOf(result)}`);
     assert.match(detailOf(result), detail, name);
-    assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, signs, name);
+    assert.equal(wholeOfDone(result), whole, name);
+    if (signs !== undefined) assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, signs, name);
     assert.equal(doorCells(runtime).at(-1)?.block_name, door, name);
     // The site faces north: the door faces into the home, whatever its wood.
     assert.ok(doorCells(runtime).every((cell) => cell.facing === "south"), `${name}: ${JSON.stringify(doorCells(runtime))}`);
@@ -351,7 +354,7 @@ test("a standing home takes a carried door and sign: one door cell, no air cell,
   runtime.placesSigns();
   const before = builds(runtime).length;
   const done = await runStep(AT_DOOR, context);
-  assert.equal(done.status, "done", detailOf(done));
+  assert.equal(wholeOfDone(done), true, "the sign written ends the home");
   assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has its door; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u);
   const sent = builds(runtime).slice(before).flatMap((call) => call.blocks);
   assert.deepEqual(sent.filter((cell) => cell.block_name === "air"), [], "no air cell is sent");
@@ -362,7 +365,7 @@ test("a standing home takes a carried door and sign: one door cell, no air cell,
   assert.ok(context.home!()?.house.claim, "the claim is kept in the record");
   const after = builds(runtime).length;
   const again = await runStep(AT_DOOR, context);
-  assert.equal(again.status, "done", detailOf(again));
+  assert.equal(wholeOfDone(again), true, "already finished");
   assert.match(detailOf(again), /^your small home at x=0 y=64 z=2 is already finished: nothing was built$/u);
   const resent = builds(runtime).slice(after).flatMap((call) => call.blocks);
   assert.ok(resent.every((cell) => runtime.world.get(`${cell.x},${cell.y},${cell.z}`) === cell.block_name), "nothing placed: every cell sent already stands");
@@ -380,7 +383,7 @@ test("a hung home with its claim sign gone and none carried: the repeat places n
   runtime.signs = [];
   runtime.snapshot = { ...runtime.snapshot, inventory: [] };
   const again = await runStep(AT_DOOR, context);
-  assert.equal(again.status, "done", detailOf(again));
+  assert.equal(wholeOfDone(again), undefined, "the claim sign is to be written again");
   assert.match(detailOf(again), /^your small home at x=0 y=64 z=2: nothing was built; no claim sign yet: /u);
   assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 1, "no sign is placed without one carried");
 });
@@ -780,6 +783,7 @@ test("a finished home whose sign was broken, a sign carried: put back, told noth
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_sign", count: 1, families: ["sign"] }] };
   const again = await runStep(AT_DOOR, context);
   assert.match(detailOf(again), /^your small home at x=0 y=64 z=2: nothing was built; claim sign placed: Ayla; /u);
+  assert.equal(wholeOfDone(again), true, "nothing built, the claim written again");
   assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 2);
 });
 
@@ -800,4 +804,18 @@ test("cancelled while the blocks are chosen again: stopped, and no build call fo
   const result = await runStep(STEP, agent(runtime, { signal: controller.signal }).context);
   assert.equal(result.status, "stopped", detailOf(result));
   assert.equal(builds(runtime).length, buildsAtStop, "no build call follows the stop");
+});
+
+/** The `whole` mark of a step that ended done (spec 2026-12-26-l7-goal-end D1): an own goal's end check is asked on it. */
+function wholeOfDone(result: Awaited<ReturnType<typeof runStep>>): true | undefined {
+  assert.equal(result.status, "done", detailOf(result));
+  return result.status === "done" ? result.whole : undefined;
+}
+
+test("a standing small home that takes its door with no sign carried is not whole: the sign is still to come", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "birch_door", count: 1 }] };
+  const doorOnly = await runStep(AT_DOOR, context);
+  assert.match(detailOf(doorOnly), /now has its door; it has no sign yet: /u);
+  assert.equal(wholeOfDone(doorOnly), undefined);
 });

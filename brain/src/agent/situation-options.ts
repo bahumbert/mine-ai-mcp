@@ -3,8 +3,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
-import { templateOfHouse } from "../building/templates.ts";
-import { homeLayout, type HomeLayout } from "../shelter/home-shelter.ts";
+import { layoutOfHouse, type HomeLayout } from "../shelter/home-shelter.ts";
 import { homeOccupant } from "../shelter/home-shut.ts";
 import { goHomeCell, homeShelterOption, shutsNightOut } from "./shut-in-menu.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
@@ -16,15 +15,14 @@ import { matchesOfferedForm } from "./offered-form.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { sameCell } from "../skills/structure-audit.ts";
-import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
 import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, sinceDeathClause, tripDeathsClause, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
-import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
-import { FOOD, type FoodSource } from "../gathering/food-source.ts";
-import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
+import type { FoodSource } from "../gathering/food-source.ts";
+import { foodToEat, hungryOptions } from "./food-options.ts";
+import { asksFood } from "./hunger-watch.ts";
 import { foodFact, gearFact, healthFact } from "./weigh-facts.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -227,8 +225,7 @@ const homeIsClose = (distance: number, boldness: BoldnessValue, snapshot: BotSna
 export function openHomeLayout(house: NonNullable<KnownPlace["house"]>, dimension: string): HomeLayout | null {
   if (house.starter !== true || house.hung === true) return null;
   if (house.dimension !== undefined && !sameDimension(house.dimension, dimension)) return null;
-  const template = templateOfHouse(house);
-  return template === undefined ? null : homeLayout({ template, house });
+  return layoutOfHouse(house);
 }
 
 /**
@@ -344,43 +341,6 @@ function bedsFact(timeOfDay: number): string {
   return `beds work in ${((BEDTIME_START_TICK - timeOfDay) / TICKS_PER_MINUTE).toFixed(1)} min`;
 }
 
-/** The most filling carried food, or null when none is carried. */
-function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
-  let best: { readonly name: string; readonly points: number } | null = null;
-  for (const food of snapshot.foods) if (best === null || food.points > best.points) best = food;
-  return best;
-}
-
-/** A `get_items` step for the item the source names, as the model answers it. */
-const getItemsForm = (item: string, count: number): string => JSON.stringify({ skill: "get_items", items: [{ item, count }] });
-
-/**
- * The hungry menu's food options (spec D5), after carry on: the nearest chest that holds food and the nearest animal that gives
- * some (loaded, or a kept place), each a `get_items` of the source's own item, except a kept place, which is asked as `food`, the only form that walks to it (`get-items.ts:210`), then a look for food in new land. Each is
- * offered only when the persona has the skill; a read that found nothing leaves the explore alone. A loaded species is counted by
- * its animals outside protected areas, and one in sight with none of them is passed over.
- */
-function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boolean): SituationOption[] {
-  const chest = (input.foods ?? []).find(({ kind }) => kind === "stored");
-  const inSight = new Map(animalMobs(input.snapshot.mobs).map((mob) => [mob.name, freeAnimals(mob)]));
-  const living = (input.foods ?? []).find(({ kind, mob }) => kind === "sighting" || (kind === "animal" && inSight.get(mob ?? "") !== null));
-  const result: SituationOption[] = [];
-  if (has("get_items") && chest !== undefined) {
-    const count = Math.min(HUNGRY_FETCH_COUNT, chest.held ?? HUNGRY_FETCH_COUNT);
-    result.push({ label: `take ${count} ${chest.item} from a chest ${Math.round(chest.distance)} blocks away (it holds ${chest.held})`, form: getItemsForm(chest.item, count) });
-  }
-  if (has("get_items") && living?.mob != null) {
-    const seen = living.kind === "animal" ? inSight.get(living.mob) : undefined;
-    const where = living.kind === "sighting" && living.at !== null ? ` at ${placeText({ x: Math.floor(living.at.x), y: Math.floor(living.at.y), z: Math.floor(living.at.z) })}` : "";
-    const animal = seen ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
-    const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
-    const parentheses = [living.item, seen ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");
-    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${parentheses})`, form });
-  }
-  if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });
-  return result;
-}
-
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
   const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
@@ -425,7 +385,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
-  if (info.kind === "hungry") result.push(...hungryOptions(input, has));
+  if (asksFood(info, snapshot)) result.push(...hungryOptions(input, has));
   let goHome: SituationOption | undefined;
   if (availableHome !== null) {
     if (nightEvent && !close && !playSafe) hide(goTo(goHomeCell(places, availableHome, snapshot)), "go home", drawReason);
@@ -448,7 +408,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   } else if (found !== null && found.pile === null) {
     hide(RECOVER_FORM, RECOVER_OPTION_LABEL, nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }
-  const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
+  const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? foodToEat(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
   return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" }, ...(tried === undefined ? {} : { tried }), ...(homeCheck === undefined ? {} : { homeCheck }) };
 }

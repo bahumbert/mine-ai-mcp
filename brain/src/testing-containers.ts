@@ -1,9 +1,10 @@
 // What the runtime answers a `use_container` call with: a transfer judged over a chest and a bag as the runtime counts it,
 // for the fake runtime, the chest rig (`skills/chest-fixtures.test.ts`) and tests that script how a withdrawal ends.
 import { settleTransfers, type TransferExecution } from "#src/actions/use-container/attempt-counts.js";
-import { parseUseContainerRequest, type RequestedContainerItem, useContainerOutcomes } from "#src/actions/use-container/contract.js";
+import { type ContainerTransferResult, parseUseContainerRequest, type RequestedContainerItem, useContainerOutcomes } from "#src/actions/use-container/contract.js";
 import { stackSizeOf } from "./newest-registry.ts";
 import type { KnownContainer, Position } from "./runtime-client.ts";
+import type { FakeRuntime } from "./testing.ts";
 
 /** One item of a transfer: what was asked, and what the chest itself was seen to lose or gain. */
 interface Moved {
@@ -126,3 +127,44 @@ export function settleDefaultTransfer(bag: TransferringBag, input: Readonly<Reco
 }
 
 const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
+
+/** Runs `on` with each submit of `operation`'s use_container, before the submit goes on. */
+export function whenSubmitted(runtime: FakeRuntime, operation: string, on: () => void): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    if (tool === "use_container" && input.operation === operation) on();
+    return submit(tool, input);
+  };
+}
+
+/** Scripts the next deposit only (its `failNext` or `succeedNext`): a look at the chest before it answers as ever. */
+export function atNextDeposit(runtime: FakeRuntime, script: () => void): void {
+  let due = true;
+  whenSubmitted(runtime, "deposit", () => {
+    if (due) script();
+    due = false;
+  });
+}
+
+/** A transfer that did not move everything, as `settleTransfers` (src/actions/use-container/use-container.ts:216) reports a chest that took only a part. */
+function shortTransfer({ item, requested, transferred }: Moved): ContainerTransferResult {
+  const status = transferred > 0 ? "partial" : "failed";
+  return { status, item, requested, transferred, error: useContainerOutcomes.transferIncomplete("deposit", transferred, requested) } as ContainerTransferResult;
+}
+
+/**
+ * Every deposit into a chest from now on takes `took` of each item, fewer than asked, and settles as the runtime does for a
+ * part (`transferResult`, src/actions/use-container/use-container.ts:317-321): `partial` with its transfers, and the text of
+ * `useContainerOutcomes.batchIncomplete` (src/actions/use-container/contract.ts:266). It is the next settle of the deposit
+ * (`failNext`, set when it is submitted); what the chest took leaves the bag then, as the effect of the answer.
+ */
+export function partialDeposits(runtime: FakeRuntime, took: number): void {
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    if (tool === "use_container" && input.operation === "deposit") {
+      const transfers = (input.items as { item_name: string; count: number }[]).map(({ item_name: item, count }) => shortTransfer({ item, requested: count, transferred: Math.min(count, took) }));
+      runtime.failNext.use_container = { error: useContainerOutcomes.batchIncomplete(transfers), status: "partial", result: { container: { transfers } }, effect: () => { for (const { item, transferred } of transfers) runtime.addItem(item, -transferred); } };
+    }
+    return submit(tool, input);
+  };
+}

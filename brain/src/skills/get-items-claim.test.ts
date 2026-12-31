@@ -250,6 +250,21 @@ for (const [tool, when] of [["navigate", "on the way to the claim"], ["use_conta
   });
 }
 
+/** The words of a hide that ran out with the threat still near (`HELD_BY_THREAT_WORDS`, src/survival/state/request-stall.ts). */
+const SPENT_HOLD = "[HOSTILE_CONTACT] hide response for pillager#7: the 90-second hold ran out; the threat still prevents leaving cover.";
+
+for (const [tool, sent] of [["navigate", ["navigate"]], ["use_container", ["navigate", "use_container"]]] as const) {
+  test(`a spent hold at the ${tool} of a look for their chests ends the fetch with its words: no other chest is looked into and nothing is gathered`, async () => {
+    const { world, board } = lent(3, 2, 5);
+    world.runtime.failNext[tool] = { error: SPENT_HOLD };
+    const held = await get(world, board, 3);
+    assert.deepEqual(held, { status: "failed", detail: SPENT_HOLD });
+    assert.deepEqual(tools(world), sent);
+    await get(world, board, 3);
+    assert.deepEqual(withdrawn(world), [2, 1], "the next get_items takes");
+  });
+}
+
 for (const tool of ["navigate", "use_container"] as const) {
   test(`a stop during the ${tool} of a look for their chests ends the step with nothing taken`, async () => {
     const { world, board } = lent(3, 2, 5);

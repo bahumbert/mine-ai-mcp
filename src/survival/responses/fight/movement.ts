@@ -21,6 +21,7 @@ import {
   waitingForDescendingBody,
   waitingForDescendingCube,
 } from "../../weapons/melee.js";
+import type { CreeperRetreatPlan } from "../../positioning/combat/creeper-retreat.js";
 import { retreatFromCreepers } from "./creeper-retreat.js";
 import { fightItems } from "./items.js";
 
@@ -310,6 +311,7 @@ export class FightMovement {
     this.weapons.itemUse.lowerShield();
     await this.footing.stop();
     let clearance: Awaited<ReturnType<typeof retreatFromCreepers>>;
+    const refusal: { counts?: CreeperRetreatPlan["refused"] } = {};
     const scene = this.scene;
     using defence = defendWhileRetreating(scene.bot, {
       attackerIds: scene.perception.attackerIds,
@@ -320,7 +322,8 @@ export class FightMovement {
     try {
       clearance = await scene.execution.run("withdraw", () => retreatFromCreepers(scene.bot, scene.signal,
         () => scene.bot.health <= 0 || scene.footingRecovery.needed,
-        { clearance: scene.perception.creeperClearance, tick: () => scene.perception.tick, dead: scene.perception.resolvedIds }));
+        { clearance: scene.perception.creeperClearance, tick: () => scene.perception.tick, dead: scene.perception.resolvedIds,
+          onRefused: (counts) => { refusal.counts = counts; } }));
     } finally {
       const evidence = defence.evidence();
       scene.attacks += evidence.attacks;
@@ -331,7 +334,7 @@ export class FightMovement {
     }
     // A local escape limit says nothing about reaching the quarry. Clearance
     // stays pending and the next shared tactic selects counter-hit or cover.
-    scene.reportDecision({ kind: "response", evidence: { boundary: "blast_escape", result: clearance } });
+    scene.reportDecision({ kind: "response", evidence: { boundary: "blast_escape", result: clearance, refused: refusal.counts ?? null } });
     return null;
   };
   readonly positionEffect = async <T>(

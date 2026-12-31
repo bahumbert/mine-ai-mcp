@@ -294,6 +294,36 @@ test("sleep opens from inside only with no bed there or carried; from outside, w
   assert.deepEqual(noBed.digs(), [], "outside at night, no bed there");
 });
 
+test("sleep at home opens a doorway shut with blocks from outside, at night close by and by day from 40 blocks", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const step = stepSchema.parse({ skill: "sleep", home: true });
+  for (const r of [shut(NEAR), shut(FAR, { clock: DAY })]) {
+    await doStep(clock, r, step);
+    assert.deepEqual(r.digs().slice(0, 2), BOTH);
+  }
+  // A plain sleep there, with no bed in the room, is no use of the home.
+  const plain = shut(FAR, { clock: DAY });
+  await doStep(clock, plain, { skill: "sleep" });
+  assert.deepEqual(plain.digs(), []);
+});
+
+test("from inside another shut small home with a bed carried, a sleep at home walks away: it opens the doorway first", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const bed = [{ name: "white_bed", count: 1, families: ["bed"] }];
+  // Her home is another house, 40 blocks east; the shut room is her old small home, with no door.
+  const elsewhere = { ...RECORD, door: { x: 40, y: 64, z: 0 } };
+  const r = shut(INNER, { inventory: bed });
+  await doStep(clock, r, { skill: "sleep", home: true }, skills(r, { home: () => elsewhere }));
+  assert.deepEqual(r.digs().slice(0, 2), BOTH, "sleep: the doorway is opened before the walk");
+});
+
+test("from inside her own shut small home with a bed carried, a sleep at home keeps its bed and opens nothing", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = shut(INNER, { inventory: [{ name: "white_bed", count: 1, families: ["bed"] }] });
+  await doStep(clock, r, { skill: "sleep", home: true });
+  assert.deepEqual(r.digs(), [], "her own home: the bed carried stays for the sleep");
+});
+
 test("a plain dig_shelter from inside digs the doorway first", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = shut();

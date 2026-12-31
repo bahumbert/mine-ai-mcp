@@ -52,7 +52,7 @@ test("a warehouse named beside \"your home\", the room line's words, touches the
 test("a warehouse \"beside\" the room line's words for a member's plot, south of \"Theo\"'s home, is refused as no plot of this land and nothing is reserved, where \"south of your home\" is read as that side of its own home and built (the join of main's side wish in beside and the collaboration track's member plots in the room line)", async () => {
   const member = pair().ayla;
   const refused = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside: `south of "Theo"'s home` }), builder(member).context);
-  assert.match(detail(refused), /^you have no "south of "Theo"'s home" on this land, only home, "Theo"'s home; room for a warehouse: /u);
+  assert.match(detail(refused), /^you have no "south of \\"Theo\\"'s home" on this land, only home, "Theo"'s home; room for a warehouse: /u);
   assert.deepEqual([refused.status, warehousePlotsOf(member), buildCalls(member)], ["failed", [], 0]);
   const own = pair().ayla;
   const built = await runStep(stepSchema.parse({ skill: "build", structure: "house", size: "small", as: "warehouse", beside: "south of your home" }), builder(own).context);

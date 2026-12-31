@@ -13,6 +13,7 @@ import { describeWay } from "../gathering/fetch-farther.ts";
 import { homePlotClash, sameDimension as areaIn, smallOf } from "../land/plots.ts";
 import { claimsOver,claimsToKeepOff, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import { saidText } from "../said-text.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { unfinishedHiddenFromSkill } from "../village/move-hides.ts";
 import { isReplacedFromSkill } from "../village/replaced-warehouse.ts";
@@ -189,7 +190,7 @@ function overHousesOfHers(context: SkillContext, asked: Template, blocked: reado
     known.numbers.push(`#${area.regionId}`);
     named.set(key, known);
   }
-  const areas = [...named.values()].map(({ label, numbers }) => `${numbers.join(", ")} '${label}' (yours: the house you built there)`).join(", ");
+  const areas = [...named.values()].map(({ label, numbers }) => `${numbers.join(", ")} ${saidText(label ?? "", 80)} (yours: the house you built there)`).join(", ");
   return `overlaps protected area${blocked.length === 1 ? "" : "s"} ${areas}${temporary ? "; improve_house swaps its temporary parts" : ""}`;
 }
 

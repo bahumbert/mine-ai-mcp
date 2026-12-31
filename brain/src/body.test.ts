@@ -81,6 +81,34 @@ test("a refusal without a blocking action is reported, not retried", async () =>
   assert.equal(runtime.submitted.length, 0);
 });
 
+test("a lost connection ending an action, or a call refused RUNTIME_UNAVAILABLE, is a restart: the call was not done", async () => {
+  const lost = new FakeRuntime();
+  lost.failNext.collect_block = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" };
+  await assert.rejects(new Body(lost, () => undefined, INSTANT_TYPING).act("collect_block", { block_name: "oak_log" }, "test"), (error) => error instanceof Error && error.message === "[BODY_RESTARTED] the body restarted: collect_block was not done");
+  const refused = new FakeRuntime();
+  refused.refuseNext = { state: "refused", code: "RUNTIME_UNAVAILABLE", error: "The bot connection has ended.", activeActionId: null, unretrievedActionId: null };
+  await assert.rejects(new Body(refused, () => undefined).act("navigate", { x: 1, z: 1 }, "test"), (error) => error instanceof Error && error.message === "[BODY_RESTARTED] the body restarted: navigate was not done");
+});
+
+test("an ordinary failure is returned as data: a restart is thrown only for a lost connection", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.collect_block = { error: "[NO_PATH] no path to the block" };
+  const outcome = await new Body(runtime, () => undefined, INSTANT_TYPING).act("collect_block", { block_name: "oak_log" }, "test");
+  assert.deepEqual([outcome.status, outcome.code], ["failed", "NO_PATH"]);
+});
+
+test("a skill whose first action answers the disconnect makes no second submit", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.collect_block = { error: "[MINECRAFT_DISCONNECTED] Minecraft connection ended: socketClosed" };
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const skill = async () => {
+    await body.act("collect_block", { block_name: "oak_log" }, "test");
+    await body.act("craft_item", { items: [] }, "test");
+  };
+  await assert.rejects(skill(), /\[BODY_RESTARTED\]/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["collect_block"]);
+});
+
 test("a survival reflex holding the body is waited out, then the action runs", async () => {
   const runtime = new FakeRuntime();
   runtime.refuseNext = { state: "refused", code: "ACTION_BUSY", error: "body owner: hostile_reflex", activeActionId: null, unretrievedActionId: null };

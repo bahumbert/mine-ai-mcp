@@ -216,8 +216,8 @@ async function bestFriendElsewhere(t: Context, options: Partial<AgentOptions> = 
 /** Ayla's reply proposing that Dirk move beside her, with what else the reply carries. */
 const invites = (extra: object) => ({ spoken_to: ["Ayla"], say: "Come and live beside me?", route: "talk", request: "", village: { action: "propose", mover: "them" }, ...extra });
 /** Ayla's model answers `answered` with a reply; resolves once the line is handled (a second line was answered after it). */
-async function answersDirk(ayla: Resident, message: ReturnType<typeof say>, first: object) {
-  ayla.chat.reply(first, { spoken_to: ["Ayla"], say: "Never mind.", route: "talk", request: "" });
+async function answersDirk(ayla: Resident, message: ReturnType<typeof say>, first: object, ...between: object[]) {
+  ayla.chat.reply(first, ...between, { spoken_to: ["Ayla"], say: "Never mind.", route: "talk", request: "" });
   ayla.runtime.inbox.push(message);
   await until(() => ayla.runtime.notes.some((note) => note.context.includes("\"refusedBy\":{\"partner\":\"Dirk\"")));
   ayla.runtime.inbox.push(say("Dirk", "Ayla, anything else?"));
@@ -249,7 +249,8 @@ test("a proposal the board refuses says no goodbye: its talk goes on", async (t)
 test("a proposal the board refuses leaves the order of a reply with no trade", async (t) => {
   const { ayla } = await bestFriendElsewhere(t);
   ayla.action.reply({ done: "followed" });
-  await answersDirk(ayla, say("Dirk", "Ayla, follow me"), invites({ route: "act", request: "follow Dirk", starts_now: true }));
+  // The order takes the talk over, and the ended talk's summary is asked at once: it takes the next scripted reply.
+  await answersDirk(ayla, say("Dirk", "Ayla, follow me"), invites({ route: "act", request: "follow Dirk", starts_now: true }), { gist: "Dirk asked me to follow." });
   assert.notDeepEqual(objectives(ayla), []);
   assert.equal(ayla.logs.some((line) => line.includes("is not taken")), false);
 });
@@ -854,10 +855,11 @@ test("an errand's hand-over of what an earlier order of its poster fetched and k
   theo.runtime.walkOnNavigate = true;
   theo.runtime.simulateInventory = true;
   theo.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "spruce_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 }, effect: () => theo.runtime.addItem("spruce_log", -4) });
-  theo.chat.reply({ spoken_to: ["Theo"], say: "On it.", route: "act", request: "collect 4 spruce logs" }, { say: "There." }, { spoken_to: ["Theo"], say: "Sure.", route: "talk", request: "", help: "yes" });
+  // The order takes the talk over, and the ended talk's summary is asked before the narration.
+  theo.chat.reply({ spoken_to: ["Theo"], say: "On it.", route: "act", request: "collect 4 spruce logs" }, { gist: "Ayla asked for logs." }, { say: "There." }, { spoken_to: ["Theo"], say: "Sure.", route: "talk", request: "", help: "yes" });
   theo.action.reply({ step: { skill: "collect_block", block: "spruce_log", count: 4 } }, { done: "collected" }, { step: { skill: "give_item", player: "Ayla", item: "spruce_log", count: 4 } }, { done: "given" });
   theo.runtime.inbox.push(whisper("Ayla", "Theo, collect 4 spruce logs"));
-  await until(() => finished(theo).length === 1 && theo.chat.requests.length === 2);
+  await until(() => finished(theo).length === 1 && theo.chat.requests.length === 3);
   board.postNeed(logNeed("Ayla", "Theo"));
   board.whispered("n1", ["Theo"]);
   theo.runtime.inbox.push(whisper("Ayla", "Theo, could you fetch me 4 spruce logs?"));

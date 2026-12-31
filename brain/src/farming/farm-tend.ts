@@ -202,7 +202,9 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   const known = made.previous !== undefined || made.standing === true;
   const told = stepResult({ outcome, tended, plot, crop, doneDetail, summary, known, member: made.member });
-  const result = more && told.status === "done" ? { ...told, goesOn: `empty ${state.empty}` } : told;
+  // Nothing of the tend is left only when the farm, read after it, is planted in every cell (spec 2026-12-26-l7-goal-end D1).
+  const left = more ? { goesOn: `empty ${state.empty}` } : outcome.status === "succeeded" && after !== undefined && state.empty === 0 ? { whole: true as const } : {};
+  const result = told.status === "done" ? { ...told, ...left } : told;
   return { result, grown, state: after === undefined ? null : state };
 }
 

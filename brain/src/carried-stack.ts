@@ -5,6 +5,8 @@ export interface CarriedStack {
   readonly durability?: { readonly remaining: number; readonly maximum: number } | null;
   /** The item's families (`sword`, `food`...) as the runtime reports them; `status()` always sets it, `[]` when the item has none or the runtime is older. Optional so hand-built stacks need not list it. */
   readonly families?: readonly string[];
+  /** Where the stack sits as the runtime reports it: `main` and `hotbar` take a slot of the 36, `head`, `torso`, `legs`, `feet` and `off-hand` do not; undefined for hand-built stacks and older runtimes. */
+  readonly location?: string;
 }
 
 /** A tool with this share of its uses left or fewer is nearly worn out. */

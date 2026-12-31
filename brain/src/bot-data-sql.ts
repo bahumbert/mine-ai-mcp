@@ -2,7 +2,7 @@
 import type { ContainerContent } from "../../src/bot-data/container-observations.ts";
 import { plotHalf } from "../../src/world/plots.ts";
 import { ZONE_KEEP_DISTANCE } from "./engine-settings.ts";
-import type { Position } from "./runtime-client.ts";
+import type { ItemCount, Position } from "./runtime-client.ts";
 
 /** Above this surface water share a chunk is mostly water; below it, mostly land. */
 export const MOSTLY_WATER = 0.5;
@@ -69,12 +69,32 @@ export function containerRow(row: readonly (string | number | null)[]): KnownCon
     slotCount: row[4] === null ? null : Number(row[4]),
     usedSlots: Number(row[5] ?? 0),
   };
-  if (typeof row[6] !== "string") return base;
-  const totals = new Map<string, number>();
-  for (const { item, count } of JSON.parse(row[6]) as readonly { item: string; count: number }[]) {
-    totals.set(item, (totals.get(item) ?? 0) + count);
+  const items = typeof row[6] === "string" ? contentsTotals(row[6]) : null;
+  return items === null ? base : { ...base, items, ...(typeof row[7] === "string" && { observedAt: row[7] }) };
+}
+
+/**
+ * The statement reading the contents of the chest at `at` in `dimension` as this bot last saw them open (`observed_containers`,
+ * whoever owns it: the bot's own look is the record, a partner's chest is read the same way). One row, the contents JSON;
+ * none when it never saw that chest. Null for a dimension that could break the SQL literal.
+ */
+export function seenContentsSql(at: Position, dimension: string): string | null {
+  const here = sameDimensionSql("dimension", dimension);
+  if (here === null) return null;
+  return `SELECT contents_json FROM observed_containers WHERE block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)} AND ${here} LIMIT 1`;
+}
+
+/** A contents JSON (`[{slot, item, count}]`, as last read) summed per item, first seen first; null when it is not that JSON. */
+export function contentsTotals(json: string): ItemCount[] | null {
+  let slots: readonly { item: string; count: number }[];
+  try {
+    slots = JSON.parse(json) as readonly { item: string; count: number }[];
+  } catch {
+    return null;
   }
-  return { ...base, items: [...totals].map(([item, count]) => ({ item, count })), ...(typeof row[7] === "string" && { observedAt: row[7] }) };
+  const totals = new Map<string, number>();
+  for (const { item, count } of slots) totals.set(item, (totals.get(item) ?? 0) + count);
+  return [...totals].map(([item, count]) => ({ item, count }));
 }
 
 /**

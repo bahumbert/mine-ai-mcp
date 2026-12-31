@@ -3,6 +3,7 @@ import type { PlotKind } from "../../../src/world/plots.ts";
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import type { AreaOutcome, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { saidText } from "../said-text.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 import { plotOf, type Plot } from "./plots.ts";
 
@@ -22,7 +23,7 @@ export async function protectPlot(
   const outcome = await context.runtime.protectPlot({ kind, centre, label, reason, ...(owner !== undefined && { owner }), ...(small === true && { small: true }), ...(village === true && { village: true }) });
   if (outcome.status === "failed") return { refused: outcome.error };
   const plot = plotOf(outcome.area);
-  if (plot === undefined) return { refused: `the store kept no plot for ${label}` };
+  if (plot === undefined) return { refused: `the store kept no plot for ${saidText(label, 80)}` };
   if (outcome.created === true) context.landSurvey?.invalidate();
   noteArea(context, outcome.area);
   return { plot, created: outcome.created === true };

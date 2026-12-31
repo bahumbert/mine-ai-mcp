@@ -12,7 +12,7 @@ import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import type { ExploreOutcome, SkillContext, SkillResult } from "../skills.ts";
-import { type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, openSeaWays, unseenWays } from "./explore-ways.ts";
+import { type BiomePlace, boatNoteTo, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, openSeaWays, unseenWays, waterFirstWays } from "./explore-ways.ts";
 
 export type ExploreStep = Extract<Step, { skill: "explore" }>;
 
@@ -56,12 +56,12 @@ export async function creatureTail(context: SkillContext, mob: NearbyMob, drop: 
 }
 
 /** The one wording of a biome place an explore names (spec D3): within reach, where to stand and what then; farther, the go_to. */
-export function biomePlaceText(biome: string, way: string, place: { readonly x: number; readonly z: number }, within: boolean): string {
+export function biomePlaceText(biome: string, way: string, place: { readonly x: number; readonly z: number }, within: boolean, note = ""): string {
   const gx = Math.floor(place.x);
   const gz = Math.floor(place.z);
   return within
     ? `${biome} is within reach, ${way}, around ${gx} ${gz}: go_to ${gx} ${gz} stands in it, then do there what you need ${biome} for; exploring for ${biome} again finds the same place`
-    : `you have seen ${biome} ${way}, around ${gx} ${gz}: go_to ${gx} ${gz}`;
+    : `you have seen ${biome} ${way}, around ${gx} ${gz}: go_to ${gx} ${gz}${note}`;
 }
 
 /** The whereabouts of these creatures; empty when the read fails (a failed read is never an answer). */
@@ -103,7 +103,7 @@ async function biomeLine(context: SkillContext, biome: string, here: Position, w
   if (place === null) return { text: `no ${biome} seen on the way`, reached: false, known: false };
   const way = describeWay(here, place);
   if (inReach(place)) return { text: `found ${biome}: ${biomePlaceText(biome, way, place, true)}`, reached: true, known: true };
-  return { text: `no ${biome} within reach; ${biomePlaceText(biome, way, place, false)}`, reached: false, known: true };
+  return { text: `no ${biome} within reach; ${biomePlaceText(biome, way, place, false, await boatNoteTo(context.runtime, here, place))}`, reached: false, known: true };
 }
 
 /** The biomes the runtime has seen, by name; undefined when the read fails (a failed read names no biome as new). */
@@ -163,7 +163,10 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
   parts.push(...toolsLost.map(lostToolDetail));
   const newHere = newBiomesText(biomesBefore, await biomesSeenNow(context));
   if (newHere !== "") parts.push(newHere);
-  parts.push(`unseen land from here: ${await unseenWays(context, here)}`);
+  parts.push(`unseen land: ${await unseenWays(context, here)}`);
+  // The ways that begin on water, named after the unseen land: a walk into the sea is the first thing to avoid (live 2026-12-25).
+  const water = await waterFirstWays(context, here);
+  if (water.length > 0) parts.push(`water first: ${water.join(", ")}`);
   const noLand = /no land within (\d+) blocks/u.exec(stop ?? "");
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,

@@ -20,7 +20,7 @@ import { BUILD_COMPLETE, RESUME_RANGE } from "./build-house.ts";
 import { claimHouse } from "./claim-sign.ts";
 import type { DoorChoice } from "./house-materials.ts";
 import { buildParts, DOORS_TAG } from "./house-parts.ts";
-import { claimClause, claimWritten, houseDetail } from "./house-finished.ts";
+import { claimClause, claimWritten, houseDetail, wholeIfComplete } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
 import { houseRecordAt, type HousePlace } from "./recorded-house.ts";
 import { isHomeHouse } from "./set-home.ts";
@@ -367,8 +367,8 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...updated, claim: claim.claim });
   const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
   const said = `${called} at ${placeText(house.door)}`;
-  if (unchanged && claim?.status === "standing") return { status: "done", detail: `${said} is already finished: nothing was built` };
-  const unsigned = askedForSign(plan, complete);
-  if (unchanged) return { status: "done", ...unsigned, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  return { status: "done", ...unsigned, detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
+  if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: `${said} is already finished: nothing was built` };
+  const marks = { ...askedForSign(plan, complete), ...wholeIfComplete(complete) };
+  if (unchanged) return { status: "done", ...marks, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
+  return { status: "done", ...marks, detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
 }

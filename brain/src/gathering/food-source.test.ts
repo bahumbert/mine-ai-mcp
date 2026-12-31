@@ -182,6 +182,22 @@ test("a kept place of an animal species, none loaded, is a source at its nearest
   assert.deepEqual(sources[0]!.at, { x: 120, y: 66, z: 30 });
 });
 
+test("a kept place under a cave roof (caveDepth 20) is a source only after the surface place, even when nearer", async () => {
+  const sheep = whereaboutsOf("sheep", dropsOf("mutton", "white_wool"), { loaded: 0 });
+  const places = [{ x: 60, y: 44, z: 0, distance: 60, minutesAgo: 2, count: 2, caveDepth: 20 }, { x: 120, y: 64, z: 30, distance: 124, minutesAgo: 4, count: 1 }];
+  const runtime = bot({ whereabouts: [sheep], snapshot: { sightings: [{ species: "sheep", places }] } });
+  const sources = await sourcesOf(runtime);
+  assert.deepEqual(shape(sources), ["sighting cooked_mutton sheep 124"]);
+  assert.deepEqual(sources[0]!.at, { x: 120, y: 64, z: 30 });
+});
+
+test("a species whose only kept place is under a cave roof is still a source there", async () => {
+  const sheep = whereaboutsOf("sheep", dropsOf("mutton"), { loaded: 0 });
+  const places = [{ x: 60, y: 44, z: 0, distance: 60, minutesAgo: 2, count: 2, caveDepth: 20 }];
+  const runtime = bot({ whereabouts: [sheep], snapshot: { sightings: [{ species: "sheep", places }] } });
+  assert.deepEqual(shape(await sourcesOf(runtime)), ["sighting cooked_mutton sheep 60"]);
+});
+
 test("a species with animals loaded is offered as an animal, not as a kept place", async () => {
   const sheep = whereaboutsOf("sheep", dropsOf("mutton"));
   const runtime = bot({ mobs: [mobAt("sheep", 30)], whereabouts: [sheep], snapshot: { sightings: [{ species: "sheep", places: [{ x: 1, y: 64, z: 1, distance: 2, minutesAgo: 1, count: 1 }] }] } });

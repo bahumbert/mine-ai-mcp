@@ -141,6 +141,8 @@ export interface HuntResult {
   readonly status: "satisfied" | "no_targets" | "unreachable" | "capability_blocked" | "stopped";
   /** Why the hunt stopped short, naming the target's last observed position and distance. */
   readonly reason: string | null;
+  /** The last stopped target's position, where a stop was described; absent on the early returns. */
+  readonly at?: BlockPosition;
 }
 
 /** `<reason>; the target was last observed at x,y,z, N blocks away`. */
@@ -332,7 +334,7 @@ export class HuntTargeting {
     const entity = this.bot.entities[observed.target.id];
     const target = entity?.isValid ? this.#sight(entity) : observed.target;
     if (entity?.isValid) await this.request.onTargets?.([target]);
-    return { status, reason: describe(observed.reason, target) };
+    return { status, reason: describe(observed.reason, target), at: target.position };
   }
 }
 

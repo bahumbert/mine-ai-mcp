@@ -14,7 +14,7 @@ import { areaKey, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { BUILD_COMPLETE, RESUME_RANGE } from "./build-house.ts";
 import { claimHouse } from "./claim-sign.ts";
-import { claimClause, claimWritten } from "./house-finished.ts";
+import { claimClause, claimWritten, wholeIfComplete } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
 import { mayFinishStandingHome, rememberStanding, standingSmallHome, walkToSite } from "./small-home-build.ts";
 import { sameCell } from "./structure-audit.ts";
@@ -78,7 +78,7 @@ async function finishedStagedHouse(context: SkillContext, step: Extract<Step, { 
   const said = `${called} at ${placeText(house.door)}`;
   // A house built "as" something keeps its own way with its sign (`free-house.ts`, the warehouse).
   const unsigned = house.as === undefined ? await claimStandingHouse(context, { place, template, plan, said, whose }) : null;
-  return unsigned ?? { status: "done", detail: `${said} is already finished: nothing was built` };
+  return unsigned ?? { status: "done", whole: true, detail: `${said} is already finished: nothing was built` };
 }
 
 /** A house whose cells all stand, as its claim sign is seen to: how a result names it (`said`) and the step that means it. */
@@ -108,7 +108,7 @@ async function claimStandingHouse(context: SkillContext, { place, template, plan
   if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...house, claim: claim.claim });
   if (claim === null || claim.status === "standing" || claim.status === "taken") return null;
   const end = claimWritten(claim) ? BUILD_COMPLETE : ` Then ${buildAgain(plan, whose)} again.`;
-  return { status: "done", detail: `${said}: nothing was built${claimClause(claim, house.owner)}${end}` };
+  return { status: "done", ...wholeIfComplete(end), detail: `${said}: nothing was built${claimClause(claim, house.owner)}${end}` };
 }
 
 /** What `cells` hold, null unless every one was read: a chunk not loaded leaves cells out, a failed read tells none. */

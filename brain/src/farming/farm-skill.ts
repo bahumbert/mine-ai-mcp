@@ -56,6 +56,9 @@ function withNote(result: SkillResult, note: string): SkillResult {
   return result.status === "done" && note !== "" ? { ...result, detail: `${result.detail}; ${note}` } : result;
 }
 
+/** The result without its `whole` mark: the step has work of its own beyond the tend that set it. */
+const notWhole = ({ whole: _covered, ...rest }: SkillResult & { readonly whole?: true }): SkillResult => rest as SkillResult;
+
 /**
  * The first of these remembered farms whose ground is still soil. One whose ground is no soil any more (a plot made
  * on stone) is skipped: it is not tended again and does not shadow a farm made since (run 13 review).
@@ -122,7 +125,7 @@ async function placeFarm(context: SkillContext, snapshot: BotSnapshot, crop: str
   const size = asked ?? FARM_SIZES[0];
   // The claims of this dimension only, filtered once here where they enter (the same columns of another dimension stand in no way).
   const claims = claimsToKeepOff(context, ignoreClaims).filter((claim) => sameDimensionName(claim.dimension, snapshot.dimension));
-  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims));
+  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims), (context.farms ?? []).length === 0 ? `or send ${JSON.stringify({ skill: "farm", crop })} alone, with no "beside" and no "side": the step finds the place itself` : undefined);
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
   // An own farm plot chosen here has no note (`findPlot` offers it first): its farm is taken up, never made over.
@@ -147,7 +150,7 @@ async function soilRowAt(runtime: SkillContext["runtime"], spot: Position): Prom
  * Any other spot gets the ground check of `chooseSite`, from its soil row, which moves the farm only to another spot of
  * the list.
  */
-async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[], claims: readonly SignClaimFact[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
+async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[], claims: readonly SignClaimFact[]): Promise<{ readonly centre: Position } | { readonly refused: string; readonly byOthers?: true }> {
   // `findPlot` offers at least one spot.
   const first = spots[0]!;
   const self = context.self ?? "";
@@ -178,7 +181,7 @@ async function chooseSpot(context: SkillContext, spots: readonly Position[], siz
   // Claims alone in the way are a default the step may override; with no clear plot, an order's asker hears why (T5a).
   const claimsOnly = site.claimed !== undefined && site.overlaps === undefined;
   const asker = context.requester && (site.claimed ?? site.overlaps) !== undefined ? `; ${askerWay(context.requester)}` : "";
-  return { refused: `${site.refusal}${claimsOnly ? ignoreClaimsClause("farm here") : ""}${asker}` };
+  return { refused: `${site.refusal}${claimsOnly ? ignoreClaimsClause("farm here") : ""}${asker}`, ...((site.claimed ?? site.overlaps) !== undefined && { byOthers: true as const }) };
 }
 
 /** The farm of `plot`: its items checked, the walk there, then its plot reserved and the farm made (`plot.keep`: a dry one again). */
@@ -266,7 +269,7 @@ async function levelFarm(context: SkillContext, plot: MadePlot, what: string, he
   const { dimension } = await context.runtime.status();
   const covered = overlapsOf((await context.runtime.protectedRegions()).filter((area) => inDimension(area, dimension)), levelBox(zone, level), ownRegions).length > 0;
   const refused = covered || (await planLevelFor(context.runtime, zone, level, options)).floating;
-  if (refused) context.landSurvey?.hold("farm", land, plot.water);
+  if (refused) context.landSurvey?.hold("farm", land, plot.water, true);
   // The leveling's own advice names a height or a zone, which a farm step does not take.
   const next = refused ? `; a farm takes no height or zone: name another place with "beside" and "side"` : "";
   return { status: "failed", detail: `could not level the site of ${what}: ${leveled.detail}${next}` };
@@ -342,10 +345,12 @@ export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, kn
   // Read after the tend: the seeds the harvest gave count.
   const after = await context.runtime.status();
   const grown = await growFarm(context, after, known, step.size, first.state?.lost);
-  const noted = withNote(tended, growthNote(grown));
+  // A ring grown, failed or left for a hoe is more work of the step than the tend's `whole` covers; so is the seeds' rest.
+  const noted = withNote(grown.kind === "none" || grown.kind === "full" || grown.kind === "blocked" ? tended : notWhole(tended), growthNote(grown));
   if ((grown.kind !== "full" && grown.kind !== "blocked") || carried(after, known.crop) === 0 || context.signal.aborted) return noNewFarm(context, after, noted);
   const full = await whenFull(context, after, known, grown.plot, grown.kind === "full" ? "largest" : "blocked");
-  const told = withNote(noted, full.note);
+  // The note names a farm made or refused, or the step for the seeds left: not whole.
+  const told = withNote(notWhole(noted), full.note);
   if (full.built === true) return tookGround(told);
   return full.made === true ? told : noNewFarm(context, after, told);
 }
@@ -387,7 +392,7 @@ async function pourBackWater(context: SkillContext, snapshot: BotSnapshot, plot:
 
 /** A failed pour back is named in the tend's result; the tend itself went on, so its status stands. */
 function withPourNote(result: SkillResult, note: string): SkillResult {
-  return note === "" || result.status === "stopped" ? result : { ...result, detail: `${result.detail}; ${note}` };
+  return note === "" || result.status === "stopped" ? result : notWhole({ ...result, detail: `${result.detail}; ${note}` });
 }
 
 /** One `tend_crops` over the plot, then the farm remembered as it stands; its step result only. */

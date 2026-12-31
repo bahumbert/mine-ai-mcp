@@ -32,16 +32,17 @@ function markCalledOff(outcome: CombatOutcome, callOff: AbortSignal | undefined)
 /** Keep the policy reconciliation callback within the controller's runtime lifetime. */
 function observeCombatPolicy(policy: SurvivalPolicyState, policyUse: () => string, stop: (reason: BodyAbort) => Promise<void>): () => void {
   let previousPolicy = policy.combat;
-  let previousFood = policy.food;
+  // Only the raw rule: the kept list changes with each trade and stops nothing.
+  let previousRaw = policy.food.raw;
   return policy.onChange(async () => {
     const changed =
-      !isDeepStrictEqual(previousFood, policy.food) ||
+      !isDeepStrictEqual(previousRaw, policy.food.raw) ||
       responsePolicyChanged(previousPolicy, policy.combat, "fight") ||
       (policyUse() !== "fight" &&
         (responsePolicyChanged(previousPolicy, policy.combat, "hide") ||
           responsePolicyChanged(previousPolicy, policy.combat, "evade")));
     previousPolicy = policy.combat;
-    previousFood = policy.food;
+    previousRaw = policy.food.raw;
     if (changed)
       await stop(
         new BodyAbort(

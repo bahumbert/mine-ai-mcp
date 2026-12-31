@@ -21,7 +21,7 @@ test("a running night dig with minutes answers the whole night", async () => {
 /** Only cover I/O is substituted; all lifecycle transitions belong to the real watch. */
 function fixture() {
   const raised: SituationInfo[] = [], ended: SituationKind[] = [];
-  const host: SituationHost = { persona: testPersona(), random: () => 0.9999, status: async () => snapshot(), underCover: async () => true, busy: () => [], answeringNight: () => "night", raise: (info) => { raised.push(info); }, end: (kind) => { ended.push(kind); } };
+  const host: SituationHost = { persona: testPersona(), random: () => 0.9999, status: async () => snapshot(), underCover: async () => true, busy: () => [], answeringNight: () => "night", lowHealthOpen: () => false, raise: (info) => { raised.push(info); }, end: (kind) => { ended.push(kind); } };
   return { host, watch: new SituationWatch(host), raised, ended };
 }
 

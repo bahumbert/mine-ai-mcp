@@ -304,14 +304,17 @@ export const huntMobOutcomes = {
   /** No room for the drops: with no kill yet the hunt did nothing, with kills it ends done (see `formatHuntMobResult`). */
   inventoryFullAfter: (kills: number) =>
     `[INVENTORY_FULL] No free slot or matching stack space for the drops: inventory full after ${kills} kills. Make room (drop or store items), then hunt again.`,
-  dropNotGiven: (mob: string, drop: string, kills: number, chance: number | null = null) =>
-    `[HUNT_DROP_NOT_GIVEN] ${kills} ${mob} killed and none gave ${drop}` +
-    (chance !== null && chance >= 1
-      ? `: a ${mob} always drops it, so the drops were not picked up (out of reach, despawned or taken). Look for them where the ${mob} died, or check the inventory is not full.`
-      : (chance === null
-          ? ": it is dropped only under a condition (a cooked drop only when the mob burns as it dies). "
-          : `, which a ${mob} drops with a chance of ${Number((chance * 100).toPrecision(3))} % per kill: getting nothing in ${kills} kills is under 1 % luck, so it is dropped only under a condition (a cooked drop only when the mob burns as it dies). `) +
-        `Hunt ${mob} for its raw drop and cook that (smelt_item) instead of hunting more.`),
+  /** `variant`: only some of the mob's variants drop it (a sheep's colour), so the kills may have been of another colour or kind. */
+  dropNotGiven: (mob: string, drop: string, kills: number, chance: number | null = null, variant = false) =>
+    variant
+      ? `[HUNT_DROP_NOT_GIVEN] ${kills} ${mob} killed and none gave ${drop}: either these ${mob} were of another colour or kind (only some give ${drop}), or the drops were not picked up: look where they died, then for other ${mob}, or use another item.`
+      : `[HUNT_DROP_NOT_GIVEN] ${kills} ${mob} killed and none gave ${drop}` +
+        (chance !== null && chance >= 1
+          ? `: a ${mob} always drops it, so the drops were not picked up (out of reach, despawned or taken). Look for them where the ${mob} died, or check the inventory is not full.`
+          : (chance === null
+              ? ": it is dropped only under a condition (a cooked drop only when the mob burns as it dies). "
+              : `, which a ${mob} drops with a chance of ${Number((chance * 100).toPrecision(3))} % per kill: getting nothing in ${kills} kills is under 1 % luck, so it is dropped only under a condition (a cooked drop only when the mob burns as it dies). `) +
+            `Hunt ${mob} for its raw drop and cook that (smelt_item) instead of hunting more.`),
   tooHurt: (mob: string, health: number, minimum: number) =>
     `[HUNT_TOO_HURT] Health ${health} is below the ${minimum} needed to start a fight with a ${mob}; eat or rest first.`,
   /** The pursuit's own reason names where the mob was and how far, so the model can walk closer and ask again. */

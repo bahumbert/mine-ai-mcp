@@ -9,7 +9,7 @@ import { gearExposure } from "../../../src/world/gear-exposure.ts";
 import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioRun } from "../scenario.ts";
-import { serverRemoved } from "../drivers/lava-pool-region.ts";
+import { serverRemoved } from "../drivers/cave-collection-shared.ts";
 import { waitServerTicks } from "../drivers/server-ticks.ts";
 
 const drawSchema = z.number().min(0).lt(1);

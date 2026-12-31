@@ -28,6 +28,10 @@ export interface DropBotOptions {
    * spawns it 3-8 ms after the click (contract check `toss-count-and-entity`), `rememberDiscards` claims at once and finds none.
    */
   readonly tossWaitsForSpawn?: boolean;
+  /** The server's tick rate; 20 when omitted. */
+  readonly ticksPerSecond?: number;
+  /** The body moves by Mineflayer's own physics, for a test that walks with the real navigation. */
+  readonly simulatePhysics?: boolean;
   /** Item entities already on the ground before the action runs. */
   readonly existingItems?: readonly { id: number; name: string; distance?: number }[];
 }
@@ -92,6 +96,8 @@ export function dropBot(options: DropBotOptions, clock: FakeClock) {
   const harness = createFakeBot({
     clock,
     position: options.position,
+    server: { ticksPerSecond: options.ticksPerSecond },
+    simulatePhysics: options.simulatePhysics,
     slots: slotsOf(options),
     entities: Object.fromEntries(players.map(([name, { id, position }]) => [id, { name: "player", username: name, position }])),
     players: Object.fromEntries(players.map(([name]) => [name, { username: name }])),

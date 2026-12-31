@@ -6,12 +6,13 @@ import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
+import { cutText, saidText } from "../said-text.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotField } from "../farming/field.ts";
 import { farmLand, homeUnplotted, ownerWords, type LandPlot } from "./farm-land.ts";
 import { areaKey } from "../runtime-types.ts";
-import { plotSaid } from "./plot-said.ts";
+import { isPosition, plotSaid } from "./plot-said.ts";
 import { homeWayOut } from "./way-out.ts";
 import { protectPlot } from "./reserve.ts";
 import {
@@ -105,14 +106,18 @@ export function readWish(land: readonly Plot[], wish: PlotWish): PlotWish {
 }
 
 /**
- * A pen's `beside` that names its plot by the bot's own area (a number, a label, a box or a point, `plotSaid`) is that plot's
- * name, so the wish reads as the plot's name. A `beside` naming a plot of the land, or no plot the bot's areas say, is the same wish back.
+ * A `beside` that names a plot of the bot's own area (a number, a label, a box or a point, `plotSaid`) is that plot's name, so
+ * the wish reads as the plot's name: any plot for every kind but a farm; for a farm a pen's or the home's plot, never a farm's (that stays
+ * refused as today) nor a position (a farm's position is its own farm, `namedFarm`). A `beside` naming a plot of the land, or no plot
+ * the bot's areas say, is the same wish back.
  */
-function besideSaid(kind: PlotKind, wish: PlotWish, land: readonly Plot[], here: readonly ProtectedArea[], self: string): PlotWish {
+export function besideSaid(kind: PlotKind, wish: PlotWish, land: readonly Plot[], here: readonly ProtectedArea[], self: string): PlotWish {
   const beside = wish.beside;
-  if (kind !== "pen" || beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  if (beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  if (kind === "farm" && isPosition(beside)) return wish;
   const plot = plotSaid(land, here, self, beside);
-  return plot === undefined ? wish : { ...wish, beside: plotName(plot, land) };
+  if (plot === undefined || (kind === "farm" && plot.kind === "farm")) return wish;
+  return { ...wish, beside: plotName(plot, land) };
 }
 
 function isPlotSide(text: string): text is PlotSide {
@@ -360,10 +365,34 @@ function nearestOrder(standing: Position): SpotOrder {
 /** The step that makes room for a kind with no place touching its land (the refusal names it unless `short`). */
 const NO_ROOM_STEP: Record<PlotKind, string> = {
   home: "build a house on open ground, a free house goes beside a plot of your land, then send this again there",
-  farm: "build a house on open ground, a farm goes beside its land, then send this again there",
+  farm: "no farm can be made beside your land for now",
   pen: "build a house on open ground and set_home it, a pen goes beside your home's land, then send this again",
   warehouse: "build a house on open ground, a warehouse goes beside a plot of your land, then send this again there",
 };
+
+/** Said in place of a farm refusal and its room line when the ground is all that stands against every place. */
+const NO_FARM_GROUND = `no ground for a farm on any place touching your land: each was judged (water, stone or no soil), so ${NO_ROOM_STEP.farm}`;
+
+/**
+ * Whether {@link NO_FARM_GROUND} is true of a farm step's refusal: the survey judged this land, its places leave the room
+ * line empty, and nothing of another's is the cause: not an area over a spot beside the land or this refusal
+ * (`byOthers`), nor a live hold on the land. `short`: a caller whose text names no step.
+ */
+function noFarmGround(
+  context: SkillContext,
+  kind: PlotKind,
+  land: readonly Plot[],
+  places: readonly PlotPlace[],
+  work: readonly PlaceWork[],
+  short: boolean,
+  byOthers: boolean,
+): boolean {
+  const survey = context.landSurvey;
+  const landId = land[0]?.landId;
+  if (kind !== "farm" || short || byOthers || places.length === 0) return false;
+  if (survey === undefined || landId === undefined || !survey.knows(kind, landId) || survey.heldForOther(kind, land)) return false;
+  return roomLine(kind, land, work) === null;
+}
 
 /** The spots a wish gets, or the refusal with the room line of every place; a named place without a spot takes no other. */
 function spotsOf(
@@ -373,12 +402,13 @@ function spotsOf(
   wish: PlotWish,
   order: SpotOrder,
   work: readonly PlaceWork[],
-  short: boolean,
+  style: { readonly short: boolean; readonly unknownEnd?: string },
 ): { readonly spots: readonly Position[] } | { readonly refused: string } {
   const wanted = wishedPlaces(kind, places, land, wish);
   const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
   if ("unknownName" in wanted) {
-    return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
+    const told = withLine(`you have no ${saidText(wanted.unknownName, 96)} on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
+    return style.unknownEnd === undefined ? told : { refused: `${told.refused}; ${style.unknownEnd}` };
   }
   if ("memberHome" in wanted) return withLine(`${wanted.memberHome} is theirs: a new ${kind} goes beside a farm or pen plot, or your own home, named as "beside"`);
   if (wish.isSideAlone === true && wish.beside === undefined && wish.side !== undefined) {
@@ -392,11 +422,11 @@ function spotsOf(
   }
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
   const named = wish.beside === undefined ? undefined : plotsNamed(land, wish.beside)[0];
-  const at = named?.member === undefined ? `your ${withoutYour(wish.beside ?? "")}` : plotName(named, land);
+  const at = named?.member === undefined ? `your ${cutText(withoutYour(wish.beside ?? ""), 96)}` : plotName(named, land);
   if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of ${at}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
   if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside ${at}`);
-  return { refused: short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
+  return { refused: style.short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
 }
 
 /**
@@ -428,16 +458,21 @@ async function judgedPlaces(
  * wished place (none there: refused with the room line, no other place taken), or of every place, in the order of the
  * room line (nearest first without a survey). With no wish, an own farm plot with no farm note is offered first. An old
  * home with no plot gets its plot on its door first. `choose` judges the ground of the list; its refusal holds the place
- * of the first spot it passed (none when it says `groundUnjudged`, and then no room line either). `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
- * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`).
+ * of the first spot it passed (none when it says `groundUnjudged`, and then no room line either; `byOthers`: another's
+ * area or claim kept it off, which the hold keeps). A farm with no place left for the ground's sake is told so
+ * ({@link noFarmGround}). `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
+ * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`). `unknownEnd`:
+ * the words ending the refusal of a name the land has not, when the land holds no farm plot (a first farm: the step
+ * finds the place itself), only while the room line names a place; the ground's text alone when no place is left.
  */
 export async function findPlot(
   context: SkillContext,
   kind: PlotKind,
   wish: PlotWish,
-  choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string; readonly groundUnjudged?: true }>,
+  choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string; readonly groundUnjudged?: true; readonly byOthers?: true }>,
   short = false,
   noRoom?: (inTheWay: RoomBlockers) => string,
+  unknownEnd?: string,
 ): Promise<{ readonly centre: Position; readonly land: readonly LandPlot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
@@ -482,9 +517,17 @@ export async function findPlot(
       }
     }
   }
-  const wished = spotsOf(kind, places, land, read, judged.order, judged.work(), short);
+  // The ending sends the bot to a place the room line names: with no room line there is none, so no ending.
+  const firstFarmEnd = land.some((plot) => plot.kind === "farm") || roomLine(kind, land, judged.work()) === null ? undefined : unknownEnd;
+  const wished = spotsOf(kind, places, land, read, judged.order, judged.work(), { short, unknownEnd: firstFarmEnd });
+  // Others' areas over spots beside the land, or the zone of another's land, took places before any ground was judged.
+  const inTheWay = roomBlockers(kind, land, here, status.position, self);
+  const taken = inTheWay.areas.length > 0 || inTheWay.zones.length > 0;
   // No free spot: the unnoted farm plot is still offered.
-  if ("refused" in wished && offered.length === 0) return places.length > 0 || short || noRoom === undefined ? wished : { refused: `${wished.refused}${noRoom(roomBlockers(kind, land, here, status.position, self))}` };
+  if ("refused" in wished && offered.length === 0) {
+    if (noFarmGround(context, kind, land, places, judged.work(), short, taken)) return { refused: NO_FARM_GROUND };
+    return places.length > 0 || short || noRoom === undefined ? wished : { refused: `${wished.refused}${noRoom(inTheWay)}` };
+  }
   const spots = "refused" in wished ? [] : wished.spots;
   const chosen = await choose([...offered, ...spots], land);
   if ("refused" in chosen) {
@@ -492,8 +535,10 @@ export async function findPlot(
     if (chosen.groundUnjudged === true) return { refused: chosen.refused };
     const [first] = spots;
     // A stopped step judged nothing: no place is held for it.
-    if (first !== undefined && !context.signal.aborted && kind !== "home") context.landSurvey?.hold(kind, land, first);
-    return { refused: withRoomLine(chosen.refused, kind, land, judged.work()) };
+    if (first !== undefined && !context.signal.aborted && kind !== "home") context.landSurvey?.hold(kind, land, first, chosen.byOthers);
+    const work = judged.work();
+    if (noFarmGround(context, kind, land, places, work, short, taken || chosen.byOthers === true)) return { refused: NO_FARM_GROUND };
+    return { refused: withRoomLine(chosen.refused, kind, land, work) };
   }
   return { centre: chosen.centre, land };
 }

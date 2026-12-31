@@ -173,6 +173,8 @@ export class BrainRoster {
         budget: this.shared.budget,
         modelFree: () => this.shared.queue.freeFor(persona.id),
         waitForModel: (ms, waitSignal) => this.shared.queue.freeWithin(persona.id, ms, AbortSignal.any([waitSignal, this.shutdown, entry.controller.signal])),
+        // Its own remove ends a talk's summary that waits in line, as the brain's shutdown does.
+        shutdown: AbortSignal.any([this.shutdown, entry.controller.signal]),
       },
       ...(this.shared.localizedChat !== undefined && { localizedChat: this.shared.localizedChat }),
       ...(this.shared.pollMs !== undefined && { pollMs: this.shared.pollMs }),

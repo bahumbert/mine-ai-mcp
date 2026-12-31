@@ -43,7 +43,7 @@ client:
 params:
   poolFloor: [0.5, -62, 0.5]
   bankRise: 2
-  deadlineMs: 10000
+  deadlineTicks: 200
   absorptionAmplifier: 4
 
 goal:

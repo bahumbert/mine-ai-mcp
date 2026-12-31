@@ -212,7 +212,7 @@ function rawFoodWords(snapshot: BotSnapshot): string[] {
 const food: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS }) => {
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   if (points >= foodReserve) return [];
-  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} points you like to keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
+  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} hunger you keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
   const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
   const animals = animalsNearby(snapshot.mobs);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";
@@ -344,7 +344,7 @@ const homeMove: CaringFinder = (facts) => {
 const homeBed: CaringFinder = (facts) => {
   const old = facts.oldBed;
   if (!old) return [];
-  const sleep = `{"skill":"sleep"} in your ${old.kind}`;
+  const sleep = '{"skill":"sleep","home":true}';
   const fetch = old.item === null ? "get a bed of any colour with get_items" : JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] });
   const step = old.carried ? `you carry a bed, ${sleep}` : `${fetch}, then ${sleep}`;
   return [{ kind: "home_bed", urgency: URGENCY.homeBed, basic: false, text: `your bed is still in your small home at ${old.at.x} ${old.at.y} ${old.at.z}, so you still respawn there: ${step}` }];
@@ -355,7 +355,9 @@ function bedMobClause({ item, count, from, hunt }: BedMobSource, carried: number
   if (carried >= count) return `you carry the ${count} ${item}`;
   const status = (from.loaded ?? 0) > 0 ? `${from.loaded} loaded` : from.sightings?.length ? describePlaces(from.mob, from.sightings) : "none loaded";
   const need = carried > 0 ? `${count - carried} more ${item}` : `${count} ${item}`;
-  const recommend = hunt && ((hunt.loaded ?? 0) > 0 || (hunt.sightings?.length ?? 0) > 0) ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
+  // A refused hunt's walk (hunt-walk.ts) goes to no cave place: only a loaded animal or a surface place is worth recommending.
+  const huntable = hunt !== null && ((hunt.loaded ?? 0) > 0 || (hunt.sightings ?? []).some((place) => place.caveDepth === undefined));
+  const recommend = huntable ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
   return `${item} from ${from.mob}: ${status}${recommend}`;
 }
 

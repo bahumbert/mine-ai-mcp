@@ -4,7 +4,7 @@ import test from "node:test";
 import type { RequestEvidence, RequestSnapshot } from "../../session/request.js";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { serverPacedWallMs } from "../../world/world-age.js";
-import { RequestStalls, STALLED_CODE, STALL_EVADES, STALL_TICKS, stallReason, type StallFacts } from "./request-stall.js";
+import { RequestStalls, STALLED_CODE, STALL_EVADES, STALL_TICKS, stallReason, type EvadeFlight, type StallFacts } from "./request-stall.js";
 
 type Objective = RequestEvidence["objective"];
 
@@ -504,3 +504,130 @@ test("the facts name the threats once each and the reason says what the model ca
   );
   assert.equal(STALLED_CODE, "[HOSTILE_STALLED]");
 });
+
+// Where the flights ended: the evades since the last progress, each separated flight's fled mobs and their end distances.
+const separated = (distance: number, id = 7, name = "skeleton"): EvadeFlight => ({ separated: true, ends: [{ id, name, distance }] });
+const flown = (s: Scene, request: RequestSnapshot, flight: EvadeFlight, who = threats): StallFacts | null =>
+  s.stalls.recordResponse(request, 0, "evade", who, s.age(), s.clock.now(), flight);
+
+test("ten separated flights from one skeleton end between its nearest and farthest distance, and the reason says so", () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  let facts: StallFacts | null = null;
+  for (let evade = 0; evade < STALL_EVADES; evade++) facts = flown(s, request, separated(evade % 2 === 0 ? 16 : 20));
+  assert.deepEqual(facts?.ends, { min: 16, max: 20, who: [{ id: 7, name: "skeleton" }] });
+  assert.equal(facts?.limit, "evades");
+  assert.equal(stallReason(facts!), "[HOSTILE_STALLED] 10 hostile responses (10 evades) from skeleton#7 over 0 server ticks without progress on navigate (best remaining 20.0, now 20.0); 10 flights from skeleton#7 ended 16 to 20 blocks from it, and the order walked back to it each time; the reflex still protects the body; choose the next action.");
+});
+
+// The range rows: each evade's flight (ten evades, one request), the ends the facts must carry and the sentence the reason must (or must not) state.
+const bothMobs = (distance: number): EvadeFlight => ({ separated: true,
+  ends: [{ id: 7, name: "skeleton", distance }, { id: 9, name: "zombie", distance: distance + 2 }] });
+const twoThreats = [{ id: 7, name: "skeleton" }, { id: 9, name: "zombie" }];
+const RANGE_ROWS: readonly {
+  name: string;
+  flight: (evade: number) => EvadeFlight;
+  who?: { id: number; name: string }[];
+  ends: { min: number; max: number; who: { id: number; name: string }[] } | null;
+  sentence: RegExp | null;
+}[] = [
+  { name: "ends that round to one whole block read as one number", flight: (evade) => separated(evade % 2 === 0 ? 16.2 : 15.9),
+    ends: { min: 15.9, max: 16.2, who: threats }, sentence: /10 flights from skeleton#7 ended 16 blocks from it, and the order walked back to it each time; the reflex/ },
+  { name: "flights that fled two mobs name both, and the pronoun is them", flight: (evade) => bothMobs(12 + evade), who: twoThreats,
+    ends: { min: 12, max: 23, who: twoThreats },
+    sentence: /10 flights from skeleton#7, zombie#9 ended 12 to 23 blocks from them, and the order walked back to them each time; the reflex/ },
+  { name: "a flight whose mob has no end distance leaves the flights out of the reason", flight: (evade) =>
+    (evade === 2 ? { separated: true, ends: [{ id: 7, name: "skeleton", distance: null }] } : separated(16)), ends: null, sentence: null },
+  { name: "one flight that did not separate among ten leaves the flights out of the reason", flight: (evade) =>
+    (evade === 4 ? { separated: false, ends: [{ id: 7, name: "skeleton", distance: 9 }] } : separated(16)), ends: null, sentence: null },
+];
+for (const row of RANGE_ROWS) test(row.name, () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  let facts: StallFacts | null = null;
+  for (let evade = 0; evade < STALL_EVADES; evade++) facts = flown(s, request, row.flight(evade), row.who ?? threats);
+  assert.equal(facts?.limit, "evades");
+  assert.deepEqual(facts?.ends ?? null, row.ends);
+  if (row.sentence) assert.match(stallReason(facts!), row.sentence);
+  else assert.doesNotMatch(stallReason(facts!), /flights from/);
+});
+
+test("flights counted after progress name only the flights since it", () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  flown(s, request, { separated: false, ends: [{ id: 7, name: "skeleton", distance: 9 }] });
+  const progressed = requestOf(far(10));
+  s.observe(progressed);
+  let facts: StallFacts | null = null;
+  for (let evade = 0; evade < STALL_EVADES; evade++) facts = flown(s, progressed, separated(16));
+  assert.deepEqual(facts?.ends, { min: 16, max: 16, who: [{ id: 7, name: "skeleton" }] });
+  assert.match(stallReason(facts!), /10 flights from skeleton#7 ended 16 blocks from it/);
+});
+
+test("a mob only fought is not named in the flights sentence", () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  s.stalls.recordResponse(request, 0, "fight", [{ id: 9, name: "zombie" }], s.age(), s.clock.now());
+  let facts: StallFacts | null = null;
+  for (let evade = 0; evade < STALL_EVADES; evade++) facts = flown(s, request, separated(16));
+  assert.equal(facts?.evades, STALL_EVADES);
+  assert.deepEqual(facts?.ends?.who, [{ id: 7, name: "skeleton" }]);
+  assert.match(stallReason(facts!), /10 flights from skeleton#7 ended 16 blocks from it, and the order walked back to it each time; the reflex/);
+});
+
+test("a ticks limit reads no flights sentence, though the ends are kept", async () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  flown(s, request, separated(16));
+  flown(s, request, separated(16));
+  await s.toAge(STALL_TICKS);
+  const facts = s.check(request)!;
+  assert.equal(facts.limit, "ticks");
+  assert.deepEqual(facts.ends, { min: 16, max: 16, who: [{ id: 7, name: "skeleton" }] });
+  assert.doesNotMatch(stallReason(facts), /flights from/);
+});
+
+test("progress drops the flights counted before it", () => {
+  const s = sceneAt(20);
+  const request = requestOf(far(20));
+  s.observe(request);
+  flown(s, request, separated(16));
+  assert.ok(s.check(request)?.ends);
+  assert.equal(s.check(requestOf(far(10)))?.ends, null);
+});
+
+// Task 3: a count of work done (kills, blocks, pickups) is an objective that only the evade limit bounds.
+const evadesOnly = (remaining: number): Objective => ({ remaining, tolerance: 1, evadesOnly: true });
+
+atRates("an evades-only objective: 9 evades no limit, the 10th returns with evades only", (s) => {
+  const request = requestOf(evadesOnly(0), { action: "hunt_mob" });
+  s.observe(request);
+  for (let evade = 1; evade < STALL_EVADES; evade++) assert.equal(s.evade(request)?.limit, null, `evade ${evade}`);
+  const atLimit = s.evade(request);
+  assert.deepEqual([atLimit?.limit, atLimit?.evades, atLimit?.evadesOnly], ["evades", STALL_EVADES, true]);
+});
+
+atRates("an evades-only objective: 2 evades at 1,700 ticks are no limit", async (s) => {
+  const hunt = requestOf(evadesOnly(0), { action: "hunt_mob" });
+  s.observe(hunt);
+  s.evade(hunt);
+  s.evade(hunt);
+  await s.toAge(1_700);
+  assert.deepEqual([s.check(hunt)?.limit, s.check(hunt)?.evadesOnly], [null, true]);
+});
+
+atRates("an evades-only objective: 2 evades on a stopped server past the wall backstop are no limit", async (s) => {
+  const request = requestOf(evadesOnly(0), { action: "pick_up_items" });
+  s.observe(request);
+  s.evade(request);
+  s.evade(request);
+  s.harness.server.stop();
+  await s.pass(WALL_MS * 4);
+  assert.deepEqual([s.check(request)?.limit, s.check(request)?.evades], [null, 2]);
+});
+

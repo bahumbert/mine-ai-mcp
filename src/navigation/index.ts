@@ -48,7 +48,7 @@ export { centerBodyOnCell, centerOnCell, horizontalControlsToward, steeringPortF
 export { bucketAvailable, placeWaterInto, waterLandingSupply, waterableLanding } from "./mineflayer/water-landing.js";
 export { SupportedPositionHold } from "./steering/supported-position.js";
 export { dropColumn, hasSupportedCorridor, heldByBlockAt, knockbackCorridorHazard, MAXIMUM_BUCKET_DROP, type KnockbackHazard } from "./world/block-geometry.js";
-export { isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, navigationFeet, standsOnDryGround, standsOnDryGroundThroughDoors } from "./world/block-geometry.js";
+export { holdsCentredBody, isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, navigationFeet, standsOnDryGround, standsOnDryGroundThroughDoors } from "./world/block-geometry.js";
 export { bodyDependsOnBlock } from "./world/body-support.js";
 export { expectedDropOfBreak } from "./processes/mining/expected-drop.js";
 
@@ -56,6 +56,7 @@ export { expectedDropOfBreak } from "./processes/mining/expected-drop.js";
 export { DEFAULT_CONTINUATION_SEARCH_LIMITS, DEFAULT_SEARCH_LIMITS } from "./navigate.js";
 export type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
 export type { RouteCarry } from "./orchestration/route-carry.js";
+export type { DropConsent, HeldDrop, HurtingDropOption } from "./orchestration/hurting-drop.js";
 export {
   describeCalculationFailure,
   type NavigationCalculationFailure,
@@ -90,7 +91,7 @@ export {
 // Not through goals/index.ts: its protected-regions import would make goals/index a stop on the way to movement-policy,
 // whose dark-step-price reads HORIZONTAL_TICKS_PER_BLOCK while goals/index is still loading.
 export { outsideRegionsGoal } from "./goals/outside-regions.js";
-export { packKey, unpackKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
+export { packKey, unpackKey, type BlockPosition, type CollisionBox, type LoadedBlock, type WorldView } from "./world/world.js";
 export { withinItemPickupReach } from "./world/item-geometry.js";
 
 // Movement policy: what a route may do, and what it costs.
@@ -109,7 +110,7 @@ export type { RouteAdmission, RouteAdmissionProvider } from "./route-admission.j
 // What a caller's route admission needs to judge a planned route: the steps and a world that holds their edits.
 export type { MovementKind, PlannedOperation, PlannedStep, PredictedWorldEffect } from "./movements/movement.js";
 export { OverlayInterner, PlanningOverlay } from "./search/planning-overlay.js";
-export { NO_OBSTACLE, obstaclesOf, worldViewRaycaster } from "./world/line-of-sight.js";
+export { boxEntry, NO_OBSTACLE, obstaclesOf, worldViewRaycaster } from "./world/line-of-sight.js";
 
 export type { NavigationEvent } from "./telemetry/index.js";
 

@@ -1,7 +1,8 @@
+import { z } from "zod";
 import type { Facts } from "../state/answered.js";
 import type { SurvivalReceipt, SurvivalStatus } from "./contract.js";
 import { chainSuffix } from "../state/threat-chains.js";
-import { stallReason } from "../state/request-stall.js";
+import { stallReason, type StallFacts } from "../state/request-stall.js";
 
 /** Read only structured facts; older receipts may have no outcome or stall. */
 function object(value: Facts | undefined): Record<string, Facts> {
@@ -21,8 +22,21 @@ function stalledOutcome(value: Facts | undefined): string | null {
   // A receipt written before fights counted has `evades` only: every response of it was an evade.
   const responses = typeof stall.responses === "number" ? stall.responses : stall.evades;
   return stallReason({ requestId: stall.requestId, action: stall.action, responses, evades: stall.evades, ticks: stall.ticks,
-    best: stall.best, current: stall.current, limit: stall.limit,
-    threats: threats.map((threat) => ({ id: threat.id as number, name: threat.name as string })) });
+    best: stall.best, current: stall.current, limit: stall.limit, evadesOnly: stall.evadesOnly === true,
+    threats: threats.map((threat) => ({ id: threat.id as number, name: threat.name as string })),
+    ends: stalledEnds(stall.ends) });
+}
+
+/** The flights' end range of a receipt; a receipt written before flights were counted has none, so no sentence. */
+const flightEnds = z.object({
+  min: z.number(),
+  max: z.number(),
+  who: z.array(z.object({ id: z.number(), name: z.string() })),
+});
+
+function stalledEnds(value: Facts | undefined): StallFacts["ends"] {
+  const parsed = flightEnds.safeParse(object(value));
+  return parsed.success ? parsed.data : null;
 }
 
 function label(value: string): string {

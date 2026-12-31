@@ -17,6 +17,7 @@ import { foodFact, gearFact, healthFact } from "./weigh-facts.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { BoldnessValue, CautionDraw } from "../../../src/world/risk-score.ts";
 import { situationEventPart } from "../prompt-parts-event.ts";
+import type { FoodSource } from "../gathering/food-source.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -613,6 +614,38 @@ test("low health with food: eat the most filling", () => {
   assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"cooked_beef"}' });
 });
 
+test("low health: eat the most filling food the bot carries, not an avoided one with more points", () => {
+  // Rotten flesh (avoided food, 4 points, 3 carried) and mutton (2 points, 11 carried): mutton is the food the bot may eat now.
+  const v = view({
+    info: lowHealthInfo,
+    snapshot: snapshot({
+      health: 6,
+      food: 12,
+      foods: [{ name: "rotten_flesh", count: 3, points: 4, saturation: 1 }, { name: "mutton", count: 11, points: 2, saturation: 1 }],
+      inventory: [{ name: "rotten_flesh", count: 3, families: ["food", "avoided_food"] }, { name: "mutton", count: 11, families: ["food"] }],
+    }),
+  });
+  assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"mutton"}' });
+});
+
+test("low health with only avoided food carried: eat the most filling of it, as before", () => {
+  const v = view({
+    info: lowHealthInfo,
+    snapshot: snapshot({
+      health: 6,
+      food: 12,
+      foods: [{ name: "rotten_flesh", count: 3, points: 4, saturation: 1 }],
+      inventory: [{ name: "rotten_flesh", count: 3, families: ["food", "avoided_food"] }],
+    }),
+  });
+  assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"rotten_flesh"}' });
+});
+
+test("low health with no food carried: no eat option", () => {
+  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 12, foods: [] }) });
+  assert.equal(hasOption(v, "eat"), false);
+});
+
 test("low health: the hunger glosses are in the food entry, not in the facts", () => {
   const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5 }) });
   assert.equal(v.facts.some((text) => text.includes("food 5/20")), false);
@@ -629,7 +662,7 @@ test("food glosses on each side of their bounds", () => {
 
 test("the food entry sums the carried food", () => {
   const foods = [{ name: "bread", count: 2, points: 5, saturation: 6 }, { name: "cooked_beef", count: 1, points: 8, saturation: 12 }];
-  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 points");
+  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 hunger");
 });
 
 test("health keeps one decimal, as the condition line", () => {
@@ -740,7 +773,7 @@ const reflexLabel = "change how your fight reflex acts";
 
 test("low health at night offers the dig after go home, before eat and the fight reflex", () => {
   const caution = { curveVersion: "overworld-v1", danger: 1, factor: 1, chance: 0, draw: .9, playSafe: false, boldness: "steady", exposure: 1 } as const;
-  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5, foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }] }), places: [house("Home", 400)], combatStance: stanceView(), caution });
+  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5, foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }], inventory: [{ name: "bread", count: 2, durability: null, families: ["food"] }] }), places: [house("Home", 400)], combatStance: stanceView(), caution });
   assert.deepEqual(v.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here", "eat", `${reflexLabel} (now balanced, in force)`]);
   assert.deepEqual(v.hidden, []);
   assert.equal(option(v, "dig an emergency shelter here")?.form, '{"skill":"dig_shelter"}');
@@ -1149,3 +1182,53 @@ test("the swap to the plain dig gives it as it would have stood: offered, hidden
   assert.equal(bedtime.facts.some((text) => text.includes("dig_shelter included")), false, "the fact follows the swapped menu");
   assert.ok(bedtime.facts.some((text) => text.startsWith("dig_shelter is running;")));
 });
+
+// A hurt bot with no food asks for food (plan 2026-12-27-fix-hurt-no-food Task 10, spec D2): the hungry menu's food lines at low health.
+const CHICKEN_FORM = '{"skill":"get_items","items":[{"item":"cooked_chicken","count":5}]}';
+const EXPLORE = '{"skill":"explore","toward":"<compass words>"}';
+const chickenAt = (distance: number): FoodSource => ({ kind: "animal", item: "cooked_chicken", held: null, mob: "chicken", at: { x: distance, y: 64, z: 0 }, distance });
+const chickenMob = (distance: number) => ({ name: "chicken", kind: "animal" as const, hostile: false, count: 1, distance, position: { x: distance, y: 64, z: 0 } });
+const hurtView = (snap: BotSnapshot, foods: readonly FoodSource[] | undefined, skills: readonly SkillName[] = SKILL_NAMES) =>
+  situationView({
+    info: lowHealthInfo, snapshot: snap, places: [], objective: null, pushed: false, skills, boldness: "steady", ordinary: null,
+    deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 6_000, ...(foods === undefined ? {} : { foods }),
+  });
+const labelsOf = (v: ReturnType<typeof hurtView>): string[] => v.options.map(({ label }) => label);
+
+test("a hurt bot with food 14 and no food, a chicken 14 blocks away: the hunt option is offered", () => {
+  const v = hurtView(snapshot({ health: 6, food: 14, mobs: [chickenMob(14)] }), [chickenAt(14)]);
+  assert.equal(v.options[1]!.label, "hunt the nearest food animal: 1 chicken 14 blocks away (cooked_chicken)");
+  assert.equal(v.options[1]!.form, CHICKEN_FORM);
+});
+
+for (const [name, change] of [
+  ["food 18 (health comes back there)", { food: 18 }],
+  ["carrying cooked mutton (it has food to eat)", { food: 14, inventory: [{ name: "cooked_mutton", count: 2, durability: null, families: ["food"] }] }],
+  ["whose inventory says no stack families (nothing new is asked)", { food: 14, inventory: [{ name: "stone", count: 1, durability: null }] }],
+] as const) test(`a hurt bot ${name} gets no food option: no label starts with hunt, take or look`, () => {
+  const v = hurtView(snapshot({ health: 6, mobs: [chickenMob(14)], ...change }), [chickenAt(14)]);
+  assert.equal(labelsOf(v).some((label) => label.startsWith("hunt") || label.startsWith("take") || label.startsWith("look")), false);
+});
+
+test("a hurt bot carrying only rotten flesh gets the food options and eats the rotten flesh", () => {
+  const inventory = [{ name: "rotten_flesh", count: 3, durability: null, families: ["food", "avoided_food"] }];
+  const foods = [{ name: "rotten_flesh", count: 3, points: 4, saturation: 0.8 }];
+  const v = hurtView(snapshot({ health: 6, food: 17, inventory, foods, mobs: [chickenMob(14)] }), [chickenAt(14)]);
+  assert.equal(v.options[1]!.label, "hunt the nearest food animal: 1 chicken 14 blocks away (cooked_chicken)");
+  assert.ok(v.options.some(({ form }) => form.includes('"skill":"eat"') && form.includes('"food":"rotten_flesh"')), "the eat option names the rotten flesh");
+});
+
+test("a hurt bot with only a remembered animal asks for the food form that walks to it", () => {
+  const cow: FoodSource = { kind: "sighting", item: "cooked_beef", held: null, mob: "cow", at: { x: 30, y: 64, z: 0 }, distance: 30 };
+  const v = hurtView(snapshot({ health: 6, food: 14, mobs: [] }), [cow]);
+  assert.equal(v.options[1]!.form, '{"skill":"get_items","items":[{"item":"food","count":5}]}');
+  assert.ok(v.options[1]!.label.includes("cow seen lately"));
+});
+
+test("a hurt bot whose persona has no get_items gets the explore option only", () => {
+  const skills = SKILL_NAMES.filter((skill) => skill !== "get_items");
+  const v = hurtView(snapshot({ health: 6, food: 14, mobs: [chickenMob(14)] }), [chickenAt(14)], skills);
+  assert.equal(labelsOf(v).some((label) => label.startsWith("hunt") || label.startsWith("take")), false);
+  assert.equal(v.options.find(({ form }) => form === EXPLORE)?.label, "look for food in new land");
+});
+

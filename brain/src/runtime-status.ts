@@ -1,6 +1,7 @@
 // The `view_status` slice the brain reasons about (BotSnapshot) and the parse that makes it from one reply.
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import type { Danger } from "./danger-places.ts";
 import type { LastDeath } from "./last-death.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { NearbyPlayer, Position } from "./runtime-client.ts";
@@ -10,6 +11,8 @@ import { snapshotOf, type BotPolicy, type CarriedFood, type NearbyMob, type RawF
 /** The slice of `view_status` the brain reasons about. */
 export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly position: Position;
+  /** This bot's deaths and hurts (danger-places.ts); set by the runtime, not by parseStatus. */
+  readonly dangers?: readonly Danger[];
   /** The dimension she is in, as `view_status` names it (`overworld` or `minecraft:overworld`, `the_nether`...). */
   readonly dimension: string;
   readonly health: number;
@@ -87,6 +90,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly recentDeaths?: readonly LastDeath[];
   /** The players she marked to fight (sorted); unset: none. */
   readonly foes?: readonly string[];
+  /** What the bot picked up from the ground on this connection, by item; `complete` false: it undercounts. Unset from an older runtime. */
+  readonly pickedUp?: { readonly session: string; readonly complete: boolean; readonly items: Readonly<Record<string, number>> };
 }
 
 /** The snapshot one `view_status` reply stands for: the runtime's schema first, then the copy into BotSnapshot. */

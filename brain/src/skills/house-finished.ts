@@ -94,7 +94,12 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
   const { door, facing } = plan.site;
   await rememberHouse(context, finished, name, { record: claimRecord, written: claimWritten(claim) });
   after();
-  return { status: "done", built: true, ...askedForSign(plan, complete), detail: `built ${what}, door at ${placeText(door)} facing ${facing}${clauses}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}${complete}` };
+  return { status: "done", built: true, ...askedForSign(plan, complete), ...wholeIfComplete(complete), detail: `built ${what}, door at ${placeText(door)} facing ${facing}${clauses}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}${complete}` };
+}
+
+/** The `whole` mark of a done build: only a result ending in the build-is-complete words leaves nothing of the house (spec 2026-12-26-l7-goal-end D1). */
+export function wholeIfComplete(complete: string): { readonly whole?: true } {
+  return complete === BUILD_COMPLETE ? { whole: true } : {};
 }
 
 /**
@@ -140,5 +145,5 @@ function rememberFinishedWall(context: SkillContext, plan: HousePlan, name: stri
   const { toward, length } = wallRun(plan);
   const where = `${start.x} ${start.y} ${start.z} facing ${facing}, running ${toward} for ${length} blocks`;
   context.remember?.({ name, detail: `start ${where}` });
-  return { status: "done", detail: `finished a ${plan.template.kind}, start at ${where}${clauses}${complete}` };
+  return { status: "done", ...wholeIfComplete(complete), detail: `finished a ${plan.template.kind}, start at ${where}${clauses}${complete}` };
 }

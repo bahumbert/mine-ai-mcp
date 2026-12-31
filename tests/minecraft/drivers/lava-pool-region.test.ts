@@ -10,7 +10,8 @@ import { protectedRegion } from "../../../src/test-support/protected-region.ts";
 import { pendingLifeSavingPlacements, recordLifeSavingPlacement, removeLifeSavingPlacements } from "../../../src/world/life-saving-placements.ts";
 import { setProtectedRegionsProvider } from "../../../src/world/protected-regions.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
-import { serverRemoved, waitForPoolCleanup } from "./lava-pool-region.ts";
+import { waitForPoolCleanup } from "./lava-pool-region.ts";
+import { serverRemoved } from "./cave-collection-shared.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 
 // 20 and 10 tps are the rates the waits must hold at; 5 tps is the stress rate of add-scenario-test S2. Its rows stay in

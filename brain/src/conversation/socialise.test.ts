@@ -70,6 +70,8 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], 
 }
 
 const theoAt = (x: number) => [{ username: "Theo", position: { x, y: 64, z: 0 } }];
+/** The opening calls made: an ended talk's summary is asked in line too, whether or not the model is free. */
+const openingCalls = (chat: ReturnType<typeof scriptedMind>["chat"]): number => chat.requests.filter((turns) => turns[0]?.content.includes("You may start a conversation") === true).length;
 /** A player out of view, as the game lists one: online, with no position. */
 const THEO_FAR = [{ username: "Theo", position: null }];
 
@@ -176,7 +178,7 @@ test("resumed after its conversation ended, it finishes without a new opening", 
   await fake.settle(first, 5_000);
   await fake.settle(t.talks.finished(), 5_000);
   // Set aside while it followed, the record ended meanwhile: run again.
-  assert.deepEqual(await fake.settle(t.run({ signal: new AbortController().signal }), 5_000), { status: "done", detail: "talked with Theo: Talked." });
+  assert.deepEqual(await fake.settle(t.run({ signal: new AbortController().signal }), 5_000), { status: "done", detail: "talked with Theo: \"Talked.\"" });
   assert.equal(t.chat.requests.length, 2, "the first opening and its gist only");
   assert.equal(t.spoken.length, 1);
 });
@@ -430,7 +432,7 @@ test("a trade ask our bot answers is done with its gist, also when it left view 
   assert.notEqual(t.talks.current, null, "out of sight does not end the wait");
   t.talks.heard("Theo", "no thanks", [], "chat");
   t.talks.said(true);
-  assert.deepEqual(await t.fake.settle(running, 5_000, 500), { status: "done", detail: "talked with Theo: Talked iron." });
+  assert.deepEqual(await t.fake.settle(running, 5_000, 500), { status: "done", detail: "talked with Theo: \"Talked iron.\"" });
   assert.deepEqual(t.runtime.submitted.map((call) => call.tool), []);
 });
 
@@ -553,7 +555,7 @@ test("a talk that ended since the objective started is the one it came for: the 
   t.wall.offset -= 2_000;
   t.talks.end("silence");
   await t.talks.finished();
-  assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: Talked." });
+  assert.deepEqual(await t.run({ since: startedWall }), { status: "done", detail: "talked with Theo: \"Talked.\"" });
   assert.equal(t.spoken.length, 0, "it opened nothing new");
 });
 
@@ -771,7 +773,8 @@ test("a walk to a proposable partner that is refused: one shouted call, then did
   const fake = createFakeClock({ mode: "mocked" });
   using _timers = fake.install();
   const t = setup(true, theoAt(100), { village: villageOffering(true) });
-  t.runtime.refuseNext = { state: "refused", code: "RUNTIME_UNAVAILABLE", error: "The bot connection has ended.", activeActionId: null, unretrievedActionId: null };
+  // Not a lost body (`RUNTIME_UNAVAILABLE`, which is thrown as a restart): a refusal of the walk itself.
+  t.runtime.refuseNext = { state: "refused", code: "NAVIGATION_TARGET_UNSUPPORTED", error: "No walk ends there.", activeActionId: null, unretrievedActionId: null };
   t.chat.reply(OPEN);
   const result = await fake.settle(t.run(), 70_000);
   assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
@@ -1078,7 +1081,7 @@ test("a talk that ends while the own turn waits is not opened again: the step re
   void running.then((r) => { outcome.status = r.status; });
   await fake.advance(20_000, SLICE_MS);
   assert.equal(t.spoken.length, 1, "only the call: no second opening after the talk ended");
-  assert.equal(t.chat.requests.length, 1, "the turn was never asked: the talk ended while it waited");
+  assert.equal(openingCalls(t.chat), 1, "the turn was never asked: the talk ended while it waited");
   assert.equal(outcome.status, "done");
 });
 
@@ -1099,7 +1102,7 @@ test("a walk-up talk that ends while the own turn waits is not opened again: the
   void running.then((r) => { outcome.status = r.status; });
   await fake.advance(20_000, SLICE_MS);
   assert.equal(t.spoken.length, 0, "nothing said: the talk ended while the turn waited");
-  assert.equal(t.chat.requests.length, 0, "no opening after the talk ended");
+  assert.equal(openingCalls(t.chat), 0, "no opening after the talk ended");
   assert.equal(outcome.status, "done");
 });
 

@@ -89,6 +89,31 @@ test("a player who is not seen inside an order fails the wait naming the asker a
   assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
+test("a wait with no player stands still for its seconds: no read, no action sent, and another wait is a normal next move", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const site = watching(() => [tester()]);
+  const started = clock.now();
+  const result = await clock.settle(runStep({ skill: "wait", seconds: 5 }, contextFor(site.runtime)), 6_000);
+  assert.deepEqual(result, { status: "done", detail: "waited 5 s", sendAgain: true });
+  assert.equal(clock.now() - started, 5_000);
+  assert.equal(site.polls(), -1, "no status is read");
+  assert.deepEqual(site.runtime.submitted, [], "it stands still: no action is sent");
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("a stop during a wait with no player ends it stopped, before its seconds are over, with no timer left", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const controller = new AbortController();
+  const site = watching(() => []);
+  const waiting = runStep({ skill: "wait", seconds: 30 }, contextFor(site.runtime, { signal: controller.signal }));
+  await clock.advance(2_000);
+  controller.abort();
+  assert.deepEqual(await clock.settle(waiting, 0), { status: "stopped" });
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
 test("a wait for itself fails at once, naming the step that does move it", async () => {
   const site = watching(() => []);
   const result = await runStep({ skill: "wait", seconds: 30, for: "ayla" }, contextFor(site.runtime, { self: "Ayla" }));

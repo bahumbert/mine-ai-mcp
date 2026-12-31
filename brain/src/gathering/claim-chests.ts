@@ -12,6 +12,7 @@ import type { SkillContext } from "../skills.ts";
 import { findPlayer, GO_TO_RANGE, navigateInput } from "../skills/positions.ts";
 import { houseClaims } from "../village/land.ts";
 import { asBack, grantKey, loanGrantsLeft, lookAnswer, neededOf, stockOfPlaces, type HeldStock } from "./chest-stock.ts";
+import { stalledRequest } from "./gather-action.ts";
 import { CHEST_FETCH_RANGE } from "./limits.ts";
 
 type Claim = ChestFacts["boxes"][number];
@@ -24,7 +25,8 @@ export type ClaimLook =
   // `last`: no claim of theirs is left to walk to after this one.
   | { readonly chests: readonly StorageBlock[]; readonly last: boolean }
   // `bare`: the claim was loaded and looked through, and holds no chest of theirs.
-  | { readonly note: string; readonly bare?: true }
+  // `held`: the walk there spent a hold (`stalledRequest`); a fetch ends with it, the same order would meet it again.
+  | { readonly note: string; readonly bare?: true; readonly held?: ActOutcome }
   | { readonly cut: ActOutcome };
 
 const gone = (name: string): string => `${name} is not in the game: their chests are left alone; try again when they are back`;
@@ -126,7 +128,7 @@ export async function* claimChests(context: SkillContext, owner: string, why: st
     const walk = await walkToClaim(context, claim, start.position, why);
     if (context.signal.aborted || walk.status === "cancelled") return yield { cut: walk };
     if (walk.status !== "succeeded") {
-      yield { note: `could not walk to ${where}: ${walk.error ?? walk.status}; go_to it, then try again` };
+      yield { note: `could not walk to ${where}: ${walk.error ?? walk.status}; go_to it, then try again`, ...(stalledRequest(walk.error ?? undefined) && { held: walk }) };
       continue;
     }
     const look = await chestsAt(context, owner, claim);
@@ -243,7 +245,7 @@ async function lookInto({ context, loan, short }: Borrowing, chests: readonly St
     seen.looked += 1;
     const { x, y, z, blockName } = chest;
     const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, TAKE_WHY, { signal: context.signal });
-    if (context.signal.aborted || opened.status === "cancelled") return opened;
+    if (context.signal.aborted || opened.status === "cancelled" || stalledRequest(opened.error ?? undefined)) return opened;
     const answer = opened.status === "succeeded" ? lookAnswer(opened) : null;
     if (answer === null) seen.notes.push(`could not look into the ${blockName} at ${placeText(chest)} of ${quotedName(loan.ask.owner)}'s: ${opened.error ?? opened.status}; try it again later`);
     else keepSeen(short, seen, chest, answer);
@@ -267,6 +269,7 @@ async function borrow(borrowing: Borrowing, seen: Seen): Promise<ActOutcome | nu
   for await (const look of claimChests(context, owner, TAKE_WHY)) {
     if ("cut" in look) return look.cut;
     if ("note" in look) {
+      if (look.held !== undefined) return look.held;
       seen.notes.push(look.note);
       continue;
     }

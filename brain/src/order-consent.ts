@@ -5,12 +5,13 @@ import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import { same } from "./conversation/state.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
 import { sameOwner } from "../../src/world/plots.ts";
-import { areaWords } from "../../src/world/protected-regions.ts";
 import type { Objective } from "./mind.ts";
 import { namesWords } from "./names-words.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { isFriend, orderShare } from "./relations/score.ts";
+import { ownerSaid } from "./protected-areas.ts";
+import { saidText } from "./said-text.ts";
 import { villageMembers } from "./village/land.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
@@ -208,9 +209,8 @@ function areaRefusal(input: ConsentInput, requester: string, regionId: number): 
   const area = input.areas.find((candidate) => candidate.regionId === regionId);
   if (area === undefined || area.owner.toLowerCase() === requester.toLowerCase()) return null;
   if (isFriend(input.score, input.persona.settings.relations.score.bands)) return null;
-  const words = areaWords(area);
-  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : words.owner;
-  return `only ${owner} or someone you trust may have you release area #${area.regionId} ${words.label}`;
+  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : ownerSaid(area);
+  return `only ${owner} or someone you trust may have you release area #${area.regionId} ${saidText(area.label, 80)}`;
 }
 
 /** How many of each item kind a stock step takes out (a drop or store entry without a count: all carried of it), else null. */

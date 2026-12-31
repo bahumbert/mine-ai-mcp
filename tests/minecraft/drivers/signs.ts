@@ -15,7 +15,7 @@ import type { ScenarioContext, ScenarioCall } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 import { checkHouseUnseen } from "./house-unseen.ts";
 import { setByServer } from "./server-set.ts";
-import { buildInput, partInputs } from "./template-build.ts";
+import { buildInput, partInputs } from "./template-build-shared.ts";
 
 const inputSchema = z.record(z.string(), z.unknown());
 /** A block cell in the lane's world coordinates (a claim check's cells are parsed into the lane by `arenaCell`). */

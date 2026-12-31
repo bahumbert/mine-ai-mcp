@@ -26,12 +26,12 @@ function unansweredOf(trades: TradeController, tradeId: string): ChestOfPartner[
   return { get: () => byTrade.get(tradeId), set: (deposit) => void (deposit === undefined ? byTrade.delete(tradeId) : byTrade.set(tradeId, deposit)) };
 }
 
-/** What a give to a character of this brain may ask of the partner: its own record of the trade, a call to come down, where it waits, and its chest while it is out of sight. */
+/** What a give to a character of this brain may ask of the partner: its own record of the trade, a call to come down, whether it can take goods, where it waits, and its chest while it is out of sight. */
 export function partnerWitness(h: Extract<Handoff, { kind: "give" }>, { trades, persona, clock, meeting, board, log }: MeetingHost & { readonly board: TradeBoard; readonly log: (line: string) => void }): PartnerWitness {
   const onMyWay = (spot: Position): void => { trades.walkingTo(h.tradeId, spot); meeting?.onMyWay(h.tradeId, persona.username, h.partner); };
   const walk = meeting === undefined ? undefined : { spot: () => trades.waitSpot(h.tradeId), onMyWay };
   return {
-    unclaimed: () => trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), clock, log, ...(walk !== undefined && { walk }),
+    unclaimed: () => trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), blocked: () => board.cannotTake(h.partner), clock, log, ...(walk !== undefined && { walk }),
     chest: { find: (from) => board.chestOf(h.partner, from), left: (at, items) => board.leftInChest(h.tradeId, persona.username, h.partner, at, items), unanswered: unansweredOf(trades, h.tradeId) },
   };
 }

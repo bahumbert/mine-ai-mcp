@@ -1,6 +1,6 @@
 // What every store of store_items shares: the ledger of what left the bag, the deposits, placing a carried container, the walk to a door and the result.
 import type { ItemCount } from "../relations/types.ts";
-import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
+import { carriedRows, INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { sameCentre } from "../land/plots.ts";
 import type { CarriedStack, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -35,16 +35,24 @@ export interface Ledger {
 export interface Placement {
   at: Position | null;
   error: string | null;
+  /** The name of the container placed (`at` is set): a step whose only item it is, left empty, is done. */
+  item?: string;
   /** The home has no free cell for the container (the world read shows none): kept by the agent for this home (`SkillResult.noFreeCell`). */
   noFreeCell?: true;
 }
+
+/** How a store that was not stopped ends. */
+export type StoreResult = Extract<SkillResult, { status: "done" | "failed" }>;
+
+/** What a step stores (each item and how many of it) and what its result says beside that. */
+export interface ToStore { readonly target: ReadonlyMap<string, number>; readonly notes: readonly string[] }
 
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 /** The items with a count in words; empty when none has one. */
 export const listItems =(counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
 
 /** What the step stores, from what is carried: the last tool of a class, bed and boat stay (as for `drop_item`), an item not carried is named. */
-export function itemsToStore(items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): { target: Map<string, number>; notes: string[] } {
+export function itemsToStore(items: readonly { item: string; count?: number | undefined }[], inventory: readonly CarriedStack[]): ToStore {
   const own = keepLastOfKind(items, inventory);
   const target = new Map<string, number>();
   for (const entry of own.entries) {
@@ -113,7 +121,7 @@ export async function placeOnSpot(context: SkillContext, spotOf: () => Position 
     if (context.signal.aborted) return "stopped";
     if (outcome.status === "succeeded") {
       ledger.inventory = (await context.runtime.status()).inventory;
-      return { at: spot, error: null };
+      return { at: spot, error: null, item: container.name };
     }
     if (outcome.status === "cancelled") {
       noteFailure(ledger, outcome, "place_block");
@@ -162,27 +170,43 @@ export async function depositAndPlace(context: SkillContext, ledger: Ledger, che
 /** A chest whose window the server closed, as the result says it. */
 const closedLine = ({ at, error }: Ledger["closed"][number]): string => `the chest at ${placeText(at)}: ${error}`;
 
-/** The result, counted from the inventory: what went in and where (`whose` chests), the room it made, what is still carried; a failure leads with its cause. */
-export function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[], whose = "your home"): SkillResult {
-  const stored = listItems(ledger.moved);
-  const left = listItems(remainingOf(ledger));
+/** The done text of a step whose only item is the container it placed and whose placing succeeded: nothing went in, so the chest is empty; null otherwise. */
+function putDownText(ledger: Ledger, placement: Placement, whose: string): string | null {
+  const item = placement.item;
+  if (item === undefined || placement.at === null || placement.error !== null || ledger.lastError !== null) return null;
+  const onlyItem = ledger.target.size === 1 && ledger.target.has(item);
+  return onlyItem && carriedOf(ledger.inventory, item) === 0 ? `put your ${item} down at ${whose} at ${placeText(placement.at)}; it is empty (store_items puts things into it)` : null;
+}
+
+/** The words of what went in and where (`whose` chests): `stored <items> <where>`. */
+export function storedWords(ledger: Ledger, whose = "your home"): string {
   const chests = ledger.into.length === 1 ? `in ${whose} chest at ${placeText(ledger.into[0]!)}` : `in ${whose} chests at ${ledger.into.map(placeText).join(", ")}`;
+  return `stored ${listItems(ledger.moved)} ${chests}`;
+}
+
+/** The result, counted from the inventory: what went in and where (`whose` chests), the room it made, what is still carried; a failure leads with its cause. */
+export function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[], whose = "your home"): StoreResult {
+  const nothing = listItems(ledger.moved) === "";
+  const down = nothing ? putDownText(ledger, placement, whose) : null;
+  if (down !== null) return { status: "done", detail: [down, ...notes].join("; ") };
+  const stored = storedWords(ledger, whose);
+  const left = listItems(remainingOf(ledger));
   const placed = placement.at !== null && ledger.into.some((cell) => sameCentre(cell, placement.at!));
   const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${placeText(placement.at)}`] : [];
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
-  if (stored === "" || placement.error !== null || ledger.interrupted) {
+  if (nothing || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
     // A cause that quotes a closed window names its chest there, so it is said once.
     const quoted = ledger.closed.findLast(({ error }) => cause.includes(error));
     const why = quoted === undefined ? cause : cause.replace(quoted.error, closedLine(quoted));
     const closed = ledger.closed.filter((window) => window !== quoted).map(closedLine);
-    return { status: "failed", detail: [why, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...closed, ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
+    return { status: "failed", detail: [why, ...(nothing ? [] : [`${stored} first`]), ...closed, ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
-  return { status: "done", detail: [`stored ${stored} ${chests}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed.map(closedLine), ...empty, ...stillCarrying, ...notes].join("; ") };
+  return { status: "done", detail: [`${stored}${placed ? "; placed it there" : ""}`, roomWords(ledger.inventory), ...ledger.closed.map(closedLine), ...empty, ...stillCarrying, ...notes].join("; ") };
 }
 
 /** The room the inventory has, as a done store says it. */
 export function roomWords(inventory: readonly CarriedStack[]): string {
-  const free = Math.max(0, INVENTORY_SLOTS - inventory.length);
+  const free = Math.max(0, INVENTORY_SLOTS - carriedRows(inventory).length);
   return free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
 }

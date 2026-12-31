@@ -367,8 +367,24 @@ test("the latest two steps keep their whole detail at every level", () => {
   const level1 = steps.render(1).split("\n");
   assert.equal(level1.filter((line) => /^\d+\. /u.test(line)).length, 6);
   assert.match(level1[1]!, /^1\. get 5 oak_log -> done: .{150,160}…$/u);
-  assert.match(steps.render(2), /^Steps so far, oldest first:\n1\. get 8 oak_log -> .*…\n2\. /u);
+  assert.match(steps.render(2), /^Steps so far \(last 3 of 40\), oldest first:\n1\. get 8 oak_log -> .*…\n2\. /u);
   assert.equal(steps.render(2).split("\n").filter((line) => /^\d+\. /u.test(line)).length, 3);
+});
+
+test("the steps header says how many recorded steps it shows, and only when it shows fewer", () => {
+  const record = (index: number): StepRecord => ({ step: `get ${index} oak_log`, outcome: "done", detail: `got ${index} oak_log` });
+  const thirteen = part(workParts({ ...workP50(), steps: Array.from({ length: 13 }, (_, index) => record(index + 1)) }), "steps");
+  assert.match(thirteen.render(0), /^Steps so far \(last 10 of 13\), oldest first:\n1\. get 4 oak_log -> done: got 4 oak_log\n/u);
+  assert.match(thirteen.render(1), /^Steps so far \(last 6 of 13\), oldest first:\n1\. get 8 oak_log -> done: got 8 oak_log\n/u);
+  const five = part(workParts({ ...workP50(), steps: Array.from({ length: 5 }, (_, index) => record(index + 1)) }), "steps");
+  assert.match(five.render(0), /^Steps so far, oldest first:\n1\. get 1 oak_log -> done: got 1 oak_log\n/u);
+});
+
+test("the steps header counts the steps taken past the twenty the work keeps", () => {
+  const kept = Array.from({ length: 20 }, (_, index) => ({ step: `get ${index + 16} oak_log`, outcome: "done" as const, detail: "done" }));
+  const made = { gained: [], used: [], doneSteps: 35, doneLabels: [], stepsTaken: 35, minutes: 12 };
+  const steps = part(workParts({ ...workP50(), steps: kept, made }), "steps");
+  assert.match(steps.render(0), /^Steps so far \(last 10 of 35\), oldest first:\n/u);
 });
 
 test("the failures header says the reason tells what to do", () => {
@@ -568,8 +584,8 @@ test("another bot's area names its holder without an id, and offers no release; 
   const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 1, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
   const peer: ProtectedArea = { regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: 1, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
   const both = part(workParts({ ...input, areas: [own, peer] }), "areas").render(0);
-  assert.ok(both.includes("#4 the patch (owner Ayla, 1 60 0 to 9 80 8)"), both);
-  assert.ok(both.includes(`"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`), both);
+  assert.ok(both.includes(`#4 "the patch" (owner Ayla, 1 60 0 to 9 80 8)`), both);
+  assert.ok(both.includes(`"Tom's house" of another bot (held by Tom, owner Tom, 1 60 0 to 9 80 8)`), both);
   const peerLine = both.split("; ").find((line) => line.includes("of another bot")) ?? "";
   assert.doesNotMatch(peerLine, /#/u, "a peer's area has no id of hers");
   const only = part(workParts({ ...input, areas: [peer] }), "areas").render(0);
@@ -596,6 +612,13 @@ test("the speaker, the requester and named players stay when players shrink", ()
   assert.match(chat, /, and 15 more\.$/u);
   // Level 0 lists everyone, as today.
   assert.ok(!work.render(0).includes("more"));
+});
+
+test("T1 the inventory line counts carried slots only: 33 main rows and 5 worn pieces read as 33 of 36 slots used", () => {
+  const worn = ["head", "torso", "legs", "feet", "off-hand"].map((location) => ({ name: `iron_${location}`, count: 1, location }));
+  const bag = Array.from({ length: 33 }, (_, i) => ({ name: `ore_${i}`, count: 1, location: "main" }));
+  const input = { ...workP50(), snapshot: { ...workP50().snapshot, inventory: [...bag, ...worn] } };
+  assert.match(part(workParts(input), "inventory").render(0), /\(33 of 36 slots used\)/u);
 });
 
 test("inventory, places, objective, new message and About this message are never shrunk", () => {

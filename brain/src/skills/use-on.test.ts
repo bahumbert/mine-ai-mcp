@@ -10,7 +10,7 @@ import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const shearSheep = stepSchema.parse({ skill: "use_on", animal: "sheep", item: "shears" });
@@ -54,6 +54,29 @@ test("a refusal of the runtime passes through as the step's failure, text untouc
   runtime.failures.use_on_animals = "[USE_NONE_NEAR] no grown sheep within 16 blocks";
   const result = await runStep(shearSheep, contextFor(runtime));
   assert.deepEqual(result, { status: "failed", detail: "[USE_NONE_NEAR] no grown sheep within 16 blocks" });
+});
+
+// Red on the old code: a failed use of a carried item of a kind no step sets down said the refusal only; the words of set-down-words.ts
+// follow it (plan 2026-12-28-fix-missing-words Task 3). Shears, which no such kind is, add nothing.
+test("a failed use of a carried furnace adds the words for setting it down after the refusal; a failed use of shears adds nothing", async () => {
+  const refusal = "[USE_NONE_NEAR] no grown sheep within 16 blocks";
+  const furnace = new FakeRuntime();
+  furnace.failures.use_on_animals = refusal;
+  furnace.snapshot = { ...furnace.snapshot, inventory: [{ name: "furnace", count: 1, location: "main", families: vanillaItemFamilies("furnace") }] };
+  const withFurnace = await runStep(stepSchema.parse({ skill: "use_on", animal: "sheep", item: "furnace" }), contextFor(furnace));
+  assert.deepEqual(withFurnace, { status: "failed", detail: `${refusal}; no step sets a furnace down: get_items of a cooked or smelted item places it and uses it` });
+  const shears = new FakeRuntime();
+  shears.failures.use_on_animals = refusal;
+  shears.snapshot = { ...shears.snapshot, inventory: [{ name: "shears", count: 1, location: "main", families: vanillaItemFamilies("shears") }] };
+  assert.deepEqual(await runStep(shearSheep, contextFor(shears)), { status: "failed", detail: refusal });
+});
+
+test("a failed use keeps its refusal when the bag cannot be read after it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failures.use_on_animals = "[USE_NONE_NEAR] no grown sheep within 16 blocks";
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => { if (runtime.submitted.length > 0) throw new Error("status timed out"); return status(); };
+  assert.deepEqual(await runStep(shearSheep, contextFor(runtime)), { status: "failed", detail: "[USE_NONE_NEAR] no grown sheep within 16 blocks" });
 });
 
 test("a done use that gained items tells the agent once, with exactly the confirmed gains", async () => {

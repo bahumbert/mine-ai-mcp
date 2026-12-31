@@ -4,7 +4,7 @@ import { MemoryWorld } from "./memory-world.js";
 import minecraftData from "minecraft-data";
 import { blockClass, liveBlockReader, observeMineflayerBlock } from "../mineflayer/world.js";
 import { offsetBlocks } from "../../world/block-offset.js";
-import { describeBlockGeometry, heldByBlockAt, isSafeSupport, knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
+import { describeBlockGeometry, hangsOnClimbable, heldByBlockAt, isSafeSupport, knockbackCorridorHazard, observationBits, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
 import { collisionBoxesAt } from "./world.js";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { loadNamedBlock } from "../../test-support/layered-world.js";
@@ -113,11 +113,32 @@ for (const { name, read, plain, through } of [
   });
 }
 
-test("a closed door's upper half is no floor (opening the door takes its lower half away), the top of the door is", () => {
+test("a closed door's upper half is no floor (opening the door takes its lower half away), and neither is its top", () => {
   const read = doorColumn(door("lower", false), door("upper", false)); // lower 60, upper 61, air 62
   assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 61, z: 0 }), false, "feet in the upper half, on the lower half");
-  assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 62, z: 0 }), true, "on top of the closed door, as before the change");
-  assert.equal(standsOnDryGround(read, { x: 0, y: 62, z: 0 }), true, "the plain rule agrees on the top");
+  assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 62, z: 0 }), false, "on top of the closed door: a bare panel's top holds no centred body");
+  assert.equal(standsOnDryGround(read, { x: 0, y: 62, z: 0 }), false, "the plain rule agrees on the top");
+});
+
+/** A column at x 0 with `support` in its cells (the floor under the body), a body cell at 62 (`body`, air when omitted), stone under. */
+function standingOn(support: Readonly<Record<string, FakeCell | string>>, body: FakeCell | string = "air") {
+  const { bot } = createFakeBot({ groundY: 59, cells: { ...support, "0,62,0": body } });
+  return liveBlockReader(bot);
+}
+
+test("a body centred over an open door's upper half or an open trapdoor is not held; a carpet laid on a door holds it", () => {
+  const openDoor = { "0,60,0": door("lower", true), "0,61,0": door("upper", true) } as const;
+  assert.equal(standsOnDryGroundThroughDoors(standingOn(openDoor), { x: 0, y: 62, z: 0 }), false, "an open door's top is a panel top");
+  const openTrapdoor = { "0,61,0": { name: "oak_trapdoor", properties: { half: "bottom", open: true, powered: false, waterlogged: false } } } as const;
+  assert.equal(standsOnDryGround(standingOn(openTrapdoor), { x: 0, y: 62, z: 0 }), false, "an open trapdoor's top is a panel top");
+  const closedDoor = { "0,60,0": door("lower", false), "0,61,0": door("upper", false) } as const;
+  assert.equal(standsOnDryGround(standingOn(closedDoor, "white_carpet"), { x: 0, y: 62, z: 0 }), true, "a carpet on the closed door holds the body");
+});
+
+test("a body centred on a closed top-half trapdoor is held, as on stone", () => {
+  const topTrapdoor = { "0,61,0": { name: "oak_trapdoor", properties: { half: "top", open: false, powered: false, waterlogged: false } } } as const;
+  assert.equal(standsOnDryGround(standingOn(topTrapdoor), { x: 0, y: 62, z: 0 }), true, "the trapdoor's top is a full-width slab");
+  assert.equal(standsOnDryGround(standingOn({ "0,61,0": "stone" }), { x: 0, y: 62, z: 0 }), true, "stone");
 });
 
 /** A flat world of the named blocks at y 62 (z 0, x 0..3), water over x 2..3 so a footprint can straddle a bank; the rest unloaded. */
@@ -161,3 +182,22 @@ test("a floor lower than a tenth of a block holds her too: two layers of snow, a
   assert.equal(heldByBlockAt(read, { x: 1.5, y: 63.09375, z: 0.5 }), true, "a lily pad: top 0.09375");
   assert.equal(heldByBlockAt(read, { x: 1.5, y: 63.6, z: 0.5 }), false, "0.5 above the pad");
 });
+
+for (const { name, support, feet, hangs } of [
+  { name: "a vine over air", support: "air", feet: "vine", hangs: true },
+  { name: "a vine standing on a floor", support: "stone", feet: "vine", hangs: false },
+  { name: "the cell of air over the last vine", support: "vine", feet: "air", hangs: true },
+  { name: "a ladder over a ladder", support: "ladder", feet: "ladder", hangs: true },
+  { name: "a carpet laid over a vine", support: "vine", feet: "white_carpet", hangs: false },
+  { name: "water over a vine", support: "vine", feet: "water", hangs: false },
+  { name: "air over a floor", support: "stone", feet: "air", hangs: false },
+  { name: "air over air", support: "air", feet: "air", hangs: false },
+]) {
+  test(`${name}: ${hangs ? "a body is carried by the climbable alone" : "not a hanging cell"}`, () => {
+    const { bot } = createFakeBot();
+    const world = new MemoryWorld();
+    loadNamedBlock(world, bot, { x: 0, y: 63, z: 0 }, support);
+    loadNamedBlock(world, bot, { x: 0, y: 64, z: 0 }, feet);
+    assert.equal(hangsOnClimbable(world.blockAt(0, 63, 0), world.blockAt(0, 64, 0)), hangs);
+  });
+}

@@ -78,7 +78,7 @@ test("goods no action of mine brought come back with who stood near me when each
   assert.deepEqual([arrivals.mayPay("bread", "Theo"), arrivals.mayPay("bread", "Zed"), arrivals.mayPay("apple", "Theo")], [true, false, false]);
   told(bread(1));
   assert.equal(arrivals.mayPay("bread", "Theo"), false, "answered: the next tick credits it");
-  assert.deepEqual(arrivals.notMine(), [{ item: "bread", count: 4, near: new Set(["bruno", "theo"]), unread: false }]);
+  assert.deepEqual(arrivals.notMine(), [{ item: "bread", count: 4, near: new Set(["bruno", "theo"]), likely: new Set(), unread: false }]);
   assert.deepEqual(arrivals.notMine(), []);
 });
 

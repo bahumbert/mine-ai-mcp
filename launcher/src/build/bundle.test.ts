@@ -7,6 +7,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
 import { FAMILY_SAFE_REQUEST_CLAUSE, FAMILY_SAFE_RULE } from "../../../brain/src/persona.ts";
+import { FAMILY_CHECK_PROMPT } from "../../../brain/src/second-look.ts";
 import { loadPaperSettings } from "../install/paper-settings.ts";
 import { APP_ASSETS, bundleEntries, copyAssets, ENTRY_POINTS, minecraftDataFiles, packageApp, WORKER_ENTRY_POINTS, WORKER_FOLDER } from "./bundle.ts";
 
@@ -202,4 +203,10 @@ test("the brain bundle carries the request clause (plan 2026-12-20-family-safe-c
   assert.ok(FAMILY_SAFE_REQUEST_CLAUSE.length > 0, "the clause's text is read");
   const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
   assert.ok(bundled.includes(FAMILY_SAFE_REQUEST_CLAUSE.slice(0, 40)), "the shipped brain has no request clause");
+});
+
+test("the brain bundle carries the second look's check text (spec 2026-12-27-fix-family-chat)", () => {
+  assert.ok(FAMILY_CHECK_PROMPT.length > 0, "the check's text is read");
+  const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
+  assert.ok(bundled.includes(FAMILY_CHECK_PROMPT.slice(0, 40)), "the shipped brain has no second-look check text");
 });

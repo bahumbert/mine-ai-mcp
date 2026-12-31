@@ -5,6 +5,7 @@ import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import { pickPartner, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import type { ConversationController } from "../conversation/controller.ts";
+import type { TradeBoard } from "../relations/board.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
@@ -21,6 +22,7 @@ import { acquaintancesOnline, tradeHint, type AskedBot, type TradeHint } from ".
 import { agreedDetail, anyoneWant, carriedNames, heardNeeds, houseTradePlan, partnersInReach, TradeAsks, OPENING_WAIT_MS, tradeNeedsFacts, tradeRoutine, tradingShare, withTrading, withoutRefusedTrading, type HouseNeed, type TradeWant, type TradingShare, type TurnedDown } from "../relations/trading.ts";
 import { askAnyone, ASK_OPEN_MS, closeAsked, type AskAnyoneDeps } from "../relations/ask-all.ts";
 import { namesWord } from "../llm-mind.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import { myOpenNeeds, type HelpHost } from "../village/help.ts";
@@ -29,9 +31,10 @@ import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts"
 import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { TradePlaces } from "./talk-setup.ts";
-import type { SituationKind } from "./situations.ts";
+import { shelterNightOf, type SituationKind } from "./situations.ts";
 import { underSituation } from "./stack.ts";
 import { errandStep } from "./trade-errand.ts";
+import { keepOwedFood } from "./owed-food-keeper.ts";
 import { SET_ASIDE, type Work } from "./work.ts";
 import type { Step } from "../actions.ts";
 
@@ -233,13 +236,45 @@ function withAskAnyone(host: TradeWorkHost, hint: TradeHint): TradeHint & { read
 /** What a situation that is no night has the bot busy with, as a trade partner is told it. */
 const BUSY_WITH: Record<Exclude<SituationKind, "night" | "bedtime">, string> = { hit: "was hit and is dealing with it", low_health: "is badly hurt and looking after that", hungry: "is getting food", respawn: "died and is getting back on its feet" };
 
+/** What a partner is told of each way of being shut in; when several hold, the first listed: the last claims no shelter. */
+const SHUT_IN = { untilDay: "is sheltering until day", forMinutes: "is hiding for a few minutes", goingHome: "is going home to sleep" } as const;
+
+/** What a shelter or sleep `step` of `work` has a trade partner told; null for any other step, and while a hide's day or night is unread: a pause keeps the words it began with. */
+function shutInWords(work: Work, step: Step | undefined): string | null {
+  if (step?.skill === "sleep") return step.home === true ? SHUT_IN.goingHome : SHUT_IN.untilDay;
+  if (step?.skill !== "dig_shelter") return null;
+  if (step.minutes === undefined) return SHUT_IN.untilDay;
+  // By day as the running step itself read it; one not begun yet, as it will read the status its work was last given.
+  const byDay = work.running?.shelterBegunByDay ?? (work.lastSnapshot === null ? null : !shelterNightOf(work.lastSnapshot));
+  return byDay === null ? null : byDay ? SHUT_IN.forMinutes : SHUT_IN.untilDay;
+}
+
+/**
+ * What a trade partner is told while the bot is shut in and can take no goods (a shelter or a sleep, running or planned, a
+ * situation's or a plain step), null while it can. A running one counts under a choice pushed over it; a planned one on top
+ * only. A `sleep` at home starts with the walk there, by day too: its words claim no shelter. Low health alone says nothing of reach (vg4: the toss was taken at 2.8).
+ */
+export function cannotTakeWords(stack: readonly Work[]): string | null {
+  const top = stack.at(-1);
+  const said = stack.map((work) => shutInWords(work, work.running?.step));
+  if (top !== undefined) said.push(shutInWords(top, top.running?.step ?? top.planned?.step));
+  return Object.values(SHUT_IN).find((words) => said.includes(words)) ?? null;
+}
+
+/** Whether the work on top is a player's order (no situation, no hand-off, asked by no character of this brain): the bot may be away a long while. */
+export function isAwayOnPlayerOrder(work: Work | undefined, board: TradeBoard | undefined): boolean {
+  if (work === undefined || work.situation !== null || work.objective.handoff !== undefined) return false;
+  const { requester } = work.objective;
+  return requester !== null && board?.isLocal(requester) !== true;
+}
+
 /** What the situation on top of the stack has the bot busy with ("Theo <this>"), which pauses the pay-back clocks of its paid trades; null with none. */
-function busyWithSituation(work: Work | undefined): string | null {
-  if (work?.situation == null) return null;
-  const { kind } = work.situation.info;
+function busyWithSituation(stack: readonly Work[]): string | null {
+  const situation = stack.at(-1)?.situation;
+  if (situation == null) return null;
+  const { kind } = situation.info;
   if (kind !== "night" && kind !== "bedtime") return BUSY_WITH[kind];
-  const skill = work.running?.step.skill ?? work.planned?.step.skill;
-  return skill === "dig_shelter" || skill === "sleep" ? "is sheltering until day" : "is busy with the night";
+  return cannotTakeWords(stack) ?? "is busy with the night";
 }
 
 /** The relations' look at the bag: what the steps and hand-offs explain is told, a tick that counted one moved the window. The places of trades that are over go. */
@@ -247,7 +282,10 @@ export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
   // The board's reader: a move or a need ends by its clock with no step and no chat.
   host.options.villageBoard?.lapse();
   host.tradePlaces.places.prune(host.tradePlaces.live, monotonicNow());
-  host.relations?.trades.busyWith(busyWithSituation(host.stack.at(-1)));
+  host.relations?.trades.busyWith(busyWithSituation(host.stack));
+  host.relations?.trades.cannotTakeNow(cannotTakeWords(host.stack));
+  host.relations?.trades.awayOnOrder(isAwayOnPlayerOrder(host.stack.at(-1), host.options.tradeBoard));
+  if (host.relations !== null) void keepOwedFood(host.relations.trades, host.options.runtime, host.options.log);
   host.own.advance(host.relations?.countedTicks() ?? 0);
   const handoffs = new Set(host.stack.flatMap((work) => work.objective.handoff === undefined ? [] : [handoffKey(work.objective.handoff)]));
   const answer = host.relations?.look(host.own.yields(), handoffs, signal, host.own.active());
@@ -377,7 +415,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const wanted = [...new Set([...short.map((want) => want.item), ...unmet])];
   // What an asked item's need is full at: fewer of its own is not yet what was asked for.
   const full = new Map(short.map(({ item, count }) => [item, carriedOf(own, item) + count]));
-  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host) });
+  const plan = houseTradePlan(work.objective.text, open, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock, bill: offerBill(host), owed: owedNow(host), wanted, isBot: isBot(host), turnedDown: [...work.turnedDownBy] });
   const forAnyone = anyoneAsk(host, work.objective.text, { ...snapshot, inventory: own }, plan, wanted);
   if (forAnyone !== null) {
     wantAsked(work, forAnyone, full);
@@ -430,7 +468,8 @@ function anyoneDeps(host: TradeWorkHost, base: Parameters<RoutineRun>[0], want: 
   const { persona, mind, log, tradeBoard } = host.options;
   const { book, trades } = host.relations!;
   const told = (name: string, place: Position): void => host.tradePlaces.places.told(name, place);
-  return { runtime: base.runtime, signal: base.signal, persona, board: tradeBoard!, asks: host.asks, want, bill, say: host.tradePlaces.sayToAll, log, mind, book, trades, told, picked };
+  const stored = async (snapshot: BotSnapshot): Promise<readonly HeldStock[]> => (await host.relations!.ownStock(snapshot)).near;
+  return { runtime: base.runtime, signal: base.signal, persona, board: tradeBoard!, asks: host.asks, want, bill, say: host.tradePlaces.sayToAll, log, mind, book, trades, stored, told, picked };
 }
 
 /** The ask to anyone as the step of a trading objective: a night or a hit stops its wait, an order takes it off the board. */
@@ -456,7 +495,7 @@ export interface SecondAsk {
 /** A trading objective's second ask: the picked bot's deal meets it, and what runs is shown as asking anyone. */
 function secondAskOf(work: Work): SecondAsk {
   return {
-    picked: (partner) => { work.askedPartner = partner; },
+    picked: (partner) => { work.askedPartner = partner; }, turnedDown: () => { if (work.askedPartner !== null) work.turnedDownBy.add(work.askedPartner); },
     began: () => { if (work.step !== null) work.running = { step: WAITING_FOR_ANYONE, controller: work.step, words: ASKING_ANYONE }; },
   };
 }

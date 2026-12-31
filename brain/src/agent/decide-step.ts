@@ -140,8 +140,8 @@ async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapsho
 /**
  * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
  * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping, a night or bedtime
- * question is open (no call made), or one stopped the call (nothing counted). After an order's finished step the turn holds
- * the order check (`order-end.ts`) instead of the work call: its "finished" is a `done` decision, its "goes on" is null and
+ * question is open (no call made), or one stopped the call (nothing counted). After an order's finished step, or an own goal's
+ * whole step, the turn holds the check (`order-end.ts`) instead of the work call: its "finished" is a `done` decision, its "goes on" is null and
  * the loop turns to the work call on a fresh status (plan 2026-12-10-order-completion-a8 T37). A give step that wants
  * something back is no step: it ends the objective, its reason saying what to trade (`swapMeant`).
  */
@@ -153,7 +153,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
   const call = host.beginCall();
   try {
     const signal = AbortSignal.any([host.runSignal(), call.signal]);
-    // After an order's finished step the check asks first: a turn holds the check or the work call, never both. "Goes on"
+    // After an order's finished step, or an own goal's whole step, the check asks first: a turn holds the check or the work call, never both. "Goes on"
     // turns the loop, and the work call then decides on a fresh status (`agent.ts` `advance`); a night question or a stop
     // ends the check as it ends a work call (the catch below), and `advance` ends the order on its `done` as on the model's own.
     if (orderCheckDue(host, work)) return await askOrderCheck(host, work, signal);

@@ -2,8 +2,8 @@
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-/** When the supervisor starts a stopped runtime again: its time (ISO), the attempt and the attempts it allows in a row. */
-export interface BodyRestart { readonly at: string; readonly attempt: number; readonly of: number }
+/** When the supervisor starts a stopped runtime again: its time (ISO), the attempt and the attempts it allows in a row (none for a reconnect). */
+export interface BodyRestart { readonly at: string; readonly attempt: number; readonly of?: number }
 
 /** A call the supervisor answered with its saved failure: the body is down; `restart` null = down until the host restarts. */
 export class BodyDown extends Error {
@@ -15,7 +15,7 @@ export class BodyDown extends Error {
 /** The supervisor's saved failure as the JSON-RPC error carries it in `data`; `restart` is absent from an older host. */
 const supervisorFailureSchema = z.object({
   code: z.string().startsWith("RUNTIME_"),
-  restart: z.object({ at: z.string(), attempt: z.number(), of: z.number() }).nullish(),
+  restart: z.object({ at: z.string(), attempt: z.number(), of: z.number().optional() }).nullish(),
 });
 
 /** What the supervisor's failure says about the restart (null = none to come), or null when the error is not the supervisor's. */
@@ -37,6 +37,7 @@ export function bodyDownState(restart: BodyRestart | null, wallNow: number): str
   const at = Date.parse(restart.at);
   if (Number.isNaN(at)) return "my body is down";
   if (at <= wallNow) return "my body is starting again";
+  if (restart.of === undefined) return `I lost the server; I join again at ${new Date(at).toISOString().slice(11, 16)}Z (try ${restart.attempt})`;
   return `my body is down; it starts again at ${new Date(at).toISOString().slice(11, 16)}Z (try ${restart.attempt} of ${restart.of})`;
 }
 

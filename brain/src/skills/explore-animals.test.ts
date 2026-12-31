@@ -119,7 +119,7 @@ test("sheep in sight only inside protected areas: the explore walks on (not alre
   const runtime = loadedAtStart(PROTECTED_SHEEP);
   const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
   assert.equal(navigations(runtime) > 0, true, "the walk is sent");
-  assert.equal(textOf(result), "explored east: no sheep seen on the way; sheep: none loaded, no spawn data for this version; now 128 blocks east from where you started, at 128 64 0; unseen land from here: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks; the sheep in sight where you started are inside protected areas");
+  assert.equal(textOf(result), "explored east: no sheep seen on the way; sheep: none loaded, no spawn data for this version; now 128 blocks east from where you started, at 128 64 0; unseen land: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks; the sheep in sight where you started are inside protected areas");
 });
 
 test("a way refused with sheep in sight only inside protected areas: the refusal carries the clause", async () => {
@@ -166,7 +166,7 @@ test("after a walk, sheep 2 with 1 protected: the report names the free one's pl
   const free = { ...animal("sheep", 2, 96, -20, 20), protected: 1, free: { distance: 4, position: { x: 100, y: 64, z: 30 } } };
   const runtime = walkingPast(free);
   const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
-  assert.equal(textOf(result), "explored east: now 96 blocks east from where you started, at 96 64 0; found sheep 30 blocks south, around 100 30: get_items what you want from it hunts it there; unseen land from here: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks");
+  assert.equal(textOf(result), "explored east: now 96 blocks east from where you started, at 96 64 0; found sheep 30 blocks south, around 100 30: get_items what you want from it hunts it there; unseen land: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks");
 });
 
 test("after a walk, only a protected sheep loaded: not found, the walk goes its whole way", async () => {

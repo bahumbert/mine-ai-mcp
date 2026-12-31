@@ -9,6 +9,7 @@ import type { SupportedWalkGuard } from "../execution/movement-controller.js";
 import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
+import type { HurtingDropOption } from "./hurting-drop.js";
 import { LeftOpenPassages } from "../execution/left-open-passages.js";
 import { OpenedPassages, leftPassage, type LeftGate } from "../execution/opened-passages.js";
 import { createMovementCatalogue, type MovementCatalogue } from "../movements/catalogue.js";
@@ -74,6 +75,11 @@ export interface NavigationRequest {
    * state its first searches left; it is given the failure's `held` (`process-events.ts` `isHeld`).
    */
   readonly hurtingDropRetry?: boolean | HurtingDropRetry;
+  /**
+   * Present, a held walk searches once more, only to name the drop below it (`hurting-drop.ts`). With a consent, a run that is
+   * not an escape may also take one such drop, never past the consent's damage or the danger line.
+   */
+  readonly hurtingDrop?: HurtingDropOption;
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */
   readonly signal?: AbortSignal;
   /** Search budget used while the bot is waiting for its first route or a replan. */

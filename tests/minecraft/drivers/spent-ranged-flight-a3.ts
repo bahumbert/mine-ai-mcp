@@ -1,5 +1,6 @@
 // Combat a3 T3s: a hurt actor's first evade runs out of clock under an out-of-reach bow shooter. The cover arm must take
-// cover; the fallback arm (hide never) must admit exactly one second flight, and a spent second flight gets no third.
+// cover; the fallback arm (hide never) must admit exactly one second flight, and a spent second flight gets no third; the
+// return arm puts the actor back in the first flight's start cell and must see no second first flight there.
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import { z } from "zod";
@@ -13,8 +14,12 @@ import { drainFood } from "./fixture-food.ts";
 import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.ts";
 import { shellHoldsOnServer } from "./shell-witness.ts";
 
-/** Longer than the longest observed run of either arm (both flights, the wait and the cover), cleared when the chain ends. */
+/** Longer than the longest observed run of any arm (both flights, the wait and the cover), cleared when the chain ends. */
 const EFFECT_SECONDS = 600;
+/** The return arm parks the body this far short of the start cell: past evade_safe_range (36) of the shooter's post. */
+const RETURN_PARK_BLOCKS = 40;
+/** The return arm teleports back only after this many server ticks with no claim: the next claim follows an outcome at once. */
+const RETURN_QUIET_TICKS = 40;
 /** A busy successor navigate is tried again after this many server ticks. */
 const SUCCESSOR_POLL_TICKS = 20;
 
@@ -58,7 +63,7 @@ function ranOut(event: Event | undefined): boolean {
 }
 
 /** The proof of the arm's chain: each row is one claim and its outcome, nothing after the arm's last expected row. */
-export function chainProof(events: readonly Event[], arm: "cover" | "fallback", sealed = false): string {
+export function chainProof(events: readonly Event[], arm: "cover" | "fallback" | "return", sealed = false): string {
   const claims = claimsOf(events);
   if (claims.length < 1 || claims[0]!.response !== "evade" || !flightsOf(events)[0]?.spent) return "red";
   if (arm === "cover") {
@@ -66,7 +71,28 @@ export function chainProof(events: readonly Event[], arm: "cover" | "fallback", 
     // A later claim is another cell's response once the foreground navigate walks on, so the second claim is the judged one.
     return claims.length >= 2 && claims[1]!.response === "hide" && /\(cover:/u.test(String(claims[1]!.reason ?? "")) && sealed ? "green" : "red";
   }
-  return fallbackProof(events);
+  return arm === "return" ? returnProof(events) : fallbackProof(events);
+}
+
+/**
+ * The return arm: the fallback chain, and from the start cell (where the first flight was claimed) exactly one first and
+ * one second flight, then a decision there that is no flight (a stand-down, or contact defence against a shooter in
+ * reach). The second flight and that decision are the witness that the body was back there while the shooter lived.
+ */
+function returnProof(events: readonly Event[]): string {
+  const flights = flightsOf(events);
+  const start = flights[0]!.claimCell;
+  const [first, second, ...more] = flights.filter(flight => flight.claimCell === start);
+  if (!first || first.second || !second?.second || !second.outcome || more.length) return "red";
+  const held = events.some(event => event.ordinal > second.outcome!.ordinal && event.cell === start && decidesNoFlight(event));
+  return held ? fallbackProof(events) : "red";
+}
+
+/** A hostile decision receipt that claims no flight: a stand-down, or a response other than an evade. */
+function decidesNoFlight({ receipt }: Event): boolean {
+  if (receipt.source !== "hostile_reflex" || receipt.kind !== "decision") return false;
+  const decision = objectOf(objectOf(receipt.evidence).decision);
+  return decision.kind === "stand_down" || (decision.kind === "respond" && decision.response !== "evade");
 }
 
 /**
@@ -104,7 +130,8 @@ function standDownAfterSpentSecond(events: readonly Event[]): { readonly kind: u
 /**
  * The fallback arm: a spent first flight, then exactly one second flight that is spent as well, then a stand-down, and no
  * evade claimed in the cell where a second flight settled, and no second flight directly after a spent one (the "third
- * flight"): a first flight claimed in another cell is that cell's own.
+ * flight"): a first flight claimed in another cell is that cell's own. So is one second flight from the chain's start cell,
+ * which is answered for its first flight and not yet for its second.
  */
 function fallbackProof(events: readonly Event[]): string {
   const flights = flightsOf(events);
@@ -112,8 +139,12 @@ function fallbackProof(events: readonly Event[]): string {
   // first spent first flight directly followed by a spent second flight.
   const at = flights.findIndex((flight, index) => !flight.second && flight.spent && flights[index + 1]?.second && flights[index + 1]!.spent);
   if (at < 0) return "red";
-  const thirdFlight = flights.some((flight, index) => flight.second && flight.spent && (flights[index + 1]?.second === true ||
-    flights.slice(index + 1).some(later => later.claimCell === flight.outcome?.cell)));
+  // The scene's start cell: where the very first flight was claimed (the chain found above may begin a cell further on).
+  const start = flights[0]!.claimCell;
+  const startSeconds = flights.filter(flight => flight.second && flight.claimCell === start);
+  const thirdFlight = startSeconds.length > 1 || flights.some((flight, index) => flight.second && flight.spent &&
+    ((flights[index + 1]?.second === true && flights[index + 1]!.claimCell !== start) ||
+      flights.slice(index + 1).some(later => later.claimCell === flight.outcome?.cell)));
   return !thirdFlight && standDownAfterSpentSecond(events) ? "green" : "red";
 }
 
@@ -129,7 +160,7 @@ function decisionAfter(events: readonly Event[], event: Event | undefined): { re
 /** The scene's params; the shooter and the foreground target are framed by the lane's arena. */
 function readParams(context: ScenarioContext) {
   return z.strictObject({
-    arm: z.enum(["cover", "fallback"]),
+    arm: z.enum(["cover", "fallback", "return"]),
     shooter: arenaPoint(context.arena),
     target: arenaPoint(context.arena),
     // x and z are a step from the actor's cell when the successor starts, y is the arena's floor level.
@@ -137,6 +168,8 @@ function readParams(context: ScenarioContext) {
     shooter_speed: z.number().positive(),
     shooter_follow_range: z.number().positive(),
     drain_food: z.number().int().min(0).max(20),
+    evade_timeout_ms: z.number().int().positive().optional(),
+    evade_clear_range: z.number().positive().optional(),
     damage_in_flight: z.number().int().nonnegative(),
     observe_ticks: z.number().int().positive(),
     foreground_ticks: z.number().int().positive(),
@@ -177,6 +210,102 @@ async function walkSuccessor(context: ScenarioContext, p: ReturnType<typeof read
   return { arrived, successorTicks, busyTicks, summary: action.result?.summary };
 }
 
+/** What the observation of a chain reads of the running scene. */
+type Scene = {
+  /** Where the body stood when the first evade was claimed. */
+  readonly start: () => Vec3 | undefined;
+  readonly shooterOffset: Vec3;
+  readonly tag: string;
+  readonly dead: () => boolean;
+};
+
+/**
+ * Freeze the shooter at its post beside the start cell and park the body past the safe range short of that cell, and wait
+ * until the client holds the start column and the shooter at its post and no flight has been claimed for a while: a body
+ * dropped straight onto the start cell from afar reads it before its chunk and the shooter have arrived, which a walk never
+ * does, and a client still holding the shooter's old place draws a flight from the parking spot.
+ */
+async function standShooterBeside(context: ScenarioContext, p: ReturnType<typeof readParams>, events: readonly Event[],
+  start: Vec3, scene: Scene) {
+  const post = start.plus(scene.shooterOffset);
+  const park = start.offset(-RETURN_PARK_BLOCKS, 0, 0);
+  const skeleton = `@e[type=minecraft:skeleton,tag=${scene.tag},limit=1]`;
+  assert.ok(await acknowledgedCommand(context, [`data merge entity ${skeleton} {NoAI:1b}`,
+    `tp ${skeleton} ${post.x} ${post.y} ${post.z}`, `tp @s ${park.x} ${park.y} ${park.z}`], `if entity ${skeleton}`), "shooter not moved back");
+  const quiet = () => flightsOf(events).every(flight => flight.outcome !== undefined) &&
+    events.every(event => event.receipt.kind !== "claim" || context.bot.time.age - event.age >= RETURN_QUIET_TICKS);
+  const seen = () => context.bot.blockAt(start.offset(0, -1, 0)) !== null &&
+    Object.values(context.bot.entities).some(entity => entity.name === "skeleton" && entity.position.distanceTo(post) < 2);
+  await waitServerTicksOrStall(context, p.foreground_ticks, () => scene.dead() || (seen() && quiet()));
+  assert.ok(scene.dead() || (seen() && quiet()), "the start cell and the shooter did not arrive");
+}
+
+/** The chunk columns of the start cell and the shooter's post stay loaded on the server while the chain walks far off. */
+async function holdStartLoaded(context: ScenarioContext, start: Vec3, offset: Vec3) {
+  const post = start.plus(offset);
+  const command = (verb: "add" | "remove") => `forceload ${verb} ${Math.floor(start.x)} ${Math.floor(start.z)} ${Math.floor(post.x)} ${Math.floor(post.z)}`;
+  assert.ok(await acknowledgedCommand(context, [command("add")]), "the start area was not held loaded");
+  return () => acknowledgedCommand({ bot: context.bot }, [command("remove")]);
+}
+
+/**
+ * The return arm's walk back, made by teleport: a resumed walk never gets back, since each new cell it steps into gets its
+ * own first flight and is carried away again (so the arm's walk is cancelled before the shooter exists). After the first
+ * chain's stand-down the shooter and the body are put back where they stood when the first flight was claimed, twice: the
+ * first return is the start cell's one second flight, the second its stand-down.
+ */
+async function returnToStart(context: ScenarioContext, p: ReturnType<typeof readParams>, events: readonly Event[], scene: Scene) {
+  const waitFor = (done: () => boolean) => waitServerTicksOrStall(context, p.observe_ticks, () => scene.dead() || done());
+  await waitFor(() => scene.start() !== undefined);
+  const start = scene.start();
+  if (!start || scene.dead()) return;
+  const startCell = start.floored().toString();
+  const release = await holdStartLoaded(context, start, scene.shooterOffset);
+  try {
+    await waitFor(() => standDownAfterSpentSecond(events) !== undefined);
+    for (let back = 1; back <= 2 && !scene.dead(); back++) {
+      await standShooterBeside(context, p, events, start, scene);
+      const mark = events.length;
+      // The hit makes the released shooter target the actor at once, as at the summon.
+      const skeleton = `@e[type=minecraft:skeleton,tag=${scene.tag},limit=1]`;
+      assert.ok(await acknowledgedCommand(context, [`tp @s ${start.x} ${start.y} ${start.z}`,
+        `data merge entity ${skeleton} {NoAI:0b}`, `damage ${skeleton} 1 minecraft:player_attack by @s`]),
+      "return to the start cell not confirmed");
+      const since = () => events.slice(mark);
+      // The first return ends with the start cell's flight chain spent; the second with the decision made there.
+      await waitFor(() => back === 1 ? standDownAfterSpentSecond(since()) !== undefined
+        : since().some(event => event.cell === startCell && (decidesNoFlight(event) || event.receipt.kind === "claim")));
+    }
+  } finally {
+    await release();
+  }
+}
+
+/** End the return arm's foreground walk before any flight exists: a cancel during a flight ends the flight too. */
+async function cancelWalk(context: ScenarioContext, p: ReturnType<typeof readParams>, walk: ReturnType<typeof navigate>) {
+  await context.call("cancel_foreground_action", { reason: "spent-ranged-flight return: the driver walks the body back" });
+  await waitServerTicksOrStall(context, p.foreground_ticks, () => walk.ended);
+}
+
+/**
+ * Watch the arm's chain to its witness, and say whether the cover arm saw its shell. The cover arm's hide holds for its
+ * recovery budget (90 s): its witness is the closed shell, seen by the client and then confirmed block by block by the server.
+ */
+async function watchChain(context: ScenarioContext, p: ReturnType<typeof readParams>, events: readonly Event[], scene: Scene): Promise<boolean> {
+  let shellSeen = false;
+  if (p.arm === "return") {
+    await returnToStart(context, p, events, scene);
+    return shellSeen;
+  }
+  await waitServerTicksOrStall(context, p.observe_ticks, () => {
+    shellSeen ||= p.arm === "cover" && claimsOf(events).some(claim => claim.response === "hide") && enclosedInPlace(context.bot);
+    // A flight that separated broke the chain (no witness): nothing later can make it green, so the wait ends there.
+    const separated = reflexRows(events, "outcome").some(row => trialOutcome(row.receipt).outcome === "safe_separation");
+    return scene.dead() || separated || (p.arm === "cover" ? shellSeen : standDownAfterSpentSecond(events) !== undefined);
+  });
+  return shellSeen;
+}
+
 /** Collect the first chain, clear the shooter, then prove the next action arrives from the bot's new state. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { bot } = context;
@@ -185,7 +314,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const before = await context.call("view_status", {});
   assert.ok(before.survivalPolicy?.revision, "policy revision unavailable");
   const policy = await context.call("set_survival_policy", { operation: "set", expected_revision: before.survivalPolicy.revision,
-    changes: { combat: { hide } }, lifetime: { kind: "session" }, reason: "combat a3 T3s spent ranged flight" });
+    changes: { combat: { hide, ...(p.evade_timeout_ms && { evade_timeout_ms: p.evade_timeout_ms }),
+      ...(p.evade_clear_range && { evade_clear_range: p.evade_clear_range }) } },
+    lifetime: { kind: "session" }, reason: "combat a3 T3s spent ranged flight" });
   assert.equal(policy.result.status, "succeeded", policy.summary);
   assert.equal((await context.call("view_status", {})).survivalPolicy?.effective.combat.hide, hide, "hide policy not stored");
 
@@ -195,8 +326,10 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const died = () => { deathTick ??= bot.time.age; };
   assert.ok(context.onSurvivalReceipt, "receipt observation required");
   bot.on("death", died);
+  let start: Vec3 | undefined;
   const stopReceipts = context.onSurvivalReceipt(receipt => {
     events.push({ ordinal: events.length + 1, receipt, age: bot.time.age, cell: bot.entity.position.floored().toString() });
+    if (receipt.source === "hostile_reflex" && receipt.kind === "claim") start ??= bot.entity.position.clone();
   });
   const origin = bot.entity.position.clone();
   const tag = `spent_a3_${bot.username}`;
@@ -206,6 +339,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   try {
     await waitServerTicksOrStall(context, p.observe_ticks, () => bot.entity.position.distanceTo(origin) > 0 || active.ended);
     assert.ok(bot.entity.position.distanceTo(origin) > 0, "foreground never moved");
+    if (p.arm === "return") await cancelWalk(context, p, active);
     // Resistance V takes every arrow's damage, so the shooter keeps shooting for both flights and health changes only by the fixture.
     assert.ok(await acknowledgedCommand(context, [`effect give @s minecraft:resistance ${EFFECT_SECONDS} 4 true`],
       "if entity @s[nbt={active_effects:[{id:\"minecraft:resistance\"}]}]"), "resistance not applied");
@@ -221,15 +355,8 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       await waitServerTicksOrStall(context, p.observe_ticks, () => deathTick !== undefined || claimsOf(events).some(claim => claim.response === "evade"));
       assert.ok(await acknowledgedCommand(context, [`damage @s ${p.damage_in_flight} minecraft:generic_kill`], "if entity @s"), "damage not applied");
     }
-    // The cover arm's hide holds for its recovery budget (90 s): its witness is the closed shell, seen by the client and then
-    // confirmed block by block by the server.
-    let shellSeen = false;
-    await waitServerTicksOrStall(context, p.observe_ticks, () => {
-      shellSeen ||= p.arm === "cover" && claimsOf(events).some(claim => claim.response === "hide") && enclosedInPlace(bot);
-      // A flight that separated broke the chain (no witness): nothing later can make it green, so the wait ends there.
-      const separated = reflexRows(events, "outcome").some(row => trialOutcome(row.receipt).outcome === "safe_separation");
-      return deathTick !== undefined || separated || (p.arm === "cover" ? shellSeen : standDownAfterSpentSecond(events) !== undefined);
-    });
+    const shellSeen = await watchChain(context, p, events,
+      { start: () => start, shooterOffset: new Vec3(...p.shooter).minus(origin), tag, dead: () => deathTick !== undefined });
     sealed = shellSeen && deathTick === undefined && await shellHoldsOnServer(context);
     assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "shooter cleanup unconfirmed");
     cleared = true;

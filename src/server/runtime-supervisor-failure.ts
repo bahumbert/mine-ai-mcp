@@ -4,8 +4,10 @@ import type { ServerResponse } from "node:http";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { IncidentReference } from "../bot-data/incident-log.js";
 import type { IncidentRecorder } from "../diagnostics/incident-recorder.js";
-import { decideRestart, type RestartDecision } from "./restart-policy.js";
-import { RUNTIME_RESTART, type RestartSettings } from "./runtime-liveness.js";
+import type { FinalRefusal } from "./lost-connection.js";
+import { decideRestart, streakAt, type RestartDecision } from "./restart-policy.js";
+import { reconnectDelayMs } from "./reconnect-policy.js";
+import { RUNTIME_RESTART, RUNTIME_RESTART_WINDOW_MS, type RestartSettings } from "./runtime-liveness.js";
 import { decideRestart as decideWindowRestart, restartSentence, type RestartDecision as WindowRestartDecision } from "./runtime-restart.js";
 import {
   printSupervisorLine,
@@ -33,7 +35,7 @@ export async function failRuntime(parts: SupervisorParts, code: ObservedFailureC
   const observedAt = new Date().toISOString();
   const { requestId, precedingRequestId } = requestContextOf(sup.activity);
   const machine = tickDelaysAtFailure(sup); // Read before the capture: it is the supervisor's lateness at the failure.
-  const planned = planRestart(sup, wasStarting);
+  const planned = planRestart(sup, code, wasStarting);
   sup.recorder.record("runtime_failure", {
     code,
     message,
@@ -128,18 +130,30 @@ function tickDelaysAtFailure(sup: SupervisorState): { supervisorTickDelayMs: num
   return { supervisorTickDelayMs: sup.watchdogDelayMs, maxTickDelayMs: Math.max(0, ...recent) };
 }
 
+/**
+ * What the reconnect decides after a lost connection: a try after its wait, or no try (a refusal the server named, or
+ * restarts off). Its tries are not budgeted: they go on until the server lets the bot in or the host is restarted.
+ */
+export type ReconnectDecision =
+  | { readonly kind: "retry"; readonly attempt: number; readonly delayMs: number }
+  | { readonly kind: "stop"; readonly reason: "final"; readonly final: FinalRefusal }
+  | { readonly kind: "stop"; readonly reason: "restarts_off" };
+
 /** What the supervisor's rule decided for one failure: the decision of the rule that ran. */
 type PlannedRestart =
   | { readonly rule: "delays"; readonly decision: RestartDecision }
-  | { readonly rule: "window"; readonly decision: WindowRestartDecision };
+  | { readonly rule: "window"; readonly decision: WindowRestartDecision }
+  | { readonly rule: "reconnect"; readonly decision: ReconnectDecision };
 
 /**
  * What the rule decides for a failure seen now (its counts move with it), else `null` when the supervisor is
  * stopping or, under the rule `delays`, runs without restart settings. The delay is whole milliseconds: the line, the
- * timer and `at` agree.
+ * timer and `at` agree. A lost connection (`RUNTIME_DISCONNECTED`) is decided by the reconnect under either rule.
  */
-function planRestart(sup: SupervisorState, wasStarting: boolean): PlannedRestart | null {
+function planRestart(sup: SupervisorState, code: ObservedFailureCode, wasStarting: boolean): PlannedRestart | null {
   if (sup.stopping) return null;
+  settleReconnects(sup);
+  if (code === "RUNTIME_DISCONNECTED") return { rule: "reconnect", decision: planReconnect(sup) };
   if (restartRuleOf(sup.options) === "window") {
     if (wasStarting) sup.startFailures += 1;
     return { rule: "window", decision: decideWindowRestart(sup, wasStarting) };
@@ -151,10 +165,41 @@ function planRestart(sup: SupervisorState, wasStarting: boolean): PlannedRestart
   return { rule: "delays", decision: decision.kind === "restart" ? { ...decision, delayMs: Math.round(decision.delayMs) } : decision };
 }
 
+/**
+ * Any failure ends the play since the last `ready`: the reconnect streak starts again when that play reached
+ * `healthyMs` (under either rule). Its `readyAt` is dropped, so the time the runtime is down never counts as play.
+ */
+function settleReconnects(sup: SupervisorState): void {
+  const healthyMs = restartSettingsOf(sup.options)?.healthyMs ?? RUNTIME_RESTART.healthyMs;
+  sup.reconnects = { ...streakAt(sup.reconnects, sup.clock.now(), healthyMs), readyAt: null };
+}
+
+/**
+ * The reconnect's decision, from the outage the handler set: a refusal the server named, or restarts off, stops it;
+ * otherwise this is the streak's next try, after the backoff the reconnect policy gives. Restarts are on under the rule
+ * `window` when its window is not 0, under `delays` when it has settings.
+ */
+function planReconnect(sup: SupervisorState): ReconnectDecision {
+  const outage = sup.outage!;
+  outage.attempts = sup.reconnects.attempts;
+  if (outage.final !== null) return { kind: "stop", reason: "final", final: outage.final };
+  const windowRule = restartRuleOf(sup.options) === "window";
+  const settings = restartSettingsOf(sup.options);
+  const restartsOn = windowRule ? (sup.options.restartWindowMs ?? RUNTIME_RESTART_WINDOW_MS) > 0 : settings !== null;
+  if (!restartsOn) return { kind: "stop", reason: "restarts_off" };
+  // Under the rule delays the play before this loss ends the stall streak now: the reconnect's `ready` keeps only the
+  // time it reported, so a later stall would count the play as no play.
+  if (!windowRule && settings !== null) sup.streak = streakAt(sup.streak, sup.clock.now(), settings.healthyMs);
+  outage.attempts += 1;
+  sup.reconnects = { attempts: outage.attempts, readyAt: null };
+  return { kind: "retry", attempt: outage.attempts, delayMs: reconnectDelayMs(outage.attempts, Math.random) };
+}
+
 /** The wait before the planned restart, or null when the runtime is not started again. */
 function restartDelayOf(planned: PlannedRestart | null): number | null {
   if (planned === null) return null;
   if (planned.rule === "window") return planned.decision.next === "starting" ? planned.decision.delayMs : null;
+  if (planned.rule === "reconnect") return planned.decision.kind === "retry" ? planned.decision.delayMs : null;
   return planned.decision.kind === "restart" ? planned.decision.delayMs : null;
 }
 
@@ -169,6 +214,17 @@ function restartOutlook(options: McpSupervisorOptions, planned: PlannedRestart |
     const tail = restartSentence(decision);
     if (decision.next === "none") return { restart: null, tail };
     return { restart: { attempt: decision.used, of: decision.budget, at: new Date(Date.now() + decision.delayMs).toISOString() }, tail };
+  }
+  if (planned?.rule === "reconnect") {
+    const { decision } = planned;
+    if (decision.kind === "retry") {
+      const at = new Date(Date.now() + decision.delayMs).toISOString();
+      return { restart: { attempt: decision.attempt, at }, tail: `the runtime joins the server again at ${at} (try ${decision.attempt}).` };
+    }
+    if (decision.reason === "final") {
+      return { restart: null, tail: `[RUNTIME_STOPPED] the server refused this bot (${decision.final}): it does not try again. Fix that, then restart the host.` };
+    }
+    return { restart: null, tail: "[RUNTIME_STOPPED] the runtime will not join the server again: restarts are off. Restart the host." };
   }
   const decision = planned?.decision;
   if (decision?.kind === "restart") {

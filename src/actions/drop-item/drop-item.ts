@@ -54,7 +54,7 @@ export interface DropItemDependencies {
   readonly breakInPlace: BreakBlockInPlace;
   /** Fills one cell of the hole's shaft with a carried block once the toss is done. */
   readonly placeInto: typeof placeSolidBlockInto;
-  readonly createMovements: (bot: Bot) => ReturnType<typeof createMovements>;
+  readonly createMovements: typeof createMovements;
   /** How long tossed item entities get to land at the bottom of the hole. */
   readonly holeLandingMs?: number;
   /** How long after the toss the carried count is read again to catch items picked straight back up. */

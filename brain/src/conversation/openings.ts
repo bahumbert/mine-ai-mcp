@@ -3,6 +3,7 @@ import { namesWord } from "../llm-mind.ts";
 import type { ChatLine, Nearby, OpeningDecision, OpeningInput } from "../mind.ts";
 import { placedLine, withoutAnyPlaceSaid } from "../relations/places.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import { cutText } from "../said-text.ts";
 import { openingFacts } from "../village/opening.ts";
 import type { MoveTalk, VillageLine } from "../village/move-talk.ts";
 import { sleepMs } from "../wall-timers.ts";
@@ -49,6 +50,8 @@ export interface OpeningsHost {
 export class Openings {
   private lastCheckAt: number | null = null;
   private readonly cooldownFrom = new Map<string, number>();
+  /** When each partner (lower case) was last part of a no to a chance talk, the draw's or the model's: chance openings pass it over for `declineCooldownMinutes`. */
+  private readonly declinedAt = new Map<string, number>();
   /** Why the last {@link openSocial} that returned false was blocked (null: it was not). */
   private refusal: string | null = null;
   /** Whether the last {@link openSocial} put an invitation to the village's vote instead of saying it. */
@@ -76,7 +79,10 @@ export class Openings {
     if (near.length === 0) return false;
     const draw = this.deps.random();
     this.deps.log(`conversation: chance ${sociability.toFixed(2)} drew ${draw < sociability ? "yes" : "no"}`);
-    if (draw >= sociability) return false;
+    if (draw >= sociability) {
+      this.restDeclined(near, now);
+      return false;
+    }
     const slot = new OpeningSlot(this.deps.budget);
     if (!slot.take()) return false;
     const wallNow = this.deps.wallNow();
@@ -97,9 +103,10 @@ export class Openings {
    * `openingDistance`, else the nearest one that words carry to.
    */
   private openingCandidates(snapshot: BotSnapshot, now: number): { readonly username: string; readonly distance: number }[] {
-    const { openingDistance, pairCooldownMinutes } = this.limits;
+    const { openingDistance, pairCooldownMinutes, declineCooldownMinutes } = this.limits;
+    const restedFrom = (since: ReadonlyMap<string, number>, username: string, minutes: number): boolean => now - (since.get(username.toLowerCase()) ?? -Infinity) >= minutes * 60_000;
     const rested = playersNear(snapshot, this.deps.self, Infinity)
-      .filter((player) => now - (this.cooldownFrom.get(player.username.toLowerCase()) ?? -Infinity) >= pairCooldownMinutes * 60_000);
+      .filter((player) => restedFrom(this.cooldownFrom, player.username, pairCooldownMinutes) && restedFrom(this.declinedAt, player.username, declineCooldownMinutes));
     const near = rested.filter((player) => player.distance <= openingDistance);
     if (near.length > 0) return near;
     return rested.filter((player) => this.wordsCarryTo(player.username)).sort((a, b) => a.distance - b.distance).slice(0, 1);
@@ -290,7 +297,10 @@ export class Openings {
     }
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
-    if (kind === "chance" && !decision.open) this.restFarPairs(near, now);
+    if (kind === "chance" && !decision.open) {
+      this.restDeclined(near, now);
+      this.restFarPairs(near, now);
+    }
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, near.map((n) => n.username))).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
@@ -317,7 +327,7 @@ export class Openings {
     }
     const waitUntil = calling ? now + CALL_WAIT_MS : undefined;
     const c = openConversation({
-      self: this.deps.self, opener: this.deps.self, kind, members: to, topic: decision.topic, planned: decision.length, whisper: false, now, wallNow,
+      self: this.deps.self, opener: this.deps.self, kind, members: to, topic: cutText(decision.topic, 80), planned: decision.length, whisper: false, now, wallNow,
       ...(waitUntil !== undefined && { waitUntil }),
     });
     host.beginOwn(c, o.slot, to);
@@ -343,10 +353,15 @@ export class Openings {
     sent.catch(() => undefined);
   }
 
-  /** Her opening line as it goes to `to`: one that asks a bot for the carried trade ends with her place `at`. */
+  /** Her opening line as it goes to `to`: every one to a bot ends with her place `at` (`trade` is the flag that adds it). */
   private openingLine(say: string, to: readonly string[], at: Position): ReturnType<typeof placedLine> {
-    const bots = to.filter((name) => this.wordsCarryTo(name));
-    return placedLine(say, { bot: bots.length > 0, trade: bots.some((name) => this.host.carriesTradeWith(name)) }, at);
+    const toBot = to.some((name) => this.wordsCarryTo(name));
+    return placedLine(say, { bot: toBot, trade: toBot }, at);
+  }
+
+  /** A "no" to a chance talk, the draw's or the model's, rests everyone it was asked about. */
+  private restDeclined(asked: readonly { readonly username: string }[], now: number): void {
+    for (const { username } of asked) this.declinedAt.set(username.toLowerCase(), now);
   }
 
   /**
@@ -374,7 +389,7 @@ export class Openings {
       return false;
     }
     const c = openConversation({
-      self: this.deps.self, opener: this.deps.self, kind, members: [partner], topic: decision.topic, planned: decision.length, whisper: true, now, wallNow,
+      self: this.deps.self, opener: this.deps.self, kind, members: [partner], topic: cutText(decision.topic, 80), planned: decision.length, whisper: true, now, wallNow,
     });
     this.host.beginOwn(c, slot, [partner]);
     this.deps.budget.noteOpening(this.deps.self, [partner]);

@@ -363,6 +363,14 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
     return this.editPolicy(revision, { scaffoldBlocks: blocks });
   }
 
+  /** Every `setFoodKept` list sent, in order. */
+  readonly foodKeptSettings: (readonly ItemCount[])[] = [];
+
+  async setFoodKept(items: readonly ItemCount[], revision: string): Promise<boolean> {
+    this.foodKeptSettings.push(items);
+    return this.editPolicy(revision, { foodKept: items });
+  }
+
   /** Every `callOffFight` call (the player), in order. */
   readonly callOffs: string[] = [];
   /** What the next `callOffFight` calls answer, in order; none queued: nothing was marked and no fight ended. */
@@ -810,6 +818,12 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
     return { values: await this.knownContainers(owner, near, within, dimension), complete: true };
   }
 
+  /**
+   * The chests this bot has opened, whoever owns them, as its last look showed them (`observed_containers`): what a read of the
+   * contents of one answers (`seenContentsSql`), matched by its block position only (the dimension is not simulated).
+   */
+  observedChests: KnownContainer[] = [];
+
   /** Every SQL statement asked of `queryBotData`. */
   readonly queries: string[] = [];
 
@@ -820,9 +834,9 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
   freeSignRows: (readonly [number, number, number, string])[] = [];
 
   /**
-   * Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run); the claims and this bot's
-   * placed containers are none (a test that judges chests gives its own answer), the chest grants are `chestGrantRows` and the
-   * signs with an empty first line `freeSignRows`.
+   * Answers a contents read of `observed_containers` from `observedChests`; any other query with every saved note as
+   * `[note_id, context]`, newest first (the SQL is not run); the claims and this bot's placed containers are none (a test that
+   * judges chests gives its own answer), the chest grants are `chestGrantRows` and the signs with an empty first line `freeSignRows`.
    */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     this.answer();
@@ -830,6 +844,12 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
     if (sql.includes("FROM chest_grants")) return this.chestGrantRows;
     if (sql.includes("FROM observed_signs WHERE") && sql.includes("json_extract(front_json")) return this.freeSignRows;
     if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
+    const opened = /^SELECT contents_json FROM observed_containers WHERE block_x = (-?\d+) AND block_y = (-?\d+) AND block_z = (-?\d+) /u.exec(sql);
+    if (opened !== null) {
+      const [x, y, z] = opened.slice(1).map(Number);
+      const chest = this.observedChests.find((known) => known.x === x && known.y === y && known.z === z);
+      return chest?.items === undefined ? [] : [[JSON.stringify(chest.items.map(({ item, count }, slot) => ({ slot, item, count })))]];
+    }
     return this.notes.map((note, index) => [index + 1, note.context]).reverse();
   }
 
@@ -1024,6 +1044,7 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
     const once = this.failNext[action.tool];
     if (once !== undefined) {
       delete this.failNext[action.tool];
+      if (once.status === "partial") this.opened(action);
       once.effect?.();
       return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }), ...(once.status === "cancelled" && { result: { kind: "runtime_failure", status: once.status, error: once.error } }) };
     }
@@ -1033,6 +1054,7 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
       return { state: "settled", actionId, status: "failed", error: failure, ...(result !== undefined && { result }) };
     }
     const success = this.succeedNext[action.tool];
+    this.opened(action);
     if (success !== undefined) {
       delete this.succeedNext[action.tool];
       success.effect?.();
@@ -1055,5 +1077,18 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };
     }
     return { state: "settled", actionId, status: "succeeded", error: null, ...(result !== undefined && { result }) };
+  }
+
+  /**
+   * A container call that opened its chest leaves this bot's record of it, as the runtime writes it before it answers
+   * (`observeAgain`, src/actions/use-container/use-container.ts, at the opening and after a transfer): my chest at that
+   * position, else what was already seen there (the fake moves nothing inside a chest), else an empty chest. A cut test
+   * sets its own.
+   */
+  private opened({ tool, input }: { readonly tool: ForegroundTool; readonly input: Readonly<Record<string, unknown>> }): void {
+    if (tool !== "use_container") return;
+    const here = (chest: KnownContainer): boolean => chest.x === input.x && chest.y === input.y && chest.z === input.z;
+    const record = this.containers.find(here) ?? this.observedChests.find(here) ?? { x: Number(input.x), y: Number(input.y), z: Number(input.z), blockName: "chest", slotCount: 27, usedSlots: 0, items: [] };
+    this.observedChests = [...this.observedChests.filter((chest) => !here(chest)), record];
   }
 }

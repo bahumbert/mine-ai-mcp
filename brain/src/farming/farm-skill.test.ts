@@ -311,6 +311,29 @@ test("an abort during the pour back stops the farm before its tend", async () =>
   assert.deepEqual(calls(runtime), ["use_bucket pour"]);
 });
 
+// Spec 2026-12-26-l7-goal-end D1: an own goal's end check is asked on `whole`, so it is said only of a farm read planted.
+test("a tend is whole only when the farm read after it has no empty cell, every cell was tended and no water is left unpoured", async () => {
+  const planted = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  const empty = { ...planted, emptyFarmland: 4 };
+  const rows: { name: string; after: Record<string, unknown>; seeds?: number; arrange?: (runtime: FakeRuntime) => void; whole?: true }[] = [
+    { name: "planted whole", after: planted, whole: true },
+    { name: "empty left, no seeds", after: empty },
+    { name: "empty left, seeds carried", after: empty, seeds: 30 },
+    // Not a game answer (the runtime's contract requires `after`): the brain's branch for an answer it could not read.
+    { name: "the farm not read", after: planted, arrange: (runtime) => { runtime.succeedNext.tend_crops = { result: { tended: { skipped: {} } } }; } },
+    { name: "a cell left untended", after: planted, arrange: (runtime) => { runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 5 }] }; } },
+    { name: "the water not poured back", after: planted, arrange: (runtime) => { runtime.world.set("4,63,6", "air"); runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_hoe", count: 1 }, { name: "water_bucket", count: 1 }] }; runtime.failNext.use_bucket = { error: "no water in reach", status: "failed" }; } },
+  ];
+  for (const { name, after, seeds, arrange, whole } of rows) {
+    const { runtime, farms } = grownFarm(after);
+    if (seeds !== undefined) runtime.addItem("wheat_seeds", seeds);
+    arrange?.(runtime);
+    const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms }));
+    assert.equal(result.status, "done", `${name}: ${JSON.stringify(result)}`);
+    assert.equal(result.status === "done" ? result.whole : "not done", whole, `${name}: ${JSON.stringify(result)}`);
+  }
+});
+
 test("a tend left with a cell that is not the middle stays failed, though the middle is dry", async () => {
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 }, water: 0 });
   runtime.tendSkipped = { "not tillable (cobblestone)": [{ x: 3, z: 6 }], "not tillable (air)": [{ x: 4, z: 6 }] };
@@ -639,7 +662,7 @@ test("land with no room around it for a farm is refused and protects nothing (li
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
   runtime.areas.push({ regionId: 4, owner: "Xena", label: "Xena's field", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 } });
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there; in the way beside your land: protected area #4 'Xena's field' (owned by Xena)" });
+  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: no farm can be made beside your land for now; in the way beside your land: protected area #4 \"Xena's field\" (owned by Xena)" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
 });
@@ -958,7 +981,7 @@ test("a farm plot inside another bot's area is refused naming it, with nothing p
   runtime.peers = [area];
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /is clear of protected area "bruno's field" of another bot \(held by "Bruno", owner "Bruno"\)/u);
+  assert.match(detail, /is clear of protected area "bruno's field" of another bot \(held by Bruno, owner Bruno\)/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
 });
@@ -981,7 +1004,7 @@ test("a claim of the nether at the same columns blocks no farm in the overworld,
   const overArea = farmRuntime(inventory);
   overArea.areas.push({ regionId: 9, owner: "Steve", label: "steve's nether field", ...box });
   const refusedArea = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(overArea));
-  assert.match(refusedArea.status === "failed" ? refusedArea.detail : "", /protected area #9 'steve's nether field' \(owned by Steve\)/u);
+  assert.match(refusedArea.status === "failed" ? refusedArea.detail : "", /protected area #9 "steve's nether field" \(owned by Steve\)/u);
 });
 
 test("a farm site over a protected area and a claim never offers ignore_claims, which would not lift the area", async () => {
@@ -993,7 +1016,7 @@ test("a farm site over a protected area and a claim never offers ignore_claims, 
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
   // Main's assertion in the joined wording: level 6 places a farm beside the land, so no place is left, and both blockers are still named.
-  assert.match(detail, /^no room for a farm touching your land: .*; in the way beside your land: protected area #4 'steve's field' \(owned by Steve\) and a place claimed by a sign \("Tom", sign at 0 65 0\)$/u);
+  assert.match(detail, /^no room for a farm touching your land: .*; in the way beside your land: protected area #4 "steve's field" \(owned by Steve\) and a place claimed by a sign \("Tom", sign at 0 65 0\)$/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
 });

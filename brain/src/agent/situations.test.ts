@@ -31,7 +31,7 @@ function fixture(random = 0) {
     persona: testPersona(), random: () => { state.draws++; return random; }, places: () => state.places,
     status: async () => { state.statuses++; return state.snapshot; },
     underCover: async (at) => { reads.push(at); return state.covered; },
-    busy: () => state.busy, answeringNight: () => state.answer,
+    busy: () => state.busy, answeringNight: () => state.answer, lowHealthOpen: () => false,
     deciding: () => state.deciding, sleepRunning: () => state.sleepRunning,
     raise: (info, current) => { raised.push({ info, snapshot: current }); if (state.queueRaised) state.deciding = [...state.deciding, info.kind]; },
     end: (kind, detail) => { ended.push({ kind, detail }); },

@@ -5,7 +5,8 @@ import { countedAnswers } from "../chat-reply.ts";
 import { repeatsOrder, tradeDecides } from "../chat-reply-checks.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import { isGiveTo } from "../relations/handoff.ts";
+import { noteLineSaid } from "./goodbye.ts";
+import { holdsForPartner } from "../relations/handoff.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { ChestAnswer, ChestAsk, LendNo } from "../relations/chest-board.ts";
 import { withoutTrade } from "../relations/chat-trade.ts";
@@ -87,7 +88,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // A whisper of someone outside the running talk is no line of it, and neither is its reply: it counts in no talk.
   const aside = message.channel === "whisper" && host.talks?.isMember(message.username) !== true;
   const talkId = aside ? undefined : talkAtCall;
-  host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(overtaken && { overtaken }), ...(unspoken && { unspoken }), ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
+  host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(overtaken && { overtaken }), ...(unspoken && { unspoken }), ...(decision.secondLook !== undefined && { secondLook: decision.secondLook }), ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
   if (fate !== "say") {
     const kept = await dropSuperseded(host, decision, fate, message.username, snapshot, seen);
     if (fate === "again" && (kept || heard === undefined || !readAgain(host, heard))) await count();
@@ -108,6 +109,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const said = sayReply(host, spoken, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
   reply.sending(said);
   onSaid?.(said);
+  noteLineSaid(host, spoken, message.username, talkId);
   openRequestsOnceSaid(host, said, spoken, message.username, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
@@ -347,8 +349,8 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   const cost = host.relations?.orderTaken(message.username) ?? 0;
   const priced: Objective = cost === 0 ? asked : { ...asked, cost };
   const order: Objective = verdict.tradeCameToNothing === true ? { ...priced, tradeCameToNothing: true } : priced;
-  // The partner's give runs first: the order was let through because of the trade (spec 2026-11-08-trading-p2-fixes D3).
-  if (verdict.duringTrade !== undefined && isGiveTo(topWork(host.stack)?.objective.handoff, message.username)) host.queue(order, whisperTo, verdict.duringTrade);
+  // The partner's give runs first: the order was let through because of the trade (spec 2026-11-08-trading-p2-fixes D3). A bot partner's wait for its side, whose give walks to me, runs first too (K2a).
+  if (verdict.duringTrade !== undefined && holdsForPartner(topWork(host.stack)?.objective.handoff, message.username, (partner) => host.relations?.trades.walksTo(partner) === true)) host.queue(order, whisperTo, verdict.duringTrade);
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
   else takeAfterOwnGoal(host, order, whisperTo, verdict.duringTrade);
   // A taken or queued order is agreed to, one taken during a trade too (spec 2026-12-23-relation-score-range, section 9).

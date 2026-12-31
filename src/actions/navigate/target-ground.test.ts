@@ -56,9 +56,9 @@ for (const open of [true, false]) {
 
 const closedDoorAt = (name: string): Record<string, FakeCell> => ({ "3,64,0": { name, properties: { half: "lower", open: false, powered: false } }, "3,65,0": { name, properties: { half: "upper", open: false, powered: false } } });
 
-test("a bare closed oak door in the open has two floors: its own cell and the top of it (not its upper half)", () => {
+test("a bare closed oak door in the open has one floor: its own cell, not the top of the door", () => {
   const column = surfaceAt(createFakeBot({ groundY: 63, cells: closedDoorAt("oak_door") }).bot, 3, 0);
-  assert.equal(column?.kind === "ambiguous" && column.floors.join(), "66,64", "old: one floor, 66, on top of the door");
+  assert.equal(column?.kind === "ambiguous" && column.floors.join(), "64", "old: 66,64, a floor on top of the closed door");
 });
 
 test("the shore search takes a column of one floor under an unstandable top as its own shore", () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { biomesSeenSql, chestStockSql, containerRow, homeHereSql, homeSitesSql, seenMaterialsSql } from "./bot-data-sql.ts";
+import { biomesSeenSql, chestStockSql, containerRow, contentsTotals, homeHereSql, homeSitesSql, seenContentsSql, seenMaterialsSql } from "./bot-data-sql.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
 
@@ -73,6 +73,36 @@ test("containerRow of a container never opened has null slots and no items field
   const row = containerRow([12, 64, 0, "barrel", null, null, null]);
   assert.deepEqual(row, { x: 12, y: 64, z: 0, blockName: "barrel", slotCount: null, usedSlots: 0 });
   assert.equal("items" in row, false);
+});
+
+test("seenContentsSql reads the contents this bot last saw in the chest at a position, whoever owns it; contentsTotals sums them per item; a bad dimension or a bad JSON gives no read", (t) => {
+  // The real table (bot-data.sql, CHECK on contents_json): one chest at (60, 64, 0) seen by this bot, another one away.
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+  database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
+  const seen = JSON.stringify([
+    { slot: 0, item: "bread", count: 3 },
+    { slot: 4, item: "dirt", count: 1 },
+    { slot: 9, item: "bread", count: 2 },
+  ]);
+  database.prepare("INSERT INTO observed_containers VALUES (?, 'overworld', 60, 64, 0, 'chest', 27, ?, 'Tester', 'now')").run("overworld|60|64|0", seen);
+  database.prepare("INSERT INTO observed_containers VALUES (?, 'overworld', 61, 64, 0, 'chest', 27, '[]', 'Tester', 'now')").run("overworld|61|64|0");
+  const at = { x: 60, y: 64, z: 0 };
+  for (const dimension of ["overworld", "minecraft:overworld"]) {
+    const sql = seenContentsSql(at, dimension);
+    assert.ok(sql !== null);
+    const rows = database.prepare(sql).all();
+    assert.equal(rows.length, 1);
+    assert.deepEqual(contentsTotals(String(rows[0]?.contents_json)), [
+      { item: "bread", count: 5 },
+      { item: "dirt", count: 1 },
+    ]);
+  }
+  const elsewhere = seenContentsSql({ x: 62, y: 64, z: 0 }, "overworld");
+  assert.ok(elsewhere !== null);
+  assert.deepEqual(database.prepare(elsewhere).all(), []);
+  assert.equal(seenContentsSql(at, "over'world"), null);
+  assert.equal(contentsTotals("not json"), null);
 });
 
 test("chestStockSql: a quote in an item name, no items or a bad dimension give no statement", () => {

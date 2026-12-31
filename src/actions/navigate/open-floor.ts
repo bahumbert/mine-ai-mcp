@@ -9,9 +9,10 @@
  * that floor in `unstandableTopFloor`, whatever `open_floor` says: the cave rule still refuses a cave floor.
  */
 import type { Bot } from "mineflayer";
-import { liveBlockReader, standsOnDryGroundThroughDoors, type Goal } from "../../navigation/index.js";
+import { cellHoldsWater, liveBlockReader, standsOnDryGroundThroughDoors, type Goal } from "../../navigation/index.js";
 import { caveReader, type CaveReader } from "../../world/cave.js";
 import { anyRegionAt } from "../../world/protected-regions.js";
+import { navigateOutcomes } from "./contract.js";
 import { heightRequiredText, landNear, SHORE_SEARCH_RADIUS, solidGroundFloor, type AmbiguousSurface, type ShoreFloor } from "./target-ground.js";
 
 type Cell = { readonly x: number; readonly y: number; readonly z: number };
@@ -47,7 +48,8 @@ export function ambiguousDestination(
   if (!surface.topStandable) return unstandableTopFloor(bot, target, surface);
   // The caller named the height it means (its own feet): the floor nearest it, neither the canopy nor a cave.
   if (target.nearY === null || surface.floors.length === 0) return { refusal: surface.observation };
-  return { cell: floorDestination(bot, { ...target, nearY: target.nearY }, surface) };
+  const cell = floorDestination(bot, { ...target, nearY: target.nearY }, surface);
+  return cell === null ? { refusal: navigateOutcomes.targetOnWater(target, SHORE_SEARCH_RADIUS) } : { cell };
 }
 
 /**
@@ -72,7 +74,7 @@ export function floorDestination(
   bot: Bot,
   target: { x: number; z: number; nearY: number; openFloor: boolean },
   surface: AmbiguousSurface,
-): Cell {
+): Cell | null {
   return target.openFloor
     ? openFloorDestination(bot, target, surface)
     : { x: target.x, y: nearestTo(surface.floors, target.nearY), z: target.z };
@@ -80,24 +82,22 @@ export function floorDestination(
 
 /**
  * Where a walk to this ambiguous column ends. The open floors nearest `nearY` first; a column with none and sea over it
- * goes to the nearest land that has one (the shore search, read past an ambiguous column); otherwise, and in any
- * dimension but the overworld, the floor nearest `nearY` as without the field. `reader` is the cave reader (one per
- * call by default: a scan's reads are budgeted).
+ * goes to the nearest land that has one (the shore search, read past an ambiguous column), and null when no such land
+ * is near: the sea's floor under it is a cave's too, so it is no destination. A column whose floors are all caves and
+ * no sea over it keeps the floor nearest `nearY`, as does any dimension but the overworld. `reader` is the cave reader
+ * (one per call by default: a scan's reads are budgeted).
  */
 export function openFloorDestination(
   bot: Bot,
   target: { x: number; z: number; nearY: number },
   surface: AmbiguousSurface,
   reader: CaveReader = caveReader(bot),
-): Cell {
+): Cell | null {
   const here = (y: number) => ({ x: target.x, y, z: target.z });
   if (bot.game.dimension !== "overworld") return here(nearestTo(surface.floors, target.nearY));
   const open = openFloorsOf(bot, reader, target, surface.floors);
   if (open.length > 0) return here(nearestTo(open, target.nearY));
-  if (!surface.topSolid) {
-    const land = landNear(bot, target, landWithOpenFloor(bot, reader, target.nearY), SHORE_SEARCH_RADIUS);
-    if (land !== null) return land;
-  }
+  if (!surface.topSolid) return landNear(bot, target, landWithOpenFloor(bot, reader, target.nearY), SHORE_SEARCH_RADIUS);
   return here(nearestTo(surface.floors, target.nearY));
 }
 
@@ -162,6 +162,52 @@ export function arrivalOffDoors(bot: Bot, goal: ReturnType<Goal["resolve"]>): ty
   const read = liveBlockReader(bot);
   const { endpoints: _enumerated, ...rest } = goal;
   return { ...rest, isSatisfied: (node, world) => goal.isSatisfied(node, world) && !holdsOpenable(read, node.feet) };
+}
+
+/**
+ * Whether a walk takes `any_height`: it names no `y` and, with `open_floor` in the overworld, does not start in a cave (a
+ * walk that starts in a cave keeps its destination, the column's floor, as without the field). A swimmer under the surface
+ * of its column is in a flooded cave too: the cave rule counts dry air only, so its feet read as no cave, and it keeps the
+ * destination as well. A swimmer above the column's surface (an open lake or sea) takes `any_height`.
+ */
+export function walksAnyHeight(bot: Bot, request: { y: number | null; openFloor: boolean; anyHeight?: true }): boolean {
+  if (request.anyHeight !== true || request.y !== null) return false;
+  if (!request.openFloor || bot.game.dimension !== "overworld") return true;
+  const reader = caveReader(bot);
+  const feet = { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };
+  if (reader.inCave(feet) === true) return false;
+  const block = liveBlockReader(bot)(feet.x, feet.y, feet.z);
+  if (block.kind !== "loaded" || !cellHoldsWater(block)) return true;
+  reader.beginScan();
+  const top = reader.surfaceAt(feet.x, feet.z);
+  return top !== null && feet.y > top;
+}
+
+/**
+ * Whether a walk with `any_height` (no `y`) has arrived at this feet cell: within range on x and z, a water cell only with
+ * air over its head, and with `open_floor` in the overworld a cell that is inside a protected region or above the column's
+ * surface (`reader.surfaceAt`; an unknown surface is no arrival). A cave or rock cell under the surface never counts.
+ */
+export function arrivesAtAnyHeight(
+  bot: Bot,
+  reader: CaveReader,
+  request: { x: number; z: number; range: number; openFloor: boolean },
+  cell: Cell,
+): boolean {
+  if (Math.hypot(cell.x - request.x, cell.z - request.z) > request.range) return false;
+  const read = liveBlockReader(bot);
+  const feet = read(cell.x, cell.y, cell.z);
+  if (feet.kind !== "loaded") return false;
+  if (cellHoldsWater(feet)) {
+    const head = read(cell.x, cell.y + 1, cell.z);
+    // Water is `empty` too: only air over the head (no liquid, no block) makes the surface cell a swimmer's arrival.
+    if (head.kind !== "loaded" || cellHoldsWater(head) || !head.traits.empty) return false;
+  }
+  if (!request.openFloor || bot.game.dimension !== "overworld") return true;
+  if (anyRegionAt(bot, cell) !== null) return true;
+  reader.beginScan();
+  const top = reader.surfaceAt(cell.x, cell.z);
+  return top !== null && cell.y > top;
 }
 
 /**

@@ -6,6 +6,11 @@ export const INVENTORY_SLOTS = 36;
 /** How far a remembered own chest may be for a drop to walk to it instead of burying (drop-items). */
 export const CHEST_REACH = 32;
 
+/** The carried rows that take one of the {@link INVENTORY_SLOTS}: the main and hotbar slots (worn armour and the off-hand have their own). */
+export function carriedRows<S extends Pick<CarriedStack, "location">>(inventory: readonly S[]): S[] {
+  return inventory.filter((stack) => stack.location === undefined || stack.location === "main" || stack.location === "hotbar");
+}
+
 /** The families (tool classes, bed, boat) of which the last one carried is never dropped on its own. */
 export const KEPT_KINDS = ["pickaxe", "axe", "shovel", "hoe", "sword", "bed", "boat"] as const;
 /** The kept family of a carried stack as the runtime reports its `families` (an older runtime reports none: null). */
@@ -87,12 +92,13 @@ export interface JunkStack {
 /**
  * The carried kinds not in `needed`, most stacks first, then the biggest count, then by name. The stacks of a needed tool
  * (bed, boat) beyond the first are junk too: one is kept, the copies can go (`drop_item` gives up the most worn copy first,
- * so the best one stays whichever the brain names).
+ * so the best one stays whichever the brain names). Worn and off-hand rows are no slot of the bag (`carriedRows`), so they
+ * are never junk: `drop_item` refuses them with `[DROP_WORN]`.
  */
 export function junkStacks(snapshot: Pick<BotSnapshot, "inventory">, needed: ReadonlySet<string>): JunkStack[] {
   const junk = new Map<string, number[]>();
   const keptOne = new Set<string>();
-  for (const stack of snapshot.inventory) {
+  for (const stack of carriedRows(snapshot.inventory)) {
     const { name, count } = stack;
     const kept = needed.has(name) && kindOf(stack) !== null;
     const copy = kept && keptOne.has(name);

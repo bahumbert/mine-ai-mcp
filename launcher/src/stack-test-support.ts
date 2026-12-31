@@ -244,6 +244,8 @@ export function stackFixture(change: (settings: Settings) => Settings = (setting
     // A vanilla server never calls it; a paper test passes its own recorder (`stack.test.ts`).
     applyPaperSettings: async () => {},
     say: (line) => void fixture.said.push(line),
+    // The real watch polls the host every 5 s for as long as the bot runs: `stack-bots.test.ts` runs it by hand, on a sleep it releases.
+    watchBotConnection: () => {},
     // The real sources poll for as long as the stack runs (`chat/sources.test.ts` covers them); here they are a recording stand-in.
     startChatCommands: () => {
       events.push("start chat commands");

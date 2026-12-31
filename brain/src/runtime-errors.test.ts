@@ -5,8 +5,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { RUNTIME_RESTART_WINDOW_MS } from "../../src/server/runtime-liveness.ts";
 import { fakeSupervised, stateOf, whenHealthy } from "../../src/test-support/supervised-runtime.ts";
-import { bodyAway } from "./runtime-errors.ts";
+import { bodyAway, isLostSession } from "./runtime-errors.ts";
 import { McpBotRuntime, type ToolClient } from "./runtime-client.ts";
+
+test("a runtime whose Minecraft connection was lost is a lost session", () => {
+  assert.equal(isLostSession(new Error("[RUNTIME_DISCONNECTED] The Minecraft connection was lost.")), true);
+});
 
 test("a call that meets a restarting runtime is a body away", async (t) => {
   const { url, fake, children } = await fakeSupervised(t, "s1-503", { restartWindowMs: RUNTIME_RESTART_WINDOW_MS, autoReady: false });

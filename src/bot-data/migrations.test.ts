@@ -288,6 +288,54 @@ test("the seen version keeps every home, farm, pen and village row with its id a
   assert.deepEqual(storage.open("warehouse-world").read("SELECT count(*) AS rows FROM protected_regions"), [{ rows: 5 }]);
 });
 
+/** `protected_regions` as the runtime of version 5 creates it, with no village track beside it: no release record, no chest grants. */
+const REGION_TABLE_OF_VERSION_5 = `
+  DROP TABLE protected_regions;
+  DROP TABLE released_seen;
+  DROP TABLE chest_grants;
+  CREATE TABLE protected_regions (
+    region_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+    max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+    reason TEXT NOT NULL, created_by_bot_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+    centre_x INTEGER, centre_y INTEGER, centre_z INTEGER, land_id INTEGER,
+    CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
+  ) STRICT;
+`;
+
+test("a file the runtime of version 5 wrote and one the runtime of version 8 wrote both open and end with the same tables and columns, their rows kept", (t) => {
+  const storage = persistentBotData(t);
+  const shape = (world: string) =>
+    storage.open(world).read(
+      "SELECT m.name AS table_name, c.name AS column_name FROM sqlite_schema m JOIN pragma_table_info(m.name) c WHERE m.name IN ('protected_regions', 'released_seen', 'chest_grants') ORDER BY 1, 2",
+    );
+  const written = (world: string, sql: string): void => {
+    const original = storage.open(world);
+    const file = persistentFile(original);
+    original.close();
+    const raw = rawConnection(storage, file);
+    raw.exec(sql);
+    raw.close();
+  };
+  const row = "'overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-27T00:00:00Z', 'home', 0, 64, 0, NULL";
+  const landColumns = PROTECTED_REGION_COLUMNS.replace(", village, seen", "");
+  written("version-5-world", `${REGION_TABLE_OF_VERSION_5}
+    INSERT INTO protected_regions (${landColumns}) VALUES (1, ${row});
+    PRAGMA user_version = 5;`);
+  written("version-8-world", `
+    INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) VALUES (1, ${row}, 1, 1);
+    INSERT INTO chest_grants (bot_id, owner, operation, item_name, remaining, expires_at) VALUES ('Ayla', 'ben', 'take', 'bread', 3, '2026-12-28T00:00:00Z');`);
+
+  const columns = shape("version-5-world");
+  assert.deepEqual(columns, shape("version-8-world"));
+  assert.ok(columns.some((column) => column.table_name === "chest_grants") && columns.some((column) => column.table_name === "released_seen"));
+  const read = (world: string) => storage.open(world).read("SELECT region_id, owner, plot_kind, village, seen FROM protected_regions");
+  assert.deepEqual(read("version-5-world"), [{ region_id: 1, owner: "Ayla", plot_kind: "home", village: 0, seen: 0 }]);
+  assert.deepEqual(read("version-8-world"), [{ region_id: 1, owner: "Ayla", plot_kind: "home", village: 1, seen: 1 }]);
+  assert.deepEqual(storage.open("version-8-world").read("SELECT owner, remaining FROM chest_grants"), [{ owner: "ben", remaining: 3 }]);
+  assert.deepEqual(storage.open("version-5-world").read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+});
+
 test("a new file accepts a warehouse plot row and a warehouse release", (t) => {
   const storage = persistentBotData(t);
   const original = storage.open("new-warehouse-world");

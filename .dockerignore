@@ -1,5 +1,5 @@
 # Allow-list: the image holds the public runtime only (src/, docker/, the package manifests and tsconfigs).
-# A new top-level path the image needs is added here (docker/README.md, "Build context").
+# A new top-level path the image needs is added here.
 *
 !src/
 !docker/

@@ -32,7 +32,7 @@ const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry)
 test("a bed left in the small home after the move: a home need at 0.45 that always names a next step (spec D4)", () => {
   const moved = (item: string | null, carried = false) => ({ ...facts(), ownHome: true, oldBed: { at: { x: 0, y: 64, z: 2 }, kind: "medieval-medium", item, carried } });
   const fact = "your bed is still in your small home at 0 64 2, so you still respawn there";
-  const sleep = `{"skill":"sleep"} in your medieval-medium`;
+  const sleep = `{"skill":"sleep","home":true}`;
   assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: {"skill":"get_items","items":[{"item":"white_bed","count":1}]}, then ${sleep}` }]);
   // With one carried there is nothing to fetch, known item or not.
   for (const item of ["white_bed", null]) assert.deepEqual(need(moved(item, true), "home_bed").map((entry) => entry.text), [`${fact}: you carry a bed, ${sleep}`], String(item));
@@ -152,7 +152,7 @@ test("food urgency respects hunger and carried points boundaries", () => {
   const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
   const reserve = need({ ...facts(snapshot), foodReserve: 32 }, "food");
   assert.equal(reserve.length, 1);
-  assert.match(reserve[0]!.text, /you carry food for 24 of the 32 points you like to keep/u);
+  assert.match(reserve[0]!.text, /you carry food for 24 of the 32 hunger you keep/u);
   assert.equal(need(facts(snapshot), "food").length, 0);
   assert.equal(need({ ...facts({ ...snapshot, foods: [{ name: "meal", count: 4, points: 8, saturation: 1 }] }), foodReserve: 32 }, "food").length, 0);
   for (const [food, urgency] of [[6, 1], [7, 0.7], [14, 0.7], [15, 0.35]] as const) {
@@ -160,7 +160,7 @@ test("food urgency respects hunger and carried points boundaries", () => {
   }
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
   const hungry = { ...base.snapshot, food: 5, foods: [{ name: "meal", count: 1, points: 19, saturation: 1 }], mobs: [{ name: "animal", count: 2, distance: 4, hostile: false }] };
-  assert.equal(need({ ...base, snapshot: hungry }, "food")[0]?.text, "you carry food for 19 of the 20 points you like to keep (1 meal); your hunger is 5/20: you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker; animals in sight: 2 animal 4 blocks away");
+  assert.equal(need({ ...base, snapshot: hungry }, "food")[0]?.text, "you carry food for 19 of the 20 hunger you keep (1 meal); your hunger is 5/20: you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker; animals in sight: 2 animal 4 blocks away");
   assert.equal(need({ ...base, snapshot: { ...hungry, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
 });
 
@@ -197,7 +197,7 @@ test("the food need says what raw food cooks into and when the hunger reflex eat
   assert.ok(foodText({}).includes("cooked_beef 8 each"));
   assert.ok(!foodText({}).includes("hunger reflex"));
   const bread = { ...snapshotWith([]), food: 12, foods: [{ name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null }] };
-  assert.equal(need(facts(bread), "food")[0]?.text, "you carry food for 10 of the 20 points you like to keep (2 bread); your hunger is 12/20");
+  assert.equal(need(facts(bread), "food")[0]?.text, "you carry food for 10 of the 20 hunger you keep (2 bread); your hunger is 12/20");
 });
 
 test("armour only counts carried pieces for empty known slots", () => {

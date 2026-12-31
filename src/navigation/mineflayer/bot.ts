@@ -3,7 +3,8 @@ import { readNavigationPolicy } from "../../survival/state/navigation-policy.js"
 import { elapsedSince, monotonicNow } from "../../utils/monotonic-clock.js";
 import { waitForPhysicsTicks, waitForTicksOrCancel } from "../../utils/physics-ticks.js";
 import { SupportedPositionController } from "../execution/supported-position-controller.js";
-import { holdWaterPosition, landOnStanceFloor } from "../steering/hold-water-position.js";
+import { holdDigStance } from "../steering/hold-climbable-dig.js";
+import { landOnStanceFloor } from "../steering/hold-water-position.js";
 import { holdSwimDepth } from "../world/swimming.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
 /**
@@ -61,7 +62,7 @@ import { activateEffect } from "./activate-effect.js";
 import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
-import { holdDigStance } from "./dig-stance.js";
+import { startDigStance } from "./dig-stance.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
 import type { MineflayerBotSurface } from "./bot-surface.js";
 export type { MineflayerBotSurface } from "./bot-surface.js";
@@ -115,8 +116,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     },
     worldAge: () => bot.time?.age ?? null,
     setControlState: (control, state) => bot.setControlState(control, state),
-    holdWaterStance: (signal, setControl, stance) =>
-      holdWaterPosition(bot, signal, setControl, stance && { stance, read: liveBlockReader(bot) }),
+    holdDigStance: (signal, setControl, stance) => holdDigStance(bot, signal, setControl, liveBlockReader(bot), stance),
     landOnStanceFloor: (stance, signal) => landOnStanceFloor(bot, { stance, read: liveBlockReader(bot) }, signal),
     bucketDrop: async (target, signal) => {
       const result = await saveWaterLanding(bot, { target, signal, permitted: () => readNavigationPolicy(bot).bucket_drops });
@@ -613,7 +613,7 @@ export class MineflayerBot implements NavigationBot {
     const yaw = this.bot.entity.yaw;
     const digStartedAt = monotonicNow();
     const inWater = this.bot.entity.isInWater;
-    const held = holdDigStance(this.bot, operation.stance, (control, active) => this.#control(control, active), signal);
+    const held = startDigStance(this.bot, operation.stance, (control, active) => this.#control(control, active), signal);
     const serverWatch = this.bot.watchServerChange?.(operation.position);
     let airborne = !this.bot.entity.onGround;
     let digEntered = false; // a dig that never started (no face in view, an abort before the swing) is not reported

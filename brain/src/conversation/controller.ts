@@ -1,15 +1,17 @@
 /** One character's conversation controller: the gates for opening a talk, its record and how it ends (spec 2026-10-18-conversations-design). */
+import { cutText } from "../said-text.ts";
 import type { ChatLine, ConversationFacts, OpeningInput } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { wordsCarryAnyDistance } from "../words-carry.ts";
 import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts";
 import { pastTalk } from "./nearby.ts";
-import { modelSlotWithin, type OpeningSlot } from "./open-wait.ts";
+import type { OpeningSlot } from "./open-wait.ts";
 import { Openings } from "./openings.ts";
 import {
   addMembers, capReached, checkRange, closesTalk, ending, isMember, lineSaid, openConversation, othersIn, same,
   type Conversation, type EndReason, type Limits,
 } from "./state.ts";
+import { sumUp } from "./summary-call.ts";
 import { TradeEndNotes } from "./trade-end.ts";
 import type { CarriedIntent, ControllerDeps, ConversationEvent, ConversationMemory, ConversationRelations, OpenFacts, Talk, TalkEnd } from "./types.ts";
 
@@ -19,8 +21,6 @@ export type { ControllerDeps, ConversationEvent, ConversationMemory, Conversatio
 
 /** How many partners' last talks are kept. */
 const PARTNERS_KEPT = 5;
-/** A gist waits this long for a model slot before the fallback is written. */
-const GIST_WAIT_MS = 120_000;
 
 /**
  * One character's conversation (spec 2026-10-18-conversations-design): the gates for opening one, its record, and how
@@ -347,7 +347,7 @@ export class ConversationController {
   }
 
   /**
-   * Ends the conversation once; the gist is asked of the model when it has a free slot (waiting for one for a while), else it is {@link fallbackGist}.
+   * Ends the conversation once; the gist is asked of the model at once, in the model queue's line ({@link sumUp}), else it is {@link fallbackGist}.
    * `unsaid`: her line was to close it and nothing was said, so no goodbye holds back a partner's next line.
    */
   end(reason: EndReason, signal?: AbortSignal, o: { readonly unsaid?: true } = {}): void {
@@ -385,20 +385,14 @@ export class ConversationController {
       return Promise.resolve(saved).then(() => undefined, (error: unknown) => this.deps.log(`conversation: could not save the talk: ${String(error)}`));
     };
     const fallback = fallbackGist(c.topic, lines.filter((line) => !same(line.speaker, self)), others);
-    const stop = signal ?? new AbortController().signal;
-    const { relations, waitForModel } = this.deps;
-    const sumUp = (): Promise<void> => this.deps.mind.sumUpConversation({ persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) }, stop)
-      .then(({ gist, partners }) => {
-        const saved = finish(gist === "" ? fallback : gist);
-        if (partners.length > 0) relations?.ended(partners);
-        return saved;
-      }, () => finish(fallback));
-    let task: Promise<void>;
+    const { relations } = this.deps;
+    const input = { persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) };
     // A talk with no line, her lines alone to bots that never said one, or one ended by an aborted signal (a takeover), keeps the fallback gist: no model call.
-    if (c.lines === 0 || unanswered || stop.aborted) task = finish(fallback);
-    else if (this.deps.modelFree()) task = sumUp();
-    else if (waitForModel === undefined) task = finish(fallback);
-    else task = modelSlotWithin(waitForModel, GIST_WAIT_MS, stop).then((free) => (free ? sumUp() : finish(fallback)));
+    const task = c.lines === 0 || unanswered || signal?.aborted === true ? finish(fallback) : sumUp(this.deps.mind, input, [signal, this.deps.shutdown]).then(({ gist, partners }) => {
+      const saved = finish(cutText(gist === "" ? fallback : gist, 300));
+      if (partners.length > 0) relations?.ended(partners);
+      return saved;
+    }, () => finish(fallback));
     this.trackPending(task);
   }
 

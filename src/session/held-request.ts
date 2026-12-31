@@ -153,13 +153,18 @@ export function heldInterruptions(reasons: readonly string[], suffix: string | n
   return reasons.map((reason, index) => index === reasons.length - 1 ? `${reason}${suffix ?? ""}` : reason);
 }
 
-/** Append every new receipt to a cancelled result without altering an executor's other outcomes. */
-export function appendHeldReasons<Result extends { readonly status: string; readonly error?: string }>(result: Result, reasons: readonly string[], suffix: string | null = null): Result {
-  if (result.status !== "cancelled") return result;
+/**
+ * Append every new receipt to a cancelled result, and to an unsuccessful one whose error reports this preemption
+ * (`preempted`, the claim's reason: a stopped hunt answers `failed` with it). Any other outcome keeps its own text.
+ */
+export function appendHeldReasons<Result extends { readonly status: string; readonly error?: string }>(result: Result, reasons: readonly string[], suffix: string | null, preempted: string): Result {
+  const cancelled = result.status === "cancelled";
   let error = result.error ?? "";
+  if (!cancelled && (result.status === "succeeded" || !error.includes(preempted))) return result;
   let covered = reasons.length;
   while (covered > 0 && !error.endsWith(reasons.slice(0, covered).join(" "))) covered--;
-  for (const reason of reasons.slice(covered)) error = `${error} ${reason}`;
+  // A reported failure says each receipt once: a mob that has not moved gives the same contact text again.
+  for (const reason of reasons.slice(covered)) if (cancelled || !error.includes(reason)) error = `${error} ${reason}`;
   if (suffix && !error.endsWith(suffix)) error += suffix;
   return { ...result, error };
 }

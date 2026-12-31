@@ -116,6 +116,8 @@ export async function run(context: MineAiScenarioContext): Promise<ClientComplet
   const params = paramsSchema.parse(context.scenario.params ?? {});
   const { bot } = context;
   const firstAge = bot.time?.age ?? null;
+  // Dressed before the runtime opens: its hostile reflex must never price the bot without the armour.
+  if (params.wear_armor) await wearArmor(context);
   const runtime = await openRuntime(context, "hunt");
   const watch = watchFight(context, params.mob_name);
   const itemId = bot.registry.itemsByName[params.drop_name]!.id;
@@ -126,7 +128,6 @@ export async function run(context: MineAiScenarioContext): Promise<ClientComplet
   bot.on("death", death);
   try {
     const hunt = runtime.actions.find((action) => action.name === COLLECT_MOB_DROP)!;
-    if (params.wear_armor) await wearArmor(context);
     const waited = await awaitQuarry(bot, params.mob_name, quarryBudgetTicks(context.scenario.goal.timeout, firstAge, bot.time?.age ?? null), { signal });
     context.log(`quarry ${params.mob_name} loaded after ${waited} server ticks`);
     const output = await runtime.run(

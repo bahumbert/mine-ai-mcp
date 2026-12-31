@@ -1,0 +1,54 @@
+template: ../../templates/flat-single-action.yaml
+name: dig-under-own-feet
+tags: [regression]
+description: >-
+  A build asked to dig the dirt under the bot's own feet while a stone column stands beside it (2026-12-27, Task 4 of the
+  l7 small-bugs plan). The dig would leave the bot on air over a 6-block drop. The build must refuse that dig from there
+  and dig it from the column's top, so the bot keeps its full health and the cell is air. Red on the code without the
+  refusal (2026-12-27, Task 4): 20 tps 3 of 3 and 10 tps 3 of 3 (every run failed), the bot ends at health 17 and the goal
+  `health 20` is pending. Green with the refusal, on the final code after the gap fix: 15 of 15 at 20 tps and 15 of 15 at 10 tps.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -12 -61 -12 12 -38 12 air"
+  - "kill @e[type=item,x=-12,y=-61,z=-12,dx=24,dy=24,dz=24]"
+
+geometry:
+  # The floor, six blocks under the dirt.
+  - fill: { block: stone, from: [-12, -61, -12], to: [12, -61, 12] }
+  # The stone column beside the dirt: its top is level with the dirt, so a stance on it sees the dirt sideways.
+  - fill: { block: stone, from: [0, -60, 0], to: [0, -55, 0] }
+  # The dirt under the bot's feet, with air under it down to the floor.
+  - setblock: { block: dirt, at: [1, -55, 0] }
+
+players:
+  - name: Actor
+    pos: [1.5, -54, 0.5]
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+params:
+  steps:
+    - call: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: 1, y: -55, z: 0, block_name: air }
+      expect: { status: succeeded }
+    - waitServerTicks: 100
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: blocksAt, block: air, positions: [[1, -55, 0]] }

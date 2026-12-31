@@ -2,6 +2,7 @@
 import type { ChatInput, ChatLine, StepRecord } from "./mind.ts";
 import { fetchablePlace } from "./skills/explore.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
+import { saidName } from "./said-text.ts";
 
 /**
  * Where the last explore for `block` said `get_items` goes to one ("20 blocks east, around 30 4"), or null: none explored
@@ -209,10 +210,10 @@ export function describeConversation(input: ChatInput, now = Date.now()): string
     facts.push(`${message.username} was talking to ${input.talkedTo.name} ${input.talkedTo.secondsAgo} s ago; this line names nobody.`);
   }
   const ongoing = conversationGoingOn(input);
-  if (ongoing !== null) facts.push(`${message.username}'s line just before this one spoke to ${ongoing.join(", ")}, not to you, and this message names nobody.`);
+  if (ongoing !== null) facts.push(`${message.username}'s line just before this one spoke to ${ongoing.map(saidName).join(", ")}, not to you, and this message names nobody.`);
   if (answering !== null) facts.push(`${answering} spoke to ${message.username} just before this message, which names nobody.`);
   const called = calledOthers(input);
-  if (called.length > 0) facts.push(`This message calls ${called.join(", ")} by name (a name followed by a comma or colon); it names you without calling you.`);
+  if (called.length > 0) facts.push(`This message calls ${called.map(saidName).join(", ")} by name (a name followed by a comma or colon); it names you without calling you.`);
   if (!message.addressed && message.channel !== "whisper" && !talkingWithHer(input, now) && input.conversation === undefined) {
     facts.push(`This message does not name you, and you are not talking with ${message.username}: it is for you only if it asks or calls everyone around (a question or request to all); a remark, or a reply in a chat among others, is not.`);
   }

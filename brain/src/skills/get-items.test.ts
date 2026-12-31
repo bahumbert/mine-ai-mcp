@@ -893,6 +893,44 @@ test("a hostile contact on the cow hunt keeps no refusal: the cow is hunted agai
   assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 5);
 });
 
+/** The error a hunt fails with when its request stalled after fights and evades (`stallReason`, joined to the last contact). */
+const STALLED_HUNT = "[HOSTILE_CONTACT] evade response for zombie#1 at 2,64,0 (2 blocks). [HOSTILE_STALLED] 10 hostile responses (10 evades) from zombie#1 over 700 server ticks without progress on collect_mob_drop; the reflex still protects the body; choose the next action.";
+
+test("a stalled hunt for the cow ends the gathering: no second collect_mob_drop, its detail keeps [HOSTILE_STALLED]", async () => {
+  const context = carriedBeefContext(4);
+  const { runtime } = context;
+  runtime.failNext.collect_mob_drop = { error: STALLED_HUNT, status: "failed" };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop"]);
+  assert.match(result.status === "failed" ? result.detail : "", /\[HOSTILE_STALLED\]/u);
+});
+
+test("a stalled hunt that got 1 beef ends the gathering: no second collect_mob_drop, its detail keeps [HOSTILE_STALLED]", async () => {
+  const context = carriedBeefContext(3);
+  const { runtime } = context;
+  // The stalled hunt brings one beef before it stalls: the bill (5) is still short.
+  runtime.failNext.collect_mob_drop = { error: STALLED_HUNT, status: "failed", effect: () => runtime.addItem("beef", 1) };
+  const result = await fetchFood(context, ["beef", 5]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop"]);
+  assert.equal(carried(runtime.snapshot.inventory, "beef"), 4);
+  assert.match(result.status === "failed" ? result.detail : "", /\[HOSTILE_STALLED\]/u);
+});
+
+test("a stalled hunt as the third interruption by one mob keeps its stall sentence, not the stopped one", async () => {
+  const context = carriedBeefContext(4);
+  const { runtime } = context;
+  const contact = "[HOSTILE_CONTACT] fight response for zombie#1 at 2,64,0 (2 blocks).";
+  context.hostileInterruptions.note(contact);
+  context.hostileInterruptions.note(contact);
+  runtime.failNext.collect_mob_drop = { error: STALLED_HUNT, status: "failed" };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /\[HOSTILE_STALLED\]/u);
+  assert.doesNotMatch(result.status === "failed" ? result.detail : "", /^stopped:/u);
+});
+
 test("a stalled fuel collect after the cow refusal is not taken for it", async () => {
   const context = carriedBeefContext(4);
   const { runtime } = context;
@@ -2583,6 +2621,17 @@ test("each wanted item the told stock holds and no seen chest does is looked for
   await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }, { item: "bread", count: 1 }] }, context);
   assert.ok(sent().some(([operation]) => operation === "inspect"), JSON.stringify(sent()));
 });
+
+for (const [tool, sent] of [["navigate", ["navigate"]], ["use_container", ["navigate", "use_container"]]] as const) {
+  test(`a spent hold at the ${tool} of the look into the warehouse ends the fetch with its words: nothing more is sent and the told stock stays`, async () => {
+    const { ayla, runtime, context } = toldWarehouse(false);
+    const error = "[HOSTILE_CONTACT] hide response for pillager#7: the 90-second hold ran out; the threat still prevents leaving cover.";
+    runtime.failNext[tool] = { error };
+    assert.deepEqual(await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context), { status: "failed", detail: error });
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), sent);
+    assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 8 }]);
+  });
+}
 
 test("a look that opens no chest keeps the told stock", async () => {
   const { ayla, runtime, context } = toldWarehouse(false);

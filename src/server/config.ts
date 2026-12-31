@@ -45,7 +45,7 @@ export interface HostOptions {
    * delay (the `--restart-*` flags below).
    */
   readonly restartRule?: RestartRule;
-  /** Rule `delays`: how the supervisor starts a killed runtime again (`--restart-delays-ms`, `--restart-attempts`, `--restart-reset-after-ms`). */
+  /** Rule `delays`: how the supervisor starts a killed runtime again (`--restart-delays-ms`, `--restart-attempts`, `--restart-reset-after-ms`; under both rules the last one also ends a row of reconnect tries). */
   readonly restart: RestartSettings;
   readonly botData: {
     readonly storage: BotDataStorage;

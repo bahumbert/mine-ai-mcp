@@ -7,7 +7,7 @@ import { armourPoints } from "../../../src/world/armour-points.ts";
 import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
-import { serverRemoved } from "./lava-pool-region.ts";
+import { serverRemoved } from "./cave-collection-shared.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Every parameter coordinate is translated once before actions or server witnesses use it. */

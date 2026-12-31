@@ -1,0 +1,132 @@
+template: ../../templates/flat-single-action.yaml
+name: dig-canopy-layer
+tags: [regression]
+description: >-
+  The site of dig-canopy-from-vines (run vg5, 2026-12-27) with the whole canopy layer as work, the leaves the vines hang from
+  included. The leaf over a curtain carries all its vines, so a bot that cuts it while it hangs there falls. The build must dig all
+  25 and the bot must keep its full health.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -12 -61 -12 12 -38 12 air"
+  # A ladder that lost its wall lies here as an item, and a bot that picks it up does not start with empty hands.
+  - "kill @e[type=item,x=-12,y=-61,z=-12,dx=24,dy=24,dz=24]"
+
+geometry:
+  # A stone floor: bare hands get no block from it, so the bot has nothing to pillar with.
+  - fill: { block: stone, from: [-12, -61, -12], to: [12, -61, 12] }
+  - setblock: { block: stone, at: [0, -60, 1] }
+  - fill: { block: stone, from: [1, -60, 1], to: [1, -59, 1] }
+  - fill: { block: "oak_leaves[persistent=true]", from: [0, -59, 0], to: [1, -59, 0] }
+  # The canopy the vines hang from.
+  - fill: { block: "jungle_leaves[persistent=true]", from: [-2, -46, -1], to: [2, -46, 3] }
+  # The vine curtains, top down: a hanging vine is held by the one above it.
+  # Column 0,0 stands on leaves.
+  - setblock: { block: "vine[up=true]", at: [0, -47, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -48, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -49, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -50, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -51, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -52, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -53, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -54, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -55, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -56, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -57, 0] }
+  - setblock: { block: "vine[up=true]", at: [0, -58, 0] }
+  # Column 1,1 stands on stone.
+  - setblock: { block: "vine[up=true]", at: [1, -47, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -48, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -49, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -50, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -51, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -52, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -53, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -54, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -55, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -56, 1] }
+  - setblock: { block: "vine[up=true]", at: [1, -57, 1] }
+  # Column -1,1 ends five blocks over the floor.
+  - setblock: { block: "vine[up=true]", at: [-1, -47, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -48, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -49, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -50, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -51, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -52, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -53, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -54, 1] }
+  - setblock: { block: "vine[up=true]", at: [-1, -55, 1] }
+  # Column -2,1 reaches the floor.
+  - setblock: { block: "vine[up=true]", at: [-2, -47, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -48, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -49, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -50, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -51, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -52, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -53, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -54, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -55, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -56, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -57, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -58, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -59, 1] }
+  - setblock: { block: "vine[up=true]", at: [-2, -60, 1] }
+
+players:
+  - name: Actor
+    pos: [-0.5, -60, 1.5]
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+params:
+  steps:
+    - call: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: -2, y: -46, z: -1, block_name: air }
+          - { x: -2, y: -46, z: 0, block_name: air }
+          - { x: -2, y: -46, z: 1, block_name: air }
+          - { x: -2, y: -46, z: 2, block_name: air }
+          - { x: -2, y: -46, z: 3, block_name: air }
+          - { x: -1, y: -46, z: -1, block_name: air }
+          - { x: -1, y: -46, z: 0, block_name: air }
+          - { x: -1, y: -46, z: 1, block_name: air }
+          - { x: -1, y: -46, z: 2, block_name: air }
+          - { x: -1, y: -46, z: 3, block_name: air }
+          - { x: 0, y: -46, z: -1, block_name: air }
+          - { x: 0, y: -46, z: 0, block_name: air }
+          - { x: 0, y: -46, z: 1, block_name: air }
+          - { x: 0, y: -46, z: 2, block_name: air }
+          - { x: 0, y: -46, z: 3, block_name: air }
+          - { x: 1, y: -46, z: -1, block_name: air }
+          - { x: 1, y: -46, z: 0, block_name: air }
+          - { x: 1, y: -46, z: 1, block_name: air }
+          - { x: 1, y: -46, z: 2, block_name: air }
+          - { x: 1, y: -46, z: 3, block_name: air }
+          - { x: 2, y: -46, z: -1, block_name: air }
+          - { x: 2, y: -46, z: 0, block_name: air }
+          - { x: 2, y: -46, z: 1, block_name: air }
+          - { x: 2, y: -46, z: 2, block_name: air }
+          - { x: 2, y: -46, z: 3, block_name: air }
+      expect: { status: succeeded }
+    # Five game seconds of rest: a body left hanging slides down, and its fall counts.
+    - waitServerTicks: 100
+
+goal:
+  kind: all
+  timeout: 400
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 20 }
+    - kind: blocksAt
+      block: air
+      positions: [[-2, -46, -1], [-2, -46, 0], [-2, -46, 1], [-2, -46, 2], [-2, -46, 3], [-1, -46, -1], [-1, -46, 0], [-1, -46, 1], [-1, -46, 2], [-1, -46, 3], [0, -46, -1], [0, -46, 0], [0, -46, 1], [0, -46, 2], [0, -46, 3], [1, -46, -1], [1, -46, 0], [1, -46, 1], [1, -46, 2], [1, -46, 3], [2, -46, -1], [2, -46, 0], [2, -46, 1], [2, -46, 2], [2, -46, 3]]

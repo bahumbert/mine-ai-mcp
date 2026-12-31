@@ -1,6 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
+import type { HeldStock } from "./gathering/chest-stock.ts";
 import type { MaterialCount } from "./building/blueprint.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
@@ -212,6 +213,12 @@ export interface ChatDecision {
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;
+  /**
+   * The second look on a real player's answer (spec 2026-12-27-fix-family-chat): "rewritten" when the answer was written
+   * again after the check found it unfit and the new one passed; "unchecked" when the check could not read it; "held" when
+   * still unfit, so nothing is said and no job taken. Absent: checked and sent as it was, or not checked at all.
+   */
+  readonly secondLook?: "rewritten" | "held" | "unchecked";
   /** Which of my open requests to the speaker their line answers (1-based as shown in `ChatInput.relations.requests`), and how. */
   readonly myRequest?: { readonly n: number; readonly answer: "agreed" | "refused" | "done" };
 }
@@ -267,6 +274,8 @@ export interface StepRecord {
   readonly sendAgain?: true;
   readonly unconfirmed?: true;
   readonly site?: string;
+  /** `SkillResult` `whole`: nothing of the step's work is left (a done step only); an own goal's end check reads it. */
+  readonly whole?: true;
   /** The skill the step ran (`trade`: the ask a step hint offered); not shown to the model. */
   readonly skill?: Step["skill"] | "trade";
   /** The trade hint a short fetch was given (`trade-step-hint.ts`): shown to the model after the detail, never part of it. */
@@ -317,6 +326,8 @@ export interface WorkInput {
   /** What a use gave this bot before, by animal (`shears gave white_wool`, `learnedClauses`): shown in the animals line only beside the `use_on` line (`offersUseOn`); empty or absent: none. */
   readonly animalLearned?: Readonly<Record<string, string>>;
   readonly combatStance?: CombatStanceView;
+  /** The words a homeless bot's house step says in the condition line (`no home: <words>`); absent: "no home" as today. */
+  readonly houseStep?: string;
   readonly persona: Persona;
   readonly objective: Objective;
   readonly snapshot: BotSnapshot;
@@ -520,6 +531,8 @@ export interface AskAnswerInput {
   readonly bag: BotSnapshot["inventory"];
   /** What the answering bot's own running objective lacks. */
   readonly lacks: readonly string[];
+  /** What its own near chests hold, less what its agreed trades keep: counted as carried in the answer. */
+  readonly stored: readonly HeldStock[];
   /** Its record of the asker, as the relations write it. */
   readonly opinion: string;
   /** How far the asker is, by sight or by the place on the ask. */
@@ -551,6 +564,8 @@ export interface Mind {
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
+  /** Chat tier: whether a work answer's line may be said (the family check); never rejects, no on a failed check or an aborted signal. */
+  mayBeSaid(persona: Persona, say: string, signal: AbortSignal): Promise<boolean>;
   /** Chat tier: whether a swap the reply is about to agree to is worth it to the character. */
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement>;
   /** Chat tier: whether an order the reply takes on is too risky for the character now, for this speaker. */
@@ -561,7 +576,7 @@ export interface Mind {
   next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision>;
   /** Whether a check model is set: with none, `checkOrder` is never asked (plan 2026-12-10-order-completion-a8 T37). */
   readonly checksOrders: boolean;
-  /** Check tier (action model): after an order's finished step, whether every part of the order is done; throws with no check model. */
+  /** Check tier (action model): after an order's finished step or an own goal's whole step, whether every part of the order or goal is done; throws with no check model. */
   checkOrder(input: OrderCheckInput, signal: AbortSignal): Promise<OrderCheckAnswer>;
   /** Goal tier (planner model): the next concrete objective towards the character's own goal. */
   chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective>;

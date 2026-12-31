@@ -5,8 +5,10 @@ import {
   type NothingLostReason,
   PILE_SCAN_RADIUS,
   itemsLostAtDeath,
+  nearestPileWithin,
   nothingLostReason,
   pileToRecover,
+  pilesToRecover,
 } from "./death-loss.js";
 
 const HERE = { x: 0, y: 64, z: 0 };
@@ -145,4 +147,58 @@ test("pileToRecover: beyond is the newest far pile, and none once a nearer older
 
 test("the pickup scan radius around one pile is 16 blocks", () => {
   assert.equal(PILE_SCAN_RADIUS, 16);
+});
+
+// Dirk's deaths (vg7f): 512 -1722 is the last, 505 -1734 lies 13.9 blocks from it (one pile), 473 -1746 another.
+const DIRK_FROM = at(500, 64, -1730);
+function dirkDeaths(lastCarried: DeathRecord["carried"]) {
+  const last = death({ observedAt: "t-3", position: at(512, 64, -1722), carried: lastCarried });
+  const middle = death({ observedAt: "t-2", position: at(505, 64, -1734) });
+  const first = death({ observedAt: "t-1", position: at(473, 64, -1746) });
+  return { last, middle, first, recent: [last, middle, first] };
+}
+
+test("pilesToRecover: a pile within 16 blocks of a newer one is dropped; the piles stay newest first", () => {
+  const { last, first, recent } = dirkDeaths([{ item: "a", count: 2 }]);
+  assert.deepEqual(pilesToRecover(last, recent, EMPTY, DIRK_FROM, "overworld"), [last, first]);
+});
+
+test("pilesToRecover: when the last death left no pile, its older neighbour is the kept one of the group", () => {
+  const { middle, first, recent, last } = dirkDeaths([]);
+  assert.deepEqual(pilesToRecover(last, recent, EMPTY, DIRK_FROM, "overworld"), [middle, first]);
+});
+
+test("pilesToRecover: a checked pile is absent, and the last death is absent when another dimension holds it", () => {
+  const { last, first, recent } = dirkDeaths([{ item: "a", count: 2 }]);
+  const checked = recent.map(death => death === first ? { ...death, pileChecked: true } : death);
+  assert.deepEqual(pilesToRecover(last, checked, EMPTY, DIRK_FROM, "overworld"), [last]);
+  assert.deepEqual(pilesToRecover(last, recent, EMPTY, DIRK_FROM, "the_nether"), []);
+});
+
+test("pilesToRecover: each side of the merge radius and of the trip limit; the last death has no limit", () => {
+  const last = death({ observedAt: "t-3", position: at(0) });
+  const pile = (observedAt: string, x: number) => death({ observedAt, position: at(x) });
+  const cases: [string, DeathRecord[], number[]][] = [
+    ["16 blocks from a newer pile joins it", [pile("t-2", 16)], [0]],
+    ["17 blocks is its own pile", [pile("t-2", 17)], [0, 17]],
+    ["only a kept pile absorbs", [pile("t-2", 14), pile("t-1", 28)], [0, 28]],
+    ["800 blocks from the bot is listed", [pile("t-2", 800)], [0, 800]],
+    ["801 is not", [pile("t-2", 801)], [0]],
+  ];
+  for (const [label, earlier, kept] of cases) {
+    assert.deepEqual(pilesToRecover(last, [last, ...earlier], EMPTY, HERE, "overworld").map(d => d.position.x), kept, label);
+  }
+  const far = death({ observedAt: "t-3", position: at(5000) });
+  assert.deepEqual(pilesToRecover(far, [far], EMPTY, HERE, "overworld").map(d => d.position.x), [5000], "the last death has no limit");
+});
+
+test("nearestPileWithin: the nearest pile within the scan radius of a point, else none", () => {
+  const { last, first } = dirkDeaths([{ item: "a", count: 2 }]);
+  const piles = [last, first];
+  assert.equal(nearestPileWithin(piles, at(510, 64, -1720)), last, "2.8 blocks from the last death");
+  assert.equal(nearestPileWithin(piles, at(473, 64, -1730)), first, "exactly 16 blocks from the earlier pile");
+  assert.equal(nearestPileWithin(piles, at(473, 64, -1729)), null, "17 blocks from the earlier pile");
+  const near = death({ observedAt: "t-near", position: at(0) });
+  const far = death({ observedAt: "t-far", position: at(20) });
+  assert.equal(nearestPileWithin([near, far], at(14)), far, "both within 16: the nearer, not the first");
 });

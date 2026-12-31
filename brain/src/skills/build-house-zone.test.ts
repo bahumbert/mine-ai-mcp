@@ -211,7 +211,7 @@ test("a taken spot near another's land is told without its coordinates, and the 
   const clash = botAtOrigin();
   clash.seedLand({ home: { x: 19, y: 64, z: 0 }, owner: "Ayla", seen: true });
   const plot = await detailOf(HOUSE, tom(clash));
-  assert.match(plot, /^the site of a small medieval house: its home plot would overlap #1 'home' \(owned by "Ayla"\)/u);
+  assert.match(plot, /^the site of a small medieval house: its home plot would overlap #1 "home" \(owned by "Ayla"\)/u);
   assert.doesNotMatch(plot, /x=0 y=64 z=2/u, plot);
   assert.match(plot, /at x=-62 y=64 z=\d+: build there with those coordinates/u, plot);
 
@@ -249,7 +249,7 @@ test("a taken spot beside the partner of a pending move who is away names a site
     const context = tom(runtime, { villageMove: { pendingMove: () => ({ partner: "Ayla", partnerOnline: false }) } as never });
     const detail = await detailOf(HOUSE, context);
     // At 19 only the home plots clash; at 5 the spot is on their house's area.
-    assert.match(detail, /(its home plot would overlap|overlaps protected area) #1 'home' \(owned by "Ayla"\)/u, detail);
+    assert.match(detail, /(its home plot would overlap|overlaps protected area) #1 "home" \(owned by "Ayla"\)/u, detail);
     assert.doesNotMatch(detail, /60 free blocks/u, detail);
     const at = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail);
     assert.ok(at, detail);
@@ -343,7 +343,7 @@ test("a home plot that would overlap another's seen land names the nearest door 
   const runtime = botAtOrigin();
   runtime.seedLand({ home: { x: 19, y: 64, z: 0 }, owner: "Ayla", seen: true });
   const detail = await detailOf(ASKED, tom(runtime));
-  assert.match(detail, /its home plot would overlap #1 'home' \(owned by "Ayla"\)/u);
+  assert.match(detail, /its home plot would overlap #1 "home" \(owned by "Ayla"\)/u);
   assert.ok(detail.endsWith(`; ${KEPT} 63 blocks west, at x=-62 y=64 z=0: build there with those coordinates, or ask whoever asked you`), detail);
   await assertStarts({ ...ASKED, x: -62 }, tom(runtime));
 });

@@ -1,14 +1,15 @@
 /** What navigate reads of a destination's cells: standable ground, a column's surface, the shore near a watery target. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { canOccupyWater, cellsWithin, isSafeSupport, liveBlockReader, standsOnDryGround, standsOnDryGroundThroughDoors, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
+import { canOccupyWater, cellsWithin, holdsCentredBody, liveBlockReader, standsOnDryGround, standsOnDryGroundThroughDoors, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
 import { tagsOf } from "../../world/block-tags.js";
 
 /** How far below a target to look for ground when refusing it, so the refusal can name the height instead. */
 const GROUND_SEARCH_DEPTH = 64;
 
 function supported(bot: Bot, feet: BlockPosition): boolean {
-  return isSafeSupport(liveBlockReader(bot)(feet.x, feet.y - 1, feet.z));
+  const read = liveBlockReader(bot);
+  return holdsCentredBody(read(feet.x, feet.y - 1, feet.z), read(feet.x, feet.y, feet.z));
 }
 
 /** Feet and head clear and dry, and something solid to stand on, as routes judge it. Unloaded cells are not standable. */
@@ -150,7 +151,7 @@ function nearestShoreOnRing(bot: Bot, target: { x: number; z: number }, radius: 
 /** The highest standable feet cell at or below the target in its column, if one is loaded. */
 export function groundBelow(bot: Bot, target: { x: number; y: number; z: number }): number | null {
   for (let y = target.y; y >= target.y - GROUND_SEARCH_DEPTH; y -= 1) {
-    if (standable(bot, new Vec3(target.x, y, target.z))) return y;
+    if (standsOnDryGroundThroughDoors(liveBlockReader(bot), { x: target.x, y, z: target.z })) return y;
   }
   return null;
 }

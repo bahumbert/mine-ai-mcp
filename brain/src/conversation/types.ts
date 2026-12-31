@@ -35,8 +35,10 @@ export interface ControllerDeps {
    * that finds it false is skipped; a deliberate one that may wait is queued for its slot and does not ask.
    */
   readonly modelFree: () => boolean;
-  /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a gist does not wait. */
+  /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a bot's own turn only polls {@link modelFree}. */
   readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean>;
+  /** The brain's shutdown: ends a talk's summary that waits in line or runs. */
+  readonly shutdown?: AbortSignal;
   /** Blocks (Manhattan) talk carries: the Localized Chat range, else the staying distance. */
   readonly talkRange: number;
   /** Milliseconds between two looks of a waiting deliberate opening; default `OPEN_POLL_MS` of the controller (1 000). */

@@ -21,6 +21,7 @@ import {
   whenFailed,
   whenHealthy,
   whenReported,
+  whenStartRetryArmed,
   type FakeSupervised,
 } from "../test-support/supervised-runtime.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -316,11 +317,6 @@ const mcpListCall = (url: string, id: number) =>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
   });
-/**
- * After a failed start-up, wait for `starting` before the clock moves: the retry's timer is set only once the incident
- * is written (`failing` until then). Call only once the failure is decided (suite red 2026-12-24).
- */
-const whenStartRetryArmed = async (url: string) => { while ((await stateOf(url)) !== "starting") await nextTurn(); };
 const restartsOf = async (url: string) => (await (await fetch(`${url}/diagnostics/runtime`)).json()).restarts;
 /** The restart decision of the rule `window` for the failure `/health` shows: the `restart` of its `runtime_failure` incident row. */
 async function decisionOf(status: { runtime: { failure: { incident: { artifact: { path: string } } } } }): Promise<unknown> {

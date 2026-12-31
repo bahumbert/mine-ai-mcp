@@ -7,7 +7,9 @@ import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { tookGround } from "../chat-place.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
+import { saidText } from "../said-text.ts";
 import { farmLand, farmMember, homeUnplotted, leftByMove, ownerWords, workedFarmPlots, type LandPlot } from "../land/farm-land.ts";
+import { isPosition, POSITION } from "../land/plot-said.ts";
 import { plotName, plotsNamed } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
@@ -33,9 +35,6 @@ export const WALK_RANGE = 8;
 export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
 /** The same clause when the far text is about the land: a farm goes beside the land, which a home-only bot has as its home plot. */
 export const FARM_LAND_WORKS = "a farm is made beside your land, never elsewhere";
-/** A `beside` that is a position: "x z" or "x y z"; the last number read is z. */
-const POSITION = /^(-?\d+)[ ,]+(?:-?\d+[ ,]+)?(-?\d+)$/u;
-
 /** What a step that would make a farm, or take a plot up, is answered with no crop. */
 export const NEEDS_CROP = "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)";
 
@@ -79,10 +78,8 @@ export async function keptFarmsText(
   return `you keep ${KNOWN_FARMS} farms in mind: tend those: ${named}; farm with "beside" one's position and no "side" to tend it`;
 }
 
-/** Whether a `beside` is a position ("x z" or "x y z", as a farm's detail gives it) rather than a plot's name. */
-export function isPosition(beside: string): boolean {
-  return POSITION.test(beside);
-}
+// A position `beside` (`isPosition`, `POSITION`) is read in `land/plot-said.ts` with the pen's; farm-take-up re-exports it.
+export { isPosition };
 
 /** The farms as the texts list them: `<crop> farm around x y z`, joined by commas. */
 function farmList(farms: readonly KnownFarm[]): string {
@@ -259,7 +256,7 @@ export function namedFarm(context: Pick<SkillContext, "self" | "farms" | "home">
 
 /** The refusal of a position with a side that names a farm (`farm`, led by whose it is): the step that tends it, and what a new farm's place takes. */
 function tendAdvice(beside: string, farm: string, how: string, plotText: string): SkillResult {
-  return { status: "failed", detail: `"${beside}" is ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
+  return { status: "failed", detail: `${saidText(beside, 96)} is ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
 }
 
 /**

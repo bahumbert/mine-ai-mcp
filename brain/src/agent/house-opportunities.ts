@@ -166,7 +166,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
 }
 
 /** The bag less what trades are owed (`freeInventory`). */
-const freeBag = (source: OpportunitySource, inventory: BotSnapshot["inventory"]): BotSnapshot["inventory"] => freeInventory(inventory, source.owed?.() ?? []);
+export const freeBag = (source: OpportunitySource, inventory: BotSnapshot["inventory"]): BotSnapshot["inventory"] => freeInventory(inventory, source.owed?.() ?? []);
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
 async function chestFor(source: OpportunitySource, snapshot: BotSnapshot): Promise<ChestFacts | null> {
@@ -222,7 +222,7 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
  * (`digAt`; not while `moving`: the house then goes beside the partner). None when no starter is shipped for
  * the family.
  */
-async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null, moving: boolean): Promise<StarterFacts | null> {
+export async function starterFacts(source: OpportunitySource, snapshot: BotSnapshot, at: Position | null, moving: boolean): Promise<StarterFacts | null> {
   const template = starterFor(styleOrDefault(source.style).family);
   if (template === undefined) return null;
   const site = at === null ? chooseSite(snapshot.position, null) : siteAt(at, null);
@@ -278,7 +278,7 @@ function moveFacts({ memory, self }: OpportunitySource, dimension: string): Move
 /** Whether the pending move keeps a house of the bot's own untold (`hiddenByMove`), judged from `dimension`. */
 type Untold = (house: Parameters<typeof hiddenByMove>[2]) => boolean;
 
-function untoldByMove(source: OpportunitySource, dimension: string): Untold {
+export function untoldByMove(source: OpportunitySource, dimension: string): Untold {
   const move = source.village?.pendingMove?.();
   return (house) => hiddenByMove(move, moveFacts(source, dimension), house);
 }

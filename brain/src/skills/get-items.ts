@@ -1,9 +1,11 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
 import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
+import type { ActOutcome } from "../body.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
 import { claimStock, stillLent } from "../gathering/claim-chests.ts";
-import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn,nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { stalledRequest } from "../gathering/gather-action.ts";
 import { takeAtStop } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
@@ -84,7 +86,7 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   }
   // A player's yes names no chest: what it lends is looked for in their claim, when the chests known here are short.
   const claim = await claimStock(context, loans, items, stock, before.position);
-  if (claim.cut !== undefined) return context.signal.aborted ? { status: "stopped" } : bodyTakenFetch(claim.cut.error);
+  if (claim.cut !== undefined) return context.signal.aborted ? { status: "stopped" } : endedLook(claim.cut);
   stock = [...stock, ...claim.rows];
   // The grants read now: each stop and the note are planned from what the grant rows and the loans allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || loans.size === 0 ? new Map<string, number>() : loanGrantsLeft(context.runtime, self, loans);
@@ -104,8 +106,13 @@ function ledBy(notes: readonly string[], result: SkillResult): SkillResult {
   return notes.length === 0 || result.status === "stopped" ? result : { ...result, detail: `${notes.join("; ")}; ${result.detail}` };
 }
 
-/** The end of a fetch whose look into chests was cut by a reflex or an event. */
-function bodyTakenFetch(error: string | null): SkillResult {
+/** Whether a look into chests before the fetch ends the step: it was cut by a reflex or an event, or it spent a hold (the next order would meet it again). */
+const endsFetch = ({ status, error }: ActOutcome): boolean => status === "cancelled" || stalledRequest(error ?? undefined);
+
+/** The end of a fetch whose look into chests {@link endsFetch}. */
+function endedLook({ error }: ActOutcome): SkillResult {
+  // A spent hold says its own words, as one met at a chest stop.
+  if (error !== null && stalledRequest(error)) return { status: "failed", detail: error };
   return { status: "failed", detail: `${error ?? "cancelled"} (the body was taken: a reflex or an event cut it short; send get_items again when it is over)` };
 }
 
@@ -127,20 +134,20 @@ function toldOnly(shared: WarehouseNote, stock: readonly HeldStock[], names: rea
 
 /**
  * Walks to the warehouse and opens its chests, so that what they hold is known: the chest round then takes from them, and
- * what they show is told as the stock. Null to go on, else the step's end (stopped, or the body was taken).
+ * what they show is told as the stock. Null to go on, else the step's end (stopped, the body was taken, or a spent hold).
  */
 async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dimension: string): Promise<SkillResult | null> {
   const why = "Look in the village warehouse for what I need.";
   const walk = await context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status === "cancelled") return bodyTakenFetch(walk.error);
+  if (endsFetch(walk)) return endedLook(walk);
   if (walk.status !== "succeeded") return null;
   const chests = await warehouseChests(context.runtime, shared);
   let seen = chests.length === 0;
   for (const { x, y, z } of chests) {
     const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, why, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (opened.status === "cancelled") return bodyTakenFetch(opened.error);
+    if (endsFetch(opened)) return endedLook(opened);
     seen ||= opened.status === "succeeded";
   }
   // With no chest opened it saw nothing: the stock it was told stays.
@@ -182,10 +189,16 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
     return stop;
   }), await stockStops(context, before, chests.stock.length > 0, shared));
   if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
+  const took = taking.clauses.map((clause) => `${clause}; `).join("");
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
+  // A spent hold at a chest: the next leg or source would be refused the same way, so the fetch fails here, not as a refused source (plan 2026-12-28-fix-repeated-holds Task 2).
+  if (taking.held !== undefined && !await stillCarrying(context, targets)) {
+    const failed: SkillResult = { status: "failed", detail: `${took}${taking.held}` };
+    // A fetch for its own items wears what it gained, failed or not (as the gather's result below).
+    return purpose === undefined ? wearGained(context, before, failed) : failed;
+  }
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, chests, targets));
-  const took = taking.clauses.map((clause) => `${clause}; `).join("");
   // What was taken leads the detail and the chest left behind ends it, whatever else the step says between.
   const told = (result: SkillResult, away = ""): SkillResult => result.status === "stopped" ? result : { ...result, detail: `${took}${result.detail}${away}${note}` };
   // A fetch for a purpose leaves wearing to its caller; a fetch for its own items wears what it gained, done or failed (plan 2026-12-13-l6fix-armour T4).
@@ -356,14 +369,17 @@ async function fetchFrom(context: SkillContext, source: FoodSource, missing: num
   return fetchItems(context, items, { ...options, walksBack: false, foodLoop: true });
 }
 
-/** The walk to where the species was last seen (the open floor there, as a `go_to` of its place); null when it arrived. A walk that fails refuses that source. */
+/** The walk to where the species was last seen (the open floor there, as a `go_to` of its place); null when it arrived. A walk that fails refuses that source, except a spent hold (`stalledRequest`), which ends the fetch. */
 async function walkToKeptPlace(context: SkillContext, source: FoodSource): Promise<SkillResult | null> {
   const at = source.at!;
   context.heading?.({ x: at.x, z: at.z });
   try {
     const walked = await goTo(context, { skill: "go_to", x: Math.floor(at.x), z: Math.floor(at.z) }, `Walk to where the ${source.mob} was last seen.`, { startNote: false });
     if (walked.status === "stopped") return walked;
-    return walked.status === "failed" ? { status: "failed", sourceFailure: true, detail: `could not walk to where the ${source.mob} was last seen: ${walked.detail}` } : null;
+    if (walked.status !== "failed") return null;
+    const detail = `could not walk to where the ${source.mob} was last seen: ${walked.detail}`;
+    // A spent hold is no refusal of this place: the next source would be sent the same order (plan 2026-12-28-fix-repeated-holds Task 2).
+    return stalledRequest(walked.detail) ? { status: "failed", detail } : { status: "failed", sourceFailure: true, detail };
   } finally {
     context.heading?.(null);
   }

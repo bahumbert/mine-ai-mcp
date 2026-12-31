@@ -1,0 +1,83 @@
+template: ../../templates/flat-single-action.yaml
+
+name: bridge-tip-over-lake
+tags: [reliability]
+description: >-
+  Stand on the tip of a floating stone bridge twelve blocks over a lake, with one boat and no blocks, and walk to a
+  mound beyond the lake that is higher than the bridge. The route from the tip finds no way on; the bot must fall
+  into the water beside the tip, take the boat from the water, cross, and climb the steps of the far shore.
+
+# Task 9 of plan 2026-12-26-l7-find-words-a2, the fall-then-boat from a perch over deep water. Expected red on the code
+# before it: "no shore at the water's level" (the launch search finds no bank within 12 blocks of where the deep water starts).
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -4 -62 -8 40 -25 8 air"
+
+geometry:
+  # The floor under the lake and the far shore.
+  - fill: { block: stone, from: [ -4, -62, -8 ], to: [ 40, -61, 8 ] }
+  # The lake: deep open water, eight blocks of it under the surface at -53, twenty-three long and eleven wide.
+  - fill: { block: water, from: [ 0, -60, -5 ], to: [ 22, -53, 5 ] }
+  # The bridge: a floating strip four long over the lake's west end, joined to nothing (no cliff, no bank).
+  - fill: { block: stone, from: [ 0, -42, 0 ], to: [ 3, -42, 0 ] }
+  # The far shore: steps rising one block each from the water's top at x 23 (one block up from the water, as a player
+  # climbs out; two blocks up held a swimmer in the water in the perch scene's bank) to x 37, then the mound's top.
+  - fill: { block: stone, from: [ 23, -60, -4 ], to: [ 23, -53, 4 ] }
+  - fill: { block: stone, from: [ 24, -60, -4 ], to: [ 24, -52, 4 ] }
+  - fill: { block: stone, from: [ 25, -60, -4 ], to: [ 25, -51, 4 ] }
+  - fill: { block: stone, from: [ 26, -60, -4 ], to: [ 26, -50, 4 ] }
+  - fill: { block: stone, from: [ 27, -60, -4 ], to: [ 27, -49, 4 ] }
+  - fill: { block: stone, from: [ 28, -60, -4 ], to: [ 28, -48, 4 ] }
+  - fill: { block: stone, from: [ 29, -60, -4 ], to: [ 29, -47, 4 ] }
+  - fill: { block: stone, from: [ 30, -60, -4 ], to: [ 30, -46, 4 ] }
+  - fill: { block: stone, from: [ 31, -60, -4 ], to: [ 31, -45, 4 ] }
+  - fill: { block: stone, from: [ 32, -60, -4 ], to: [ 32, -44, 4 ] }
+  - fill: { block: stone, from: [ 33, -60, -4 ], to: [ 33, -43, 4 ] }
+  - fill: { block: stone, from: [ 34, -60, -4 ], to: [ 34, -42, 4 ] }
+  - fill: { block: stone, from: [ 35, -60, -4 ], to: [ 35, -41, 4 ] }
+  - fill: { block: stone, from: [ 36, -60, -4 ], to: [ 36, -40, 4 ] }
+  - fill: { block: stone, from: [ 37, -60, -4 ], to: [ 37, -39, 4 ] }
+
+players:
+  - name: BridgeBot
+    pos: [ 2.5, -41, 0.5 ]
+    inventory:
+      - item: oak_boat
+        count: 1
+
+tick:
+  - "gamemode spectator @a[name=!BridgeBot,gamemode=!spectator]"
+
+params:
+  action: navigate
+  input:
+    x: 37
+    y: -37
+    z: 0
+    range: 2
+    dig: false
+    scaffold: false
+
+goal:
+  kind: all
+  timeout: 240
+  goals:
+    - kind: reach
+      who: BridgeBot
+      pos: [ 37.5, -37, 0.5 ]
+      radius: 3.0
+    - kind: health
+      who: BridgeBot
+      health: 20
+    - kind: completion
+      who: BridgeBot

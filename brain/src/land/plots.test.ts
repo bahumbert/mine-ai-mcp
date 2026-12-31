@@ -344,6 +344,25 @@ test("an unknown name is refused with the plots the land has and the room line; 
   assert.ok("refused" in third && third.refused.startsWith('you have no "pen 3" on this land, only home, pen 1, pen 2; '), JSON.stringify(third));
 });
 
+test("a refused beside keeps its quotes escaped and its line whole, and a name with a line break still names its plot", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN, pens: [{ x: 18, y: 64, z: 0 }] });
+  const quoted = await findPlot(contextFor(runtime), "farm", { beside: '#1 "a"\nb' }, firstSpot);
+  assert.ok("refused" in quoted && quoted.refused.startsWith('you have no "#1 \\"a\\" b" on this land, only home, pen; '), JSON.stringify(quoted));
+  const nowhere = new FakeRuntime();
+  nowhere.seedLand({ home: ORIGIN });
+  nowhere.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
+  assert.deepEqual(await findPlot(contextFor(nowhere), "farm", { beside: "home\n" }, firstSpot), { refused: "no room for a farm beside your home" });
+  assert.deepEqual(await findPlot(contextFor(nowhere), "farm", { beside: "home\n", side: "north" }, firstSpot), { refused: "no room for a farm north of your home" });
+});
+
+test("a refused beside is cut at 96 characters, so the closing quote follows the 96th", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN, pens: [{ x: 18, y: 64, z: 0 }] });
+  const long = await findPlot(contextFor(runtime), "farm", { beside: "a".repeat(97) }, firstSpot);
+  assert.ok("refused" in long && long.refused.startsWith(`you have no "${"a".repeat(96)}" on this land, `), JSON.stringify(long));
+});
+
 test("side alone or beside alone with no room: the refusal names what was asked", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: ORIGIN });
@@ -429,7 +448,7 @@ test("no room touching the land when every spot is taken", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: ORIGIN });
   runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
-  assert.deepEqual(await findPlot(contextFor(runtime), "farm", {}, firstSpot), { refused: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there" });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", {}, firstSpot), { refused: "no room for a farm touching your land: no farm can be made beside your land for now" });
 });
 
 test("a farm or a pen with no land is refused until a house is built", async () => {

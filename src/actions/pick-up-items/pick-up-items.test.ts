@@ -12,6 +12,7 @@ import { ITEM_GONE_SETTLE_TICKS } from "../../world/item-pickup.js";
 import { AGE_PACKET_TICKS, MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createPickUpItemsAction } from "./pick-up-items.js";
+import type { RequestEvidence } from "../../session/request.js";
 
 for (const cause of ["whole take", "silent removal", "partial take then silent removal"] as const) {
   test(`pickup reports ${cause} with only confirmed collector evidence`, async (t) => {
@@ -484,6 +485,60 @@ test("a nothing-lost nether death does not block a reachable earlier pile in the
   await assertNothingLeft(scene);
 });
 
+test("a recovery at a chosen pile's x and z goes to that pile, not to the newest death", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const chosen = scene.action.begin({ center: { x: 74, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({});
+  const result = await scene.clock.settle(chosen, 6_000);
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.equal(scene.calls.navigations, 1);
+  assert.deepEqual(result.pickup.center, { x: 64, y: 64, z: 0 }, "the scan is centred on the pile, not on the point");
+  assert.equal(result.pickup.radius, 16);
+  assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(560_000).toISOString(), outcome: "collected" }]);
+  assert.deepEqual(result.pickup.recovery?.position, { x: 64, y: 64, z: 0 });
+  assert.deepEqual(result.pickup.gainedByItem, { stone: 64 });
+  await assertNothingLeft(scene);
+});
+
+test("a chosen point with no retained pile within 16 blocks is refused NOTHING_LOST before any walk", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  const result = await scene.clock.settle(scene.action.begin({ center: { x: 200, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({}), 100);
+  assert.equal("error" in result ? result.error : "", "[NOTHING_LOST] No pile of yours that can still be recovered lies within 16 blocks of 200 64 0; omit x, y and z to let recovery choose the pile.");
+  assert.equal(scene.calls.navigations, 0);
+  assert.doesNotThrow(() => scene.action.resultSchema.parse(result));
+  await assertNothingLeft(scene);
+});
+
+test("a chosen pile already looked for is refused with a next step, and the bare call still answers for the newest death", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const chosen = () => scene.action.begin({ center: { x: 64, y: 64, z: 0 }, radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({});
+  const first = await scene.clock.settle(chosen(), 6_000);
+  assert.equal(first.status, "succeeded", "error" in first ? first.error : "");
+  const again = await scene.clock.settle(chosen(), 100);
+  assert.equal("error" in again ? again.error : "", "[NOTHING_LOST] No pile of yours that can still be recovered lies within 16 blocks of 64 64 0; omit x, y and z to let recovery choose the pile.");
+  assert.equal(scene.calls.navigations, 1, "the refusal walks nowhere");
+  const bare = await scene.clock.settle(scene.start(), 6_000);
+  assert.match("error" in bare ? bare.error : "", /^\[NOTHING_LOST\] You lost nothing at your death at 32 64 0/u);
+  assert.equal(scene.calls.navigations, 1, "the bare call is refused too, with no walk");
+  await assertNothingLeft(scene);
+});
+
 test("a filtered recovery marks no visit, so the other stacks of the pile are still offered", async (t) => {
   const scene = recoveryScene(t, 20);
   using _timers = scene.clock.install();
@@ -533,4 +588,22 @@ test("a cancel landing during a pickup turn ends it before the next drop", async
   await assert.rejects(clock.settle(run({ signal: cancel.signal }), 6_000), /cancelled during the turn/);
   const { currentTargetId } = read!().checkpoint as { currentTargetId: number | null };
   assert.equal(currentTargetId, null, "no drop was selected after the cancel");
+});
+
+for (const rate of [20, 10]) test(`the published objective counts the items collected: 0 before, minus the collected count after (${rate} tps)`, async (t) => {
+  const { bot, clock, entities } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate } });
+  using _timers = clock.install();
+  bot.entity.position.set(3, 64, 0);
+  entities.spawn({ name: "item", position: new Vec3(3, 64, 0), item: { name: "gold_ingot", count: 1 }, pickupDelayTicks: 0 });
+  const action = createPickUpItemsAction(bot, { navigate: async () => (
+    { status: "stopped", reason: "item removed", elapsedMs: 0 }) } as never, temporaryBotData({ closeAfter: t }), createDiscardedItems());
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = action.begin({ radius: 8, recoverDeathItems: false }, lifetime.signal, (read) => { observed.read = read; });
+  const before = observed.read!().objective;
+  const result = await clock.settle(run({}), 6_000);
+  assert.equal(result.pickup.sightings[0]?.outcome, "collected");
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
 });

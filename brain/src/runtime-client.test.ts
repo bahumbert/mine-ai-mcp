@@ -7,6 +7,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { CHEST_GRANTS_CAPABILITY, parseChestAccessRequest } from "#src/actions/chest-access/contract.ts";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
+import { SurvivalPolicyState } from "#src/survival/state/survival-policy.ts";
+import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { privateContainers } from "./chest-facts.ts";
 import { readOwnStock } from "./relations/own-chests.ts";
@@ -175,6 +177,12 @@ import path from "node:path";
 
 /** A runtime over a stub client, as the bot Ayla: every test here names her, the rows and areas it reads are hers. */
 const runtimeOver = (client: ToolClient, reopen?: () => Promise<ToolClient>): McpBotRuntime => McpBotRuntime.over(client, "Ayla", reopen);
+
+/** The danger read that `status()` runs beside `view_status` (danger-places.ts, once per 10 s): not a frontier read, so these counts leave it out. */
+const isDangerRead = (sql: string): boolean => sql.includes("'player_death'") && sql.includes("'survival_outcome'");
+/** The SQL of a `query_bot_data` request, or "" for any other call. */
+const sqlOf = (input: { readonly name: string; readonly arguments?: unknown }): string =>
+  input.name === "query_bot_data" ? String((input.arguments as { sql?: unknown } | undefined)?.sql ?? "") : "";
 
 test("fight history merges paged events with startup rows without losing chat", async () => {
   const encounter = { response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18 };
@@ -439,8 +447,9 @@ test("mobWhereabouts, nameFacts and nearestBiome send their own lists and read t
   assert.deepEqual((requests.at(-1)!.arguments as Record<string, unknown>).names, ["plains"]);
   requests.length = 0;
   assert.deepEqual(await runtime.nearestBiome("mushroom_fields", { x: 15, y: 64, z: 8 }), { x: 24, z: 8, distance: 9 });
-  assert.deepEqual(requests.map(({ name }) => name), ["view_status", "query_bot_data"]);
-  assert.match(String((requests[1]!.arguments as Record<string, unknown>).sql), /frontier_chunk_biomes[\s\S]*mushroom_fields/u);
+  const frontier = requests.filter((input) => !isDangerRead(sqlOf(input)));
+  assert.deepEqual(frontier.map(({ name }) => name), ["view_status", "query_bot_data"]);
+  assert.match(String((frontier[1]!.arguments as Record<string, unknown>).sql), /frontier_chunk_biomes[\s\S]*mushroom_fields/u);
 });
 
 test("drop sources preserve planted seeds, wild sources and replies from an older runtime", async () => {
@@ -1022,6 +1031,7 @@ test("sameDimensionSql strips minecraft: on both sides and refuses a value that 
 function heldStatusClient(): ToolClient & { readonly names: string[]; readonly held: { resolve(): void; reject(error: Error): void }[] } {
   const names: string[] = [];
   const held: { resolve(): void; reject(error: Error): void }[] = [];
+  // `names` lists the frontier calls only: the danger read is left out (isDangerRead).
   const situation = { position: { x: 0, y: 64, z: 0 }, dimension: "the_nether", vitals: { health: 20, food: 20 }, inventory: { stacks: [] }, nearby: { players: [] } };
   const status = { structuredContent: { response: { format: "json", data: { result: { situation } } } } };
   const rows = { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows: [] } } } } } };
@@ -1029,7 +1039,7 @@ function heldStatusClient(): ToolClient & { readonly names: string[]; readonly h
     names,
     held,
     callTool: async (call) => {
-      names.push(call.name);
+      if (!isDangerRead(sqlOf(call))) names.push(call.name);
       if (call.name !== "view_status") return rows;
       return await new Promise<typeof status>((resolve, reject) => held.push({ resolve: () => resolve(status), reject }));
     },
@@ -1146,6 +1156,14 @@ test("setReportOpenSky sends navigation.report_open_sky with the revision it rea
     assert.equal(client.calls[0]!.arguments.expected_revision, revision);
     assert.deepEqual(client.calls[0]!.arguments.changes, { navigation: { report_open_sky: on } });
   }
+});
+
+test("status reads the kept food of the runtime's own policy snapshot", async () => {
+  const state = new SurvivalPolicyState(createFakeBot().bot);
+  const keep = [{ item: "bread", count: 5 }];
+  await state.edit({ operation: "set", expected_revision: state.snapshot().revision, changes: { food: { keep } }, lifetime: { kind: "session" }, reason: "owed" });
+  const status = await runtimeOver(statusClient({}, state.snapshot())).status();
+  assert.deepEqual(status.policy?.foodKept, keep);
 });
 
 test("status reads coverExit and the policy's reportOpenSky (plan 2026-11-07-p4-05a-shelter T9a)", async () => {
@@ -1306,7 +1324,7 @@ test("status projects the combat defaults, the standing combat overrides and whe
     recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 36, evade_clear_range: 16, evade_cover_range: 8,
   };
   const navigationDefaults = { scaffold_blocks: [], hostile_avoidance_multiplier: 1, bucket_fall_save: true, bucket_drops: true, dig_straight_down: true, report_open_sky: false };
-  const foodDefaults = { raw: { allow: "emergency_only", hunger_at_most: 6, health_below: 10 } };
+  const foodDefaults = { raw: { allow: "emergency_only", hunger_at_most: 6, health_below: 18 } };
   const overrides = [
     { path: "combat.hide", value: "when_exposed", lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
     { path: "combat.terrain.dig", value: false, lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
@@ -1525,8 +1543,9 @@ test("waterAlong reuses a supplied dimension and reads status once when omitted"
     });
     assert.deepEqual(await runtime.waterAlong(ORIGIN, FAR, dimension), { chunks: 3, share: 0.75 });
     assert.equal(calls.filter((name) => name === "view_status").length, reads, `status reads with dimension ${dimension}`);
-    assert.equal(world.queries.length, 1);
-    assert.ok(world.queries[0]?.includes(`= '${bare}'`), world.queries[0]);
+    const frontier = world.queries.filter((sql) => !isDangerRead(sql));
+    assert.equal(frontier.length, 1);
+    assert.ok(frontier[0]?.includes(`= '${bare}'`), frontier[0]);
   }
 });
 
@@ -1540,8 +1559,9 @@ test("the six frontier-map queries ask the dimension the bot is in, never a lite
     await runtime.unseenAlong(ORIGIN, FAR);
     await runtime.nearestLand(ORIGIN);
     await runtime.chunkWater(ORIGIN);
-    assert.equal(client.queries.length, 6, dimension);
-    for (const sql of client.queries) {
+    const frontier = client.queries.filter((sql) => !isDangerRead(sql));
+    assert.equal(frontier.length, 6, dimension);
+    for (const sql of frontier) {
       const asksIt = sql.includes(`replace(c.dimension, 'minecraft:', '') = '${bare}'`) || sql.includes(`replace(dimension, 'minecraft:', '') = '${bare}'`);
       assert.ok(asksIt, `${dimension}: ${sql}`);
       if (bare !== "overworld") assert.doesNotMatch(sql, /overworld/u, sql);

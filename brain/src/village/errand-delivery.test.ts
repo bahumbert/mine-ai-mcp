@@ -6,6 +6,7 @@ import test from "node:test";
 import type { Step } from "../actions.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import type { SkillContext } from "../skills.ts";
+import { atNextDeposit } from "../testing-containers.ts";
 import { errandClose, errandInput } from "./errand.ts";
 import { errandOf, give, LOG, MIN, type ErrandSetup } from "./errand-fixtures.test.ts";
 import { handOver, type GiveStep } from "./errand-hand-over.ts";
@@ -172,11 +173,16 @@ test("a toss another player took leaves nothing at the asker's feet: the errand'
 
 const CHEST = { x: 2, y: 64, z: 2 } as const;
 
+/** The next deposit moves `put` logs out of Theo's bag and answers so; the look before it goes through. */
+const deposits = (e: ReturnType<typeof errandOf>, put: number): void => atNextDeposit(e.runtime, () => {
+  e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: put }] } }, effect: () => e.runtime.addItem(LOG, -put) };
+});
+
 /** Ayla has a chest at {@link CHEST}; a deposit moves `put` logs out of Theo's bag, and his data shows the chest after it. */
 function withChest(carried: number, put: number, setup: ErrandSetup = {}) {
   const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
   const e = errandOf(4, carried, { ...setup, peer: { chestFor: async () => CHEST, ...setup.peer }, options: { chestBoard } });
-  e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: put }] } }, effect: () => e.runtime.addItem(LOG, -put) };
+  deposits(e, put);
   const query = e.runtime.queryBotData.bind(e.runtime);
   e.runtime.queryBotData = async (sql) => sql.includes("FROM observed_containers")
     ? [[e.runtime.snapshot.dimension, "chest", 27, JSON.stringify([{ slot: 0, item: LOG, count: put }]), "2026-12-28T03:00:00.000Z"]]
@@ -281,7 +287,7 @@ test("goods put in two of the asker's chests are each named where they lie", asy
   const e = withChest(4, 2, { peer: { chestFor: async () => chests.shift() ?? null } });
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] }, { status: "failed", error: MOVING, dropped: [] });
   await e.send(give(4));
-  e.runtime.succeedNext.use_container = { result: { container: { transfers: [{ item: LOG, transferred: 1 }] } }, effect: () => e.runtime.addItem(LOG, -1) };
+  deposits(e, 1);
   await e.send(give(2));
   assert.match(openNeedText(e.need()!, e.clock.now(), "overworld"), /3 spruce_log came \(2 spruce_log of it put in your chest at 2 64 2 and 1 spruce_log in your chest at 20 64 2\), 1 spruce_log still missing/u);
 });
@@ -311,9 +317,11 @@ test("goods that uncounted deposits may hold are named in each chest, while the 
   assert.equal(ayla.told.at(-1), `"Dirk" may have put ${where}: those deposits were not counted, so nobody has seen whether they are there.`);
 });
 
-/** The next deposit moves `count` logs out of the bag, and neither it nor any look at the chest gets an answer. */
-function uncounted(e: ReturnType<typeof withChest>, count: number): void {
-  e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -count); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; } };
+/** The next deposit moves `count` logs out of the bag, and neither it nor any look at the chest after it gets an answer; `then` runs as it settles. */
+function uncounted(e: ReturnType<typeof withChest>, count: number, then?: () => void): void {
+  atNextDeposit(e.runtime, () => {
+    e.runtime.failNext.use_container = { error: "[CONTAINER_COUNT_UNCONFIRMED] x", effect: () => { e.runtime.addItem(LOG, -count); e.runtime.failures.use_container = "[CONTAINER_UNANSWERED] x"; then?.(); } };
+  });
 }
 
 // Near, the asker was tossed at once and moved; far, it is out of sight: either way no other toss follows.
@@ -340,9 +348,7 @@ for (const { asker, near, tosses } of [{ asker: "who keeps walking", near: true,
 test("a deposit nobody counted for a need that ended meanwhile names no more to give", async () => {
   const e = withChest(4, 4);
   e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
-  uncounted(e, 4);
-  const deposit = e.runtime.failNext.use_container!;
-  e.runtime.failNext.use_container = { ...deposit, effect: () => { deposit.effect?.(); e.board.endNeed("n1", "cancelled"); } };
+  uncounted(e, 4, () => e.board.endNeed("n1", "cancelled"));
   const result = await e.send(give(4));
   assert.match(detailOf(result), /they may be in "Ayla"'s chest at 2 64 2: give no more of those, and say "done"\.$/u);
   assert.deepEqual(e.goodsRows(), [], "not goods known to be left or stored");
@@ -360,8 +366,9 @@ test("a deposit nobody counted of part of the need leaves the rest owed", async 
 test("a deposit cut with the bag emptied books nothing: the need stays", async () => {
   const e = withChest(4, 4);
   e.runtime.dropOutcomes.push({ status: "failed", error: MOVING, dropped: [] });
-  e.runtime.failNext.use_container = { error: "cancelled", status: "cancelled", effect: () => { e.runtime.snapshot = { ...e.runtime.snapshot, inventory: [] }; } };
+  atNextDeposit(e.runtime, () => { e.runtime.failNext.use_container = { error: "cancelled", status: "cancelled", effect: () => { e.runtime.snapshot = { ...e.runtime.snapshot, inventory: [] }; } }; });
   const result = await e.send(give(4));
+  assert.deepEqual(e.tools(), ["drop_item", "use_container", "use_container"], "the look went through, the deposit was cut");
   assert.doesNotMatch(detailOf(result), /in their chest/u);
   assert.deepEqual(e.need()?.taken, []);
 });
@@ -374,7 +381,7 @@ test("what a trade owes another stays out of the asker's chest", async () => {
   }] }));
   e.runtime.snapshot = { ...e.runtime.snapshot, players: [{ username: "Ayla", position: null }] };
   await e.send(give(4));
-  const deposit = e.runtime.submitted.find((call) => call.tool === "use_container");
+  const deposit = e.runtime.submitted.find((call) => call.tool === "use_container" && call.input.operation === "deposit");
   assert.deepEqual((deposit?.input as { items?: unknown } | undefined)?.items, [{ item_name: LOG, count: 2 }]);
 });
 

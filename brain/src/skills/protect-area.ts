@@ -9,6 +9,7 @@ import { protectPlot, releasePlot } from "../land/reserve.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
+import { saidText } from "../said-text.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { unfinishedHiddenFromSkill } from "../village/move-hides.ts";
 import { isReplacedFromSkill } from "../village/replaced-warehouse.ts";
@@ -48,7 +49,7 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   }
   return {
     status: "done",
-    detail: `protected ${step.player}'s home as #${reserved.plot.regionId} '${step.label}' (a plot around ${cell.x} ${cell.y} ${cell.z}): I will not dig or place blocks there`,
+    detail: `protected ${step.player}'s home as #${reserved.plot.regionId} ${saidText(step.label, 80)} (a plot around ${cell.x} ${cell.y} ${cell.z}): I will not dig or place blocks there`,
   };
 }
 

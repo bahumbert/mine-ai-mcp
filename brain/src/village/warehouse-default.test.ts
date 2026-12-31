@@ -166,7 +166,9 @@ const PLAIN_STEP = `({"skill":"store_items","items":[{"item":"granite"}]})`;
 async function refusedDrop(ready: boolean): Promise<string> {
   const { ayla } = warehouseMember({ ready });
   const { runtime, controller } = ayla;
-  runtime.snapshot = { ...runtime.snapshot, dimension: DIM, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }] };
+  // A full bag: a refused drop with slots free only says how many are free.
+  const bag = [...Array.from({ length: 35 }, () => ({ name: "cobblestone", count: 64 })), { name: "granite", count: 20 }];
+  runtime.snapshot = { ...runtime.snapshot, dimension: DIM, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: bag };
   runtime.containers = [HOME_CHEST];
   const needed = () => new Set(["cobblestone"]);
   const context = contextFor(runtime, { self: "Ayla", needed, home: () => homeAt(AYLA_DOOR), areas: ayla.memory.areas, villageMove: controller });

@@ -397,8 +397,8 @@ function tomOutsideBlocking(owner: string): FakeRuntime {
 
 const TOO_CLOSE_CASES = [
   // The bot's model reads it: "your" is the bot, so the home is named by its player.
-  { name: "the bot's own plot: names Tom's home and that plot, and protects nothing", owner: "Ayla", detail: "Tom's home is too close to #1 'Ayla's home' (yours) for a plot of its own: nothing was protected, tell Tom so" },
-  { name: "another owner's plot: names that plot and its owner, and protects nothing", owner: "Bob", detail: "Tom's home is too close to #1 'Bob's home' (owned by Bob) for a plot of its own: nothing was protected, tell Tom so" },
+  { name: "the bot's own plot: names Tom's home and that plot, and protects nothing", owner: "Ayla", detail: "Tom's home is too close to #1 \"Ayla's home\" (yours) for a plot of its own: nothing was protected, tell Tom so" },
+  { name: "another owner's plot: names that plot and its owner, and protects nothing", owner: "Bob", detail: "Tom's home is too close to #1 \"Bob's home\" (owned by Bob) for a plot of its own: nothing was protected, tell Tom so" },
 ];
 
 for (const row of TOO_CLOSE_CASES) {
@@ -409,6 +409,13 @@ for (const row of TOO_CLOSE_CASES) {
     assert.equal(runtime.areas.length, 1, "no plot is stored");
   });
 }
+
+test("protect_area's success detail quotes the label as #id \"label\" and keeps the player bare (plan 2026-12-27-fix-steering-text Task 2b)", async () => {
+  const runtime = withTomInView(new FakeRuntime());
+  const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's \"big\" home" }, aylaContext(runtime));
+  assert.equal(result.status, "done");
+  assert.equal(result.detail, "protected Tom's home as #1 \"Tom's \\\"big\\\" home\" (a plot around 10 64 -4): I will not dig or place blocks there");
+});
 
 test("protect_area for Tom refused by the land limit names the store's refusal", async () => {
   const runtime = withTomInView(new FakeRuntime());

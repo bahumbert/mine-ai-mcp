@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { zip } from "../test-support/zip.js";
-import { extractBlockDrops } from "./block-drops-extract.js";
+import { extractBlockDrops, tableDrops } from "./block-drops-extract.js";
 
 const SILK = { condition: "minecraft:match_tool", predicate: { predicates: { "minecraft:enchantments": [{ enchantments: "minecraft:silk_touch", levels: { min: 1 } }] } } };
 const SHEARS = { condition: "minecraft:match_tool", predicate: { items: "minecraft:shears" } };
@@ -92,6 +92,33 @@ test("the most of an item is over the whole table: pools add up in one state of 
   assert.deepEqual(most("wheat"), { wheat: 1, wheat_seeds: 4 }, "the lone seed is what an unripe one gives instead of wheat");
   assert.deepEqual(most("sweet_berry_bush"), { sweet_berries: 3 }, "one bush is of one age");
   assert.deepEqual(most("sack"), { nugget: 6 });
+});
+
+test("a set_count that can give nothing scales the drop's chance by the share of draws that give one, at no fortune", () => {
+  const counted = (count: unknown, add = false) => ({ rolls: 1, entries: [{ ...item("drop"), functions: [{ function: "minecraft:set_count", count, add }] }] });
+  const binomial = (n: number, p: number) => ({ type: "minecraft:binomial", n, p });
+  const uniform = (min: number, max: number) => ({ type: "minecraft:uniform", min, max });
+  const drops = extractBlockDrops(zip({
+    ...table("mushroom_block", [counted(uniform(-6, 2))]),
+    ...table("dead_bush", [counted(uniform(0, 2))]),
+    ...table("chorus_plant", [counted(uniform(0, 1))]),
+    ...table("boundary_at_one", [counted(uniform(1, 3))]),
+    ...table("above_one", [counted(uniform(2, 4))]),
+    ...table("stem", [{ rolls: 1, entries: [{ ...item("drop"), functions: [{ function: "minecraft:set_count", count: binomial(3, 0.06666667), add: false }, { function: "minecraft:set_count", count: binomial(3, 0.53333336), add: false }] }] }]),
+    ...table("added", [counted(uniform(-6, 2), true)]),
+  }));
+  assert.equal(drops.mushroom_block![0]!.chance, 0.222222, "2 of the 9 counts from -6 to 2 give one");
+  assert.equal(drops.dead_bush![0]!.chance, 0.666667, "2 of the 3 counts from 0 to 2");
+  assert.equal(drops.chorus_plant![0]!.chance, 0.5, "1 of the 2 counts from 0 to 1");
+  assert.equal(drops.boundary_at_one![0]!.chance, 1, "a count never under 1 keeps the chance");
+  assert.equal(drops.above_one![0]!.chance, 1, "a count from 2 up keeps the chance");
+  assert.equal(drops.stem![0]!.chance, 0.89837, "the largest binomial share of its conditional counts: 1 - (1 - 0.53333336)^3");
+  assert.equal(drops.added![0]!.chance, 1, "a count added to a drop is no share of draws");
+});
+
+test("a mob's loot table keeps the chance of a set_count that can give nothing: the share is the block extractor's option", () => {
+  const mob = JSON.stringify({ type: "minecraft:entity", pools: [{ rolls: 1, entries: [{ type: "minecraft:item", name: "minecraft:bone", functions: [{ function: "minecraft:set_count", count: { type: "minecraft:uniform", min: -6, max: 2 } }] }] }] });
+  assert.equal(tableDrops(mob)[0]!.chance, 1);
 });
 
 test("a block with an empty table drops nothing, and entity tables are not blocks", () => {

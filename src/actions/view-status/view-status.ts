@@ -32,6 +32,7 @@ import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
 import { SIGHTING_LEAD, describePlaces } from "../../world/mob-sightings.js";
+import { pickupTotalsOf } from "../../world/pickup-totals.js";
 import { unloadedSightings } from "./status-sightings.js";
 import { readDragonClouds } from "../../world/dragon-hazards.js";
 import {
@@ -110,6 +111,7 @@ export async function observeLiveSituation(
     },
     ...conditionFacts,
     ...(sightings.length > 0 ? { sightings } : {}),
+    ...pickedUpFacts(bot),
     mobility: observeMobility(bot),
     clock: {
       timeOfDay: snapshot.timeOfDay,
@@ -146,6 +148,12 @@ export async function observeLiveSituation(
     nearby: observeNearby(bot, fightMargin(), combatContext),
     endFight: observeEndFight(bot),
   };
+}
+
+/** This connection's pickup totals, when the runtime keeps them (absent otherwise). */
+function pickedUpFacts(bot: Bot): Pick<LiveSituation, "pickedUp"> {
+  const pickedUp = pickupTotalsOf(bot)?.read();
+  return pickedUp ? { pickedUp } : {};
 }
 
 /** Loaded End fight entities only: the dragons, the crystals and the breath clouds. */

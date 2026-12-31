@@ -7,7 +7,6 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { DEFAULT_MAXIMUM_DROP } from "../navigation/mineflayer/movement-policy.js";
 import { type MineflayerBlock, blockClass } from "../navigation/mineflayer/world.js";
 import type { BuildRequest, CellKeys } from "../navigation/processes/building/build-process.js";
 import { itemTagsOf } from "../world/item-tags.js";
@@ -159,6 +158,20 @@ function sceneOnHarness(options: StructureWorldOptions, position: Vec3): Structu
 }
 
 /**
+ * The cell a goal's revision asks for first: the lowest, then the nearest to `from`. The revision's own
+ * order does not decide it, so a reordered revision of the same cells reaches the same cell.
+ */
+function lowestNearestCell(revision: string, from: Vec3): { x: number; y: number; z: number } {
+  const cells = [...revision.matchAll(/(-?\d+),(-?\d+),(-?\d+)/g)].map((m) => ({
+    x: Number(m[1]),
+    y: Number(m[2]),
+    z: Number(m[3]),
+  }));
+  const distance = (cell: { x: number; z: number }) => (cell.x - from.x) ** 2 + (cell.z - from.z) ** 2;
+  return cells.reduce((best, cell) => (cell.y < best.y || (cell.y === best.y && distance(cell) < distance(best)) ? cell : best));
+}
+
+/**
  * A stone floor at y 63 under air, a bot standing at `feet`, and the log of what the physics did. The bot is the
  * shared fake's (`fake-bot/`, returned as `harness`): real blocks of the version, placed in their default state with
  * the placement states on top.
@@ -178,13 +191,13 @@ export function structureWorld(options: StructureWorldOptions = {}) {
     canSeeDig: () => true,
     movements: (protectedCells) => {
       protectedSets.push(protectedCells);
-      // The real policy's longest dry fall: a build reads it to judge a dig under its feet.
-      return { maximumDrop: DEFAULT_MAXIMUM_DROP } as never;
+      return {} as never;
     },
     route: async ({ goal, movements, onArrival, onCalculationFailure, signal }) => {
       routeCalls.push({ movements, isWorkRoute: onArrival !== undefined });
-      // Arrive next to whatever the goal asks for first: two blocks toward the
-      // origin side of it. Then let the process work there and, if it asks to
+      // Arrive next to whatever the goal asks for first (the lowest cell, then
+      // the nearest; the revision's own order does not decide it): two blocks
+      // toward the origin side of it. Then let the process work there and, if it asks to
       // continue, walk on to the next thing the revised goal names.
       for (let legs = 0; legs < 64; legs += 1) {
         const position = bot.entity.position;
@@ -205,8 +218,8 @@ export function structureWorld(options: StructureWorldOptions = {}) {
           if (decision.kind === "completed") return { status: "completed", elapsedMs: 0 };
           continue;
         }
-        const target = /(-?\d+),(-?\d+),(-?\d+)/.exec(resolved.revision)!;
-        bot.entity.position = new Vec3(Number(target[1]) - 2 + 0.5, 64, Number(target[3]) + 0.5);
+        const target = lowestNearestCell(resolved.revision, position);
+        bot.entity.position = new Vec3(target.x - 2 + 0.5, 64, target.z + 0.5);
         const decision = onArrival ? await onArrival({ signal: undefined } as never) : { kind: "completed" };
         if (decision.kind === "completed") return { status: "completed", elapsedMs: 0 };
       }

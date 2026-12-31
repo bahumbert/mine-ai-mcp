@@ -10,7 +10,9 @@ import { nearOthersZone } from "../land/plots.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { siteBox } from "./house-site.ts";
+import { DIG_ROLE } from "./blueprint.ts";
 import { planTemplate, siteAt, styleOrDefault } from "./plan.ts";
+import { houseStands } from "./house-standing.ts";
 import { classicTemplate, starterFor } from "./templates.ts";
 import { HomeSurvey, SURVEY_CACHE_MS, homeHere, homeSites, type HomeSite } from "./site-survey.ts";
 
@@ -34,6 +36,14 @@ const style = styleOrDefault(undefined);
 /** The box of the style family's starter at `door`, facing away from `toward` as `build` plans it (north when none). */
 const starterBoxAt = (door: Position, toward: Position | null) => siteBox(planTemplate(starterFor(style.family)!, siteAt(door, toward)));
 const doorOf = (site: HomeSite) => [site.door.x, site.door.y, site.door.z];
+
+/** A built house at `door`: the north-facing starter's walls at both heights, filled with cobblestone. */
+function buildHouseAt(runtime: FakeRuntime, door: Position): void {
+  const plan = planTemplate(starterFor(style.family)!, siteAt(door, null), {}, {}, [], { door: false, sign: false });
+  for (const cell of plan.cells) {
+    if (cell.role !== DIG_ROLE && (cell.y === door.y || cell.y === door.y + 1)) runtime.world.set(`${cell.x},${cell.y},${cell.z}`, "cobblestone");
+  }
+}
 
 test("sites rank by explored bad neighbours, then flatness, trees and distance; a wet site is last", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
@@ -119,6 +129,30 @@ test("a site is dropped when its 9 x 9 starter plot overlaps a home plot: 14 blo
   // What the home hint reads, through the runtime's protected regions.
   runtime.protectedRegions = async () => [homeAt(15)];
   assert.deepEqual((await new HomeSurvey(() => {}).sites(runtime, runtime.snapshot, style, "self")).sites.map(doorOf), [[8, 64, 5]]);
+});
+
+test("a spot with a house on it is no site: with a house at the first of three rows, homeSites returns the other two", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  for (let x = 1; x <= 3; x += 1) seedChunk(data, { x, z: 0 });
+  const runtime = surveyRuntime(data);
+  assert.deepEqual((await homeSites(runtime, runtime.snapshot, [], style, "self")).map(doorOf), [[24, 64, 5], [40, 64, 5], [56, 64, 5]], "no house: the three rows");
+  buildHouseAt(runtime, { x: 24, y: 64, z: 5 });
+  assert.deepEqual((await homeSites(runtime, runtime.snapshot, [], style, "self")).map(doorOf), [[40, 64, 5], [56, 64, 5]]);
+});
+
+test("a house that appears after a cached read is marked, and the next read names another spot", async (t) => {
+  using _timers = createFakeClock({ mode: "mocked" }).install();
+  const data = temporaryBotData({ closeAfter: t });
+  for (let x = 1; x <= 3; x += 1) seedChunk(data, { x, z: 0 });
+  const runtime = surveyRuntime(data);
+  const survey = new HomeSurvey(() => {});
+  assert.deepEqual((await survey.sites(runtime, runtime.snapshot, style, "self")).sites.map(doorOf), [[24, 64, 5], [40, 64, 5], [56, 64, 5]]);
+  const door = { x: 24, y: 64, z: 5 };
+  buildHouseAt(runtime, door);
+  assert.equal(await houseStands(runtime, runtime.snapshot.dimension, door), true, "the house is seen and marked");
+  const after = (await survey.sites(runtime, runtime.snapshot, style, "self")).sites.map(doorOf);
+  assert.equal(after.some((site) => site[0] === door.x && site[2] === door.z), false, "the house's spot is no longer named");
+  assert.deepEqual(after, [[40, 64, 5], [56, 64, 5]], "only the two other seeded rows remain");
 });
 
 test("among equally dry, flat and treeless ground the nearer chunk comes first", async (t) => {

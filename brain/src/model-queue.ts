@@ -210,8 +210,6 @@ export class ModelQueue {
         const index = this.held.indexOf(waiter);
         if (index >= 0) this.held.splice(index, 1);
         this.changed();
-        // A held bot chat call that leaves can be the only one a skippable call waits for (`freeFor`).
-        this.notifyFreed();
         reject(signal.reason);
       };
       signal.addEventListener("abort", onAbort, { once: true });
@@ -272,7 +270,7 @@ export class ModelQueue {
   }
 
   /**
-   * Whether `agentId` may start a model call that can be skipped (an opening, a gist). With the bot chat cap on: fewer
+   * Whether `agentId` may start a model call that can be skipped (an opening). With the bot chat cap on: fewer
    * than `chatSlots` bot chat calls run and no chat call is held (spec 2026-12-23-chat-lane D4; the call then waits for
    * the first to end, ahead of work). Else with the slots known: a slot is idle; with them unknown (spec 2026-10-18
    * "Model use") none of its own calls in flight.
@@ -367,7 +365,7 @@ export class ModelQueue {
     this.changed();
   }
 
-  /** Lets every waiter of `whenFree`, `freeWithin` look again at its condition. */
+  /** Lets every waiter of `whenFree` look again at its condition. */
   private notifyFreed(): void {
     for (const onFree of [...this.freed]) onFree();
   }

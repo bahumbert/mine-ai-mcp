@@ -51,10 +51,8 @@ import {
   type Navigate,
 } from "../../index.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { Position3 } from "../../world/world.js";
-import type { CellKeys } from "../../mineflayer/movement-policy.js";
-import { liveBlockReader } from "../../mineflayer/world.js";
-import { breakWouldHurtByFall, standsOverDropOnlyOn } from "../../world/body-support.js";
+import type { Position3, WorldView } from "../../world/world.js";
+import { DEFAULT_MAXIMUM_DROP, type CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { coveredOnEverySide } from "./covered-cell.js";
@@ -71,6 +69,11 @@ import { blockRangeOf, eyeOver, withinBlockReach } from "./build-reach.js";
 import { watchWalk } from "./build-walk-watch.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
+
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { anyRegionAt } from "../../../world/protected-regions.js";
+import { hangsOnClimbable, isClimbable } from "../../world/block-geometry.js";
+import { breakWouldHurtByFall, digDropsBodyBesideFloor, standsOverDropOnlyOn } from "../../world/body-support.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { boundsOf, enclosesBot, feetOf, keyOf } from "./build-enclosure.js";
@@ -185,6 +188,19 @@ export function carriedCounts(bot: Bot): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of bot.inventory.items()) counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
   return counts;
+}
+
+/**
+ * Whether a body hanging at `standing` is carried by the block at `target`: its own vine or ladder, or one above it in
+ * the same unbroken column, up to the block the column hangs from. Digging it would drop the body (run vg5).
+ */
+function carriesHangingBody(bot: Bot, target: BlockPosition, standing: Position3): boolean {
+  const x = Math.floor(standing.x), y = Math.floor(standing.y + 1e-6), z = Math.floor(standing.z);
+  if (target.x !== x || target.z !== z || target.y < y) return false;
+  const read = liveBlockReader(bot);
+  if (!hangsOnClimbable(read(x, y - 1, z), read(x, y, z))) return false;
+  for (let at = y; at < Math.max(target.y, y + 1); at += 1) if (!isClimbable(read(x, at, z))) return false;
+  return true;
 }
 
 /**
@@ -391,24 +407,42 @@ export class BuildTargeting {
     // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
     if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
     if (kind !== "diggable") return true;
-    // Never the block that holds the body up over a drop: it is dug from another stance, or stays.
-    const world = { blockAt: liveBlockReader(this.bot) };
-    if (breakWouldHurtByFall(world, standing, cell.position, this.movements.maximumDrop)) return false;
-    return !this.#cutsTheWayBack(world, cell, standing) && this.request.canSeeDig(cell.position, standing);
+    const read = liveBlockReader(this.bot);
+    // Never the block that holds the body up over a fall that would kill it: it is dug from another stance, or stays.
+    if (breakWouldHurtByFall({ blockAt: read }, standing, cell.position, this.#survivedDrop())) return false;
+    if (this.#cutsTheWayBack({ blockAt: read }, cell, standing) || carriesHangingBody(this.bot, cell.position, standing)) return false;
+    // A floor beside to stand on instead is not asked of the scaffold's take-down: a dig refused there for that leaves the
+    // bot on a roof (plan 2026-12-27, Task 4 "Why").
+    const refusesDig = this.mode !== "scaffold" &&
+      digDropsBodyBesideFloor(standing, cell.position, DEFAULT_MAXIMUM_DROP, read, (at) => this.mayDig(at));
+    return !refusesDig && this.request.canSeeDig(cell.position, standing);
   }
 
-  /** A take-down keeps the way back: carried only by the build's own scaffold over a drop, the body digs none of it. */
+  /** The longest fall the body lives through: the game takes one health for each block fallen past the safe drop. */
+  #survivedDrop(): number {
+    return this.bot.health + DEFAULT_MAXIMUM_DROP - 1;
+  }
+
+  /** A take-down keeps the way back: carried only by the build's own scaffold over a fatal drop, the body digs none of it. */
   #cutsTheWayBack(world: Parameters<typeof standsOverDropOnlyOn>[0], cell: BuildCell, standing: Position3): boolean {
     const takingDown = this.request.takingDown;
     if (!takingDown?.cells.has(keyOf(cell.position))) return false;
     const own = (at: BlockPosition) => takingDown.placed.has(keyOf(at));
-    return standsOverDropOnlyOn(world, standing, own, this.movements.maximumDrop, this.bot.entity.position.y);
+    return standsOverDropOnlyOn(world, standing, own, this.#survivedDrop(), this.bot.entity.position.y);
   }
 
   #movements: MovementPolicy | undefined;
   /** The policy of this attempt's work in reach, made at its first use. */
   get movements(): MovementPolicy {
     return (this.#movements ??= this.request.movements(this.protectedCells));
+  }
+
+  /** Whether the build may dig `cell`: no region of anyone's holds it, and the movement policy does not prohibit its break. */
+  private mayDig(cell: BlockPosition): boolean {
+    if (anyRegionAt(this.bot, cell) !== null) return false;
+    const read = liveBlockReader(this.bot);
+    const world: WorldView = { blockAt: read, revision: 0, subscribe: () => () => {} };
+    return this.movements.evaluateBreak(read(cell.x, cell.y, cell.z), cell, world).decision.kind !== "prohibited";
   }
 
   wrong(): readonly BuildCell[] {
@@ -498,8 +532,9 @@ export class BuildTargeting {
     };
   }
 
+  /** The targets as one set: the same cells in any order, so a reorder as the bot moves is not a new build. */
   identity(): string {
-    return this.targets().map((target) => keyOf(target.position)).join("|");
+    return this.targets().map((target) => keyOf(target.position)).sort((a, b) => a - b).join("|");
   }
 
   result(status: BuildResult["status"], reason: string | null, routeStop = false): BuildResult {

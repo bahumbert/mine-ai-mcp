@@ -1,6 +1,7 @@
 // The checks a trade decision passes before it becomes a trade: ids, what I carry, limits, room for what I get.
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
+import { carriedRows } from "../inventory-room.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { DEFAULT_STACK, stackSizeOf } from "./item-ids.ts";
@@ -118,17 +119,30 @@ function slotsFor(inventory: BotSnapshot["inventory"], { item, count }: ItemCoun
   return Math.ceil(Math.max(0, count - space) / stack);
 }
 
+/**
+ * The carried rows a give of `count` empties whole: its item's rows are taken from the largest down, and a row the give only
+ * part-empties frees no slot (a give of 10 out of a row of 32 frees none).
+ */
+function slotsEmptiedBy(inventory: BotSnapshot["inventory"], item: string, count: number): number {
+  let left = count;
+  let emptied = 0;
+  for (const { count: rowCount } of carriedRows(inventory).filter((stack) => stack.name === item).sort((a, b) => b.count - a.count)) {
+    if (rowCount > left) break;
+    left -= rowCount;
+    emptied += 1;
+  }
+  return emptied;
+}
+
 /** Slots the inventory needs for what I fetch from my chests to give, then for what I get, against the free ones (plus those the give empties). */
 function whatIsWrongWithRoom(i: CheckInput): string | null {
   const { inventory } = i.snapshot;
   const toFetch = i.decision.give.map(({ item, count }) => ({ item, count: Math.max(0, count - carriedOf(inventory, item) - (i.givenOutside?.get(item) ?? 0)) }));
   const fetchSlots = toFetch.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
-  const empty = INVENTORY_SLOTS - inventory.length;
+  const empty = INVENTORY_SLOTS - carriedRows(inventory).length;
   if (fetchSlots > empty) return `there is no room in your inventory to fetch what you give from your chest: it needs ${fetchSlots} free slots and you have ${empty}`;
   let freed = 0;
-  for (const { item, count } of i.decision.give) {
-    if (count >= carriedOf(inventory, item)) freed += inventory.filter((s) => s.name === item).length;
-  }
+  for (const { item, count } of i.decision.give) freed += slotsEmptiedBy(inventory, item, count - (i.givenOutside?.get(item) ?? 0));
   const needed = i.decision.get.reduce((sum, entry) => sum + slotsFor(inventory, entry), 0);
   const free = empty + freed;
   return needed > free ? `there is no room in your inventory for what you get: it needs ${needed} free slots and you have ${free}` : null;

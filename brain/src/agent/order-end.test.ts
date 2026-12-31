@@ -9,7 +9,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import { LlmMind } from "../llm-mind.ts";
 import type { Objective, StepRecord } from "../mind.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "../order-end-check.ts";
-import { FakeRuntime, testPersona } from "../testing.ts";
+import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { applyBuilds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { ScriptedModel, scriptedMind } from "../testing-model.ts";
 import type { AgentOptions } from "./agent-options.ts";
@@ -19,17 +19,19 @@ import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtur
 import { newWork, type Work } from "./work.ts";
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
+/** The carried sign a small home's claim is written on, so the house is finished (its `whole` step). */
+const SIGN = [{ name: "oak_sign", count: 1, families: ["sign"] }] as const;
 type ObjectiveEvent = Extract<BrainEvent, { readonly kind: "objective" }>;
 const finishedEvents = (events: readonly BrainEvent[]): ObjectiveEvent[] => events.filter((event): event is ObjectiveEvent => event.kind === "objective" && event.event === "finished");
 
 /** The agent over a mind with a check model: its models are scripted by the test. */
-function checkedAgent(scope: Scope, runtime: FakeRuntime, options: Partial<AgentOptions> = {}) {
+function checkedAgent(scope: Scope, runtime: FakeRuntime, options: Partial<AgentOptions> = {}, persona: Parameters<typeof journaledAgent>[2] = {}) {
   const tiers = scriptedMind();
   const check = new ScriptedModel("check");
   const mind = new LlmMind({ chat: tiers.chat, action: tiers.action, planner: tiers.planner, check });
   const logs: string[] = [];
-  const agent = journaledAgent(scope, runtime, {}, { mind, log: (line) => logs.push(line), ...options });
-  return { agent: agent.agent, events: agent.events, chat: tiers.chat, action: tiers.action, planner: tiers.planner, check, logs };
+  const agent = journaledAgent(scope, runtime, persona, { mind, log: (line) => logs.push(line), ...options });
+  return { agent: agent.agent, events: agent.events, chat: tiers.chat, action: tiers.action, planner: tiers.planner, check, logs, mind };
 }
 
 test("a check that says finished ends the order with the steps that ended done, and the next order is taken without another work call", onClock(async (clock, scope) => {
@@ -196,6 +198,83 @@ test("a step that went on is closed by a whole step of the same skill with anoth
   assert.equal(finishedEvents(events)[0]?.outcome, "done");
 }));
 
+// T3 (plan 2026-12-26-l7-goal-end).
+test("an own goal's whole step is checked: finished ends the goal, and the goal tier plans the next one with no work call between", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  const { events, planner, action, check, mind } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "level the ground" }, { objective: "rest a while" });
+  const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, ...SIGN] };
+  runtime.placesSigns();
+  mind.signLines = async () => [];
+  const patch = { step: { skill: "build", structure: "house", size: "small" } };
+  action.reply(zone, patch);
+  check.reply({ finished: true });
+  await clockUntil(clock, () => check.requests.length === 1);
+  await clockUntil(clock, () => planner.requests.length === 2);
+  assert.equal(action.requests.length, 2, "no work call after the check's finished, and none before the next goal is planned");
+  assert.deepEqual(finishedEvents(events).map(({ text, outcome }) => [text, outcome]), [["level the ground", "done"]]);
+  assert.equal(check.requests.length, 1, "asked once, after the whole step");
+}));
+
+test("an own goal's whole step checked as goes on: not asked again for it, the work call decides next, and the model's own done ends the goal at once", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  const { events, planner, action, check, mind } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "level the ground" });
+  const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, ...SIGN] };
+  runtime.placesSigns();
+  mind.signLines = async () => [];
+  const patch = { step: { skill: "build", structure: "house", size: "small" } };
+  action.reply(zone, patch, { done: "the ground is level" });
+  check.reply({ finished: false });
+  await clockUntil(clock, () => check.requests.length === 1);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 1, "not asked again for the step it said goes on about");
+  assert.equal(action.requests.length, 3, "the work call takes the step after the check's goes on");
+  assert.equal(finishedEvents(events)[0]?.detail, "the ground is level");
+}));
+
+// T1 (plan 2026-12-27-l7-live-findings): a finished levelling is preparation, so an own goal ending in one is not checked.
+test("an own goal whose last step is a finished levelling is not checked: the work call decides the next step", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "clear a flat space to start my cottage" });
+  // Nothing to move in the zone: the levelling ends done, with no part left and no `whole`.
+  action.reply({ step: { skill: "level_area", around: "Tom", radius: 16 } }, { done: "the ground is level" });
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 0, "a levelling never ends the goal: no check is asked");
+  assert.equal(action.requests.length, 2, "the work call after the levelling decides");
+  assert.equal(finishedEvents(events)[0]?.detail, "the ground is level");
+}));
+
+// T1 (plan 2026-12-27-l7-live-findings): a levelling that answers "already level" again and again is no check's to end; the loop rule ends it.
+test("an own goal whose levelling is already level each time ends by the loop rule, and no check is asked", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { events, planner, action, check } = checkedAgent(scope, runtime, {}, { goal: "build yourself a base" });
+  planner.reply({ objective: "level the ground" });
+  const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+  action.reply(zone, zone, zone, zone, zone, zone);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 0, "no check is asked for a levelling");
+  assert.equal(finishedEvents(events)[0]?.ended, "loop", "the loop rule ends it: three levellings that changed nothing");
+  assert.equal(action.requests.length, 4, "the work call takes each step until the rule ends the goal");
+}));
+
+// T1 control: a player's order is checked after a finished levelling too, the check does not ask for `whole` of an order.
+test("a player's order whose last step is a finished levelling is checked", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "level the ground around me" }, { say: "Done, Steve!" });
+  action.reply({ step: { skill: "level_area", around: "Tom", radius: 16 } }, { done: "the ground is level" });
+  check.reply({ finished: true });
+  await clock.settle(agent.handle(say("Steve", "level the ground around me")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, 1, "the order's check is asked after its levelling");
+}));
+
 /** The agent harness of the situation tests, over a mind with a check model; the action model is `tiers.action`. */
 function situationHarness(clock: ReturnType<typeof createFakeClock>) {
   const tiers = scriptedMind();
@@ -258,8 +337,8 @@ const done: StepRecord = { step: "collect 2 dirt", outcome: "done", detail: "col
 const badReply = async (): Promise<OrderCheckAnswer> => { throw new Error("[LLM_BAD_REPLY] check: nope"); };
 
 /** A mind that answers from `reply`, or rejects, and counts its asks. */
-function stubHost(reply: (input: OrderCheckInput, signal: AbortSignal) => Promise<OrderCheckAnswer>, checksOrders = true) {
-  const work = newWork(order);
+function stubHost(reply: (input: OrderCheckInput, signal: AbortSignal) => Promise<OrderCheckAnswer>, checksOrders = true, objective: Objective = order) {
+  const work = newWork(objective);
   work.steps.push(done);
   const stack: Work[] = [work];
   const asked: OrderCheckInput[] = [];
@@ -292,6 +371,39 @@ test("the check is due after an order's step that ended done, and not in the oth
   const event = newWork(order, null, { info: { kind: "night", cause: "night", raisedAt: 0 }, order: null, told: false });
   event.steps.push(done);
   assert.equal(orderCheckDue(host, event), false, "a situation event");
+});
+
+// T3 (plan 2026-12-26-l7-goal-end): an own goal is checked after a step that ended done whole, and only then.
+test("an own goal's check is not due behind an earlier step that goes on, and is due once a whole step of the same label closes it", () => {
+  const { host } = stubHost(async () => ({ finished: false }));
+  const goal: Objective = { ...order, requester: null };
+  const whole = { ...done, whole: true as const };
+  const ownWork = (...steps: StepRecord[]): Work => { const work = newWork(goal); work.steps.push(...steps); return work; };
+  assert.equal(orderCheckDue(host, ownWork({ ...done, step: "build a house", goesOn: "stage 3 of 4" }, whole)), false, "an earlier goesOn is unresolved: workGoesOn");
+  assert.equal(orderCheckDue(host, ownWork({ ...done, step: "build a house", goesOn: "stage 3 of 4" }, { ...whole, step: "build a house" })), true, "the same label closes it");
+});
+
+test("an own goal's second whole step is asked again, the first one is not", async () => {
+  const { host, work } = stubHost(async () => ({ finished: false }), true, { ...order, requester: null });
+  work.steps[0] = { ...done, whole: true };
+  await askOrderCheck(host, work, new AbortController().signal);
+  assert.equal(orderCheckDue(host, work), false, "not asked again for the same step");
+  work.steps.push({ ...done, whole: true });
+  assert.equal(orderCheckDue(host, work), true, "a second whole step asks again");
+});
+
+test("an own goal's check logs as a goal check: finished, goes on, or failed", async () => {
+  const goal: Objective = { ...order, requester: null };
+  const finished = stubHost(async () => ({ finished: true, summary: "collect 2 dirt" }), true, goal);
+  await askOrderCheck(finished.host, finished.work, new AbortController().signal);
+  const goesOn = stubHost(async () => ({ finished: false }), true, goal);
+  await askOrderCheck(goesOn.host, goesOn.work, new AbortController().signal);
+  const failed = stubHost(badReply, true, goal);
+  await askOrderCheck(failed.host, failed.work, new AbortController().signal);
+  assert.deepEqual(
+    [finished.logs, goesOn.logs, failed.logs.map((line) => line.slice(0, 'goal check failed on "collect 2 dirt"'.length))],
+    [['goal check on "collect 2 dirt": finished'], ['goal check on "collect 2 dirt": goes on'], ['goal check failed on "collect 2 dirt"']],
+  );
 });
 
 test("after a goes-on the same step is not asked again and a new done step is; a finished is not marked", async () => {

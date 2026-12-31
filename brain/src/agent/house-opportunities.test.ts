@@ -581,7 +581,7 @@ test("after the move, with the respawn point still a bed in the small home, the 
   // A carried bed is slept on as it is; one a trade is owed is not hers to place.
   const carrying = { ...snapshot, respawn, bedItem: "white_bed", inventory: [{ name: "red_bed", count: 1, families: ["bed"] }] };
   const line = async (owed: number) => (await caringFor({ ...source, owed: () => (owed === 0 ? [] : owedToTom("red_bed", owed)) }, carrying, 1)).needs.find((need) => need.kind === "home_bed")?.text ?? "";
-  assert.match(await line(0), /: you carry a bed, \{"skill":"sleep"\} in your medieval-medium$/u);
+  assert.match(await line(0), /: you carry a bed, \{"skill":"sleep","home":true\}$/u);
   assert.match(await line(1), /: \{"skill":"get_items","items":\[\{"item":"white_bed","count":1\}\]\}, then /u);
 });
 

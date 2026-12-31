@@ -8,10 +8,14 @@ import { spawnsIn } from "./mob-spawns.js";
 import { nearestShipped } from "./shipped-data.js";
 import { withSimilar } from "./similar-names.js";
 
-/** One item a mob can drop, at its best chance (no looting, conditions on the kill left out). */
+/**
+ * One item a mob can drop, at its best chance (no looting, conditions on the kill left out). `variant` marks an item only
+ * some of the mob's variants drop (a sheep's colour decides its wool): the runtime's own, never shown to a model as "always".
+ */
 export interface MobDrop {
   readonly item: string;
   readonly chance: number;
+  readonly variant?: true;
 }
 
 interface MobDropsData {
@@ -20,12 +24,13 @@ interface MobDropsData {
 }
 
 /** Shipped data files, by version. Add a file with `mob-drops-extract.ts`, then list it here. */
-const SHIPPED: readonly MobDropsData[] = [drops_1_21_4];
+const SHIPPED: readonly MobDropsData[] = [drops_1_21_4 as MobDropsData];
 
-/** One mob an item is hunted from. */
+/** One mob an item is hunted from (`variant`: see `MobDrop`; the view's answer never carries it). */
 export interface MobSource {
   readonly mob: string;
   readonly chance: number;
+  readonly variant?: true;
 }
 
 /** The mob drops for `version` (see `nearestShipped`), else null. */
@@ -45,13 +50,13 @@ export function mobSourcesOf(item: string, version: string): readonly MobSource[
   const sources: MobSource[] = [];
   for (const [mob, drops] of Object.entries(mobs)) {
     const drop = drops.find((candidate) => candidate.item === item);
-    if (drop !== undefined) sources.push({ mob, chance: drop.chance });
+    if (drop !== undefined) sources.push(drop.variant === true ? { mob, chance: drop.chance, variant: true } : { mob, chance: drop.chance });
   }
   return sources.sort((a, b) => b.chance - a.chance || a.mob.localeCompare(b.mob));
 }
 
 /** One mob an item is hunted from, with where it can be found from the bot's position. */
-export interface RankedMobSource extends MobSource {
+export interface RankedMobSource extends Omit<MobSource, "variant"> {
   /** The mob spawns naturally in some biome of the bot's dimension (false when the dimension is unknown). */
   readonly spawnsInDimension: boolean;
   /** How many of that mob are loaded now and may be hunted (animals inside a protected region are not counted). */
@@ -64,7 +69,7 @@ export interface RankedMobSource extends MobSource {
  */
 export function rankedMobSources(item: string, version: string, dimension: string | undefined, loadedCount: (mob: string) => number): readonly RankedMobSource[] {
   return mobSourcesOf(item, version)
-    .map((source) => ({ ...source, spawnsInDimension: spawnsIn(source.mob, dimension, version), loaded: loadedCount(source.mob) }))
+    .map(({ mob, chance }) => ({ mob, chance, spawnsInDimension: spawnsIn(mob, dimension, version), loaded: loadedCount(mob) }))
     .sort((a, b) =>
       Number(b.loaded > 0) - Number(a.loaded > 0) ||
       Number(b.spawnsInDimension) - Number(a.spawnsInDimension) ||

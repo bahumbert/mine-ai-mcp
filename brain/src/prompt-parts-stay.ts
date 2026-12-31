@@ -1,12 +1,13 @@
-// The prompt part that says how long the bot has stayed in one place and what it tried there.
+// The stay line of the work and goal tiers' user messages as a part with shrink levels: split out of prompt-parts.ts.
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { boatMaterials } from "./boats.ts";
 import { carriesFamily } from "./inventory-room.ts";
-import { cut, shownAt, type PromptPart } from "./prompt-budget.ts";
+import { cut, type PromptPart } from "./prompt-budget.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
 /** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
 const BOAT_MATERIALS = boatMaterials();
+/** The tried entries each level keeps: its first entry is level 0. */
 const STAY_TRIES_SHOWN = [6, 3, 1];
 
 /** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
@@ -33,9 +34,10 @@ function describeStayTry(entry: StayTry): string {
 
 /** Facts about this stay across objectives, shortened by tried-entry count only. */
 export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
+  const shown = (level: number): number => STAY_TRIES_SHOWN[Math.min(level, STAY_TRIES_SHOWN.length - 1)]!;
   const render = (level: number): string => {
-    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
+    const tried = view.tried.slice(0, shown(level)).map(describeStayTry).join("; ");
     return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
   };
-  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
+  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shown(level))} of ${view.tried.length} tried entries`, before: "\n" };
 }

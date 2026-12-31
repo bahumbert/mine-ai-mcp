@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { COLLECT_STALL_TICKS, collectBlockInputSchema, collectBlockResultSchema, formatCollectBlockResult, outcomes, parseCollectBlockRequest } from "./index.js";
 import { beginCollectBlock, breakBudget, collectBlock, collectionChance, inventoryStop, pursuedInventoryStop, reportToolLoss, settle } from "./collect-block.js";
@@ -13,7 +14,7 @@ import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeCell, type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { ROOM_FRAME_CELLS, holdRoomClaim } from "../../test-support/sign-claim-room.js";
-import { type MineRun, shoreNavigation, untouchedNavigation } from "../../test-support/collection-navigation.js";
+import { type MineRun, holdingNavigation, shoreNavigation, untouchedNavigation } from "../../test-support/collection-navigation.js";
 import { liveBlockReader, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
 import { watch } from "../../test-support/pending.js";
@@ -23,6 +24,7 @@ import { armourPoints } from "../../world/armour-points.js";
 import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { plotBox } from "../../world/plots.js";
+import type { RequestEvidence } from "../../session/request.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
 function carry(harness: FakeHarness, name: string, total: number): void {
@@ -1862,6 +1864,91 @@ test("a possible substitute cannot provide capacity before admission", async () 
   }
 });
 
+/** The navigation a tool-loss case routes with: its one route holds `item` for the break, as the owned route does when it selects a tool. */
+/** The route options a mine run hands the holding navigation: it never reads the goal. */
+const routeOptions = (harness: FakeHarness): NavigateOptions => ({ movements: createMovements(harness.bot), goal: {} as NavigateOptions["goal"] });
+
+/** The server emptying a window slot, as a set_slot with no item does. */
+function clearSlot(harness: FakeHarness, slot: number): void {
+  (harness.bot.inventory.updateSlot as (slot: number, item: Item | null) => void).call(harness.bot.inventory, slot, null);
+}
+
+/**
+ * Tool-loss runs. Red on the old code: every row whose `seen` has a `false` (a loss a run now passes) and the second
+ * loss of row 3. `seen[i]` is what the run's stop signal reads after loss `i` (undefined: no stop signal under continue).
+ */
+const toolLossRows: readonly {
+  name: string; block: string; count: number; onToolLoss: "stop" | "continue"; clears: readonly number[];
+  seen: readonly (boolean | undefined)[]; carry: number; succeeded: boolean;
+  toolLost: { item: string; class: string; remaining: string | null };
+}[] = [
+  { name: "on_tool_loss stop passes a loss of a tool that no target of the request needs: dirt goes on with the spare",
+    block: "dirt", count: 2, onToolLoss: "stop", clears: [36], seen: [false], carry: 2, succeeded: true,
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+  { name: "on_tool_loss stop still stops at a loss of the tool stone needs, and reports the spare it keeps",
+    block: "stone", count: 1, onToolLoss: "stop", clears: [36], seen: [true], carry: 0, succeeded: false,
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+  { name: "on_tool_loss stop stops at the second tool loss of one run and reports the last loss, with nothing remaining",
+    block: "dirt", count: 2, onToolLoss: "stop", clears: [36, 9], seen: [false, true], carry: 0, succeeded: false,
+    toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } },
+  { name: "on_tool_loss continue keeps mining the dirt and reports the first loss with the spare it kept",
+    block: "dirt", count: 2, onToolLoss: "continue", clears: [36, 9], seen: [undefined, undefined], carry: 2, succeeded: true,
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+];
+
+for (const row of toolLossRows) {
+  test(row.name, async () => {
+    const harness = createFakeBot({ slots: { 36: { name: "stone_pickaxe" }, 9: { name: "wooden_pickaxe" } } });
+    const perform: MineRun = async (_bot, request) => {
+      await request.route(routeOptions(harness));
+      for (const [index, slot] of row.clears.entries()) {
+        clearSlot(harness, slot);
+        await Promise.resolve();
+        assert.equal(request.stopSignal?.aborted, row.seen[index], `the stop signal after loss ${index + 1}`);
+      }
+      if (row.carry === 0) return { status: "stopped", broken: [], reason: String(request.stopSignal?.reason) };
+      carry(harness, row.block, row.carry);
+      return { status: "satisfied", broken: [], reason: null };
+    };
+    const result = await collectBlock(harness.bot, holdingNavigation(harness, "stone_pickaxe"),
+      parseCollectBlockRequest({ block_name: row.block, count: row.count, on_tool_loss: row.onToolLoss }), {}, undefined, perform);
+    assert.equal(result.status === "succeeded", row.succeeded);
+    assert.deepEqual(result.collected.toolLost, row.toolLost);
+  });
+}
+
+/** Red: a reflex that takes the body after a passed loss is a cancel, and the watch stays on through it: a loss made during the resume stops the run. */
+test("a reflex that takes the body after a passed loss keeps the watch: a loss made during the resume stops it", async () => {
+  const harness = createFakeBot({ slots: { 36: { name: "stone_pickaxe" }, 9: { name: "wooden_pickaxe" } } });
+  const lifetime = new AbortController();
+  const reflex = new AbortController();
+  let runs = 0;
+  const perform: MineRun = async (_bot, request) => {
+    runs += 1;
+    if (runs === 1) {
+      await request.route(routeOptions(harness));
+      clearSlot(harness, 36);
+      await Promise.resolve();
+      assert.equal(request.stopSignal?.aborted, false, "the first loss passes");
+      reflex.abort(new Error("a reflex took the body"));
+      throw reflex.signal.reason;
+    }
+    assert.equal(request.stopSignal?.aborted, true, "the loss made during the resume is seen");
+    return { status: "stopped", broken: [], reason: String(request.stopSignal?.reason) };
+  };
+  const run = beginCollectBlock(harness.bot, holdingNavigation(harness, "stone_pickaxe"),
+    parseCollectBlockRequest({ block_name: "dirt", count: 2, on_tool_loss: "stop" }), createDiscardedItems(), () => {}, lifetime.signal, { mineRun: perform });
+  const interrupted = await run({ signal: reflex.signal });
+  assert.equal(interrupted.status, "cancelled");
+  assert.equal(interrupted.collected.toolLost?.remaining, "wooden_pickaxe");
+  clearSlot(harness, 9);
+  await Promise.resolve();
+  const resumed = await run({});
+  lifetime.abort();
+  assert.equal(runs, 2);
+  assert.deepEqual(resumed.collected.toolLost, { item: "wooden_pickaxe", class: "pickaxe", remaining: null });
+});
+
 for (const rate of [20, 10, "stopped"] as const) {
   test(`same-need cancellation retains gains and resume reservations with server ${rate}`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
@@ -1918,3 +2005,21 @@ for (const rate of [20, 10, "stopped"] as const) {
     assert.equal(clock.pendingGlobalTimers(), 0);
   });
 }
+
+test("the published objective counts the blocks broken: 0 before, minus the breaks after, with only the flight limit", async () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  const cell = { x: 3, y: 63, z: 0 };
+  const perform: MineRun = async (_bot, request) => {
+    request.onBroken?.(cell);
+    return { status: "exhausted", broken: [cell], reason: null };
+  };
+  const lifetime = new AbortController();
+  const observed: { read: (() => RequestEvidence) | null } = { read: null };
+  const run = beginCollectBlock(bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", count: 2 }),
+    createDiscardedItems(), (read) => { observed.read = read; }, lifetime.signal, { mineRun: perform });
+  const before = observed.read!().objective;
+  await run({});
+  lifetime.abort();
+  assert.deepEqual(before, { remaining: 0, tolerance: 1, evadesOnly: true });
+  assert.deepEqual(observed.read!().objective, { remaining: -1, tolerance: 1, evadesOnly: true });
+});

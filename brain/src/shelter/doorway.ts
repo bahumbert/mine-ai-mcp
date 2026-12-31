@@ -3,7 +3,6 @@
 import type { SkillName, Step } from "../actions.ts";
 import { shelterNightOf } from "../agent/situations.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { templateOfHouse } from "../building/templates.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -12,7 +11,7 @@ import { mayFinishStandingHome } from "../skills/small-home-build.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { isHomeHouse, markHomeHung } from "../skills/set-home.ts";
 import type { SkillContext } from "../skills.ts";
-import { bedInRoom, homeLayout, type HomeLayout } from "./home-shelter.ts";
+import { bedInRoom, layoutOfHouse, type HomeLayout } from "./home-shelter.ts";
 import { openDoorway, taken } from "./home-doorway.ts";
 import { inHome, readDoorway } from "./home-shut.ts";
 import type { ShelterAct } from "./resume.ts";
@@ -33,9 +32,14 @@ function doorlessHomes(context: SkillContext): SmallHome[] {
   return (context.ownHouses?.() ?? []).flatMap(({ house }) => (house?.starter === true && house.hung !== true ? [house] : []));
 }
 
+/** Whether this small home is her home (the house her steps at home go to). */
+function isHomeOf(context: SkillContext, house: SmallHome): boolean {
+  return isHomeHouse(context.home?.(), house.door, house.dimension);
+}
+
 /** Whether the step uses this home: its chests, its building, its door, its bed. */
 async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot, house: SmallHome, layout: HomeLayout): Promise<boolean> {
-  const isHome = isHomeHouse(context.home?.(), house.door, house.dimension);
+  const isHome = isHomeOf(context, house);
   const onColumn = (x: number, z: number) => [...layout.room, ...layout.doorway, ...layout.walls].some((cell) => cell.x === x && cell.z === z);
   switch (step.skill) {
     case "store_items": return isHome && step.to !== "warehouse";
@@ -50,17 +54,21 @@ async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot
       const improved = context.ownHouse?.()?.house;
       return improved === undefined ? isHome : improved.door.x === house.door.x && improved.door.y === house.door.y && improved.door.z === house.door.z;
     }
-    case "sleep": return bedInRoom(context.runtime, layout);
+    case "sleep": return step.home === true ? isHome : bedInRoom(context.runtime, layout);
     default: return false;
   }
 }
 
 /**
- * Whether the step opens the doorway first: any walking step from inside (a `sleep` only with no bed there or carried) and
- * from outside by day close by; else only a step that uses this home.
+ * Whether the step opens the doorway first: any walking step from inside (a `sleep` only with no bed there or carried, or
+ * with `home` from a house that is not her home) and from outside by day close by; else only a step that uses this home.
  */
 async function opensFirst(context: SkillContext, step: Step, snapshot: BotSnapshot, house: SmallHome, layout: HomeLayout): Promise<boolean> {
-  if (inHome(layout, snapshot.position)) return step.skill !== "sleep" || !(carriesFamily(snapshot.inventory, "bed") || await bedInRoom(context.runtime, layout));
+  if (inHome(layout, snapshot.position)) {
+    // A `sleep` with `home` from another house walks there (`usesHome`): a walking step, so the doorway opens first.
+    if (step.skill === "sleep" && step.home === true && !isHomeOf(context, house)) return true;
+    return step.skill !== "sleep" || !(carriesFamily(snapshot.inventory, "bed") || await bedInRoom(context.runtime, layout));
+  }
   if (!shelterNightOf(snapshot) && distanceBetween(house.door, snapshot.position) <= HOME_DOORWAY_RANGE) return true;
   return usesHome(context, step, snapshot, house, layout);
 }
@@ -94,8 +102,7 @@ async function openFirstClosed(context: SkillContext, step: Step, homes: readonl
   const snapshot = await context.runtime.status();
   for (const house of homes) {
     if (house.dimension !== undefined && !sameDimension(house.dimension, snapshot.dimension)) continue;
-    const template = templateOfHouse(house, context.templates);
-    const layout = template === undefined ? null : homeLayout({ template, house });
+    const layout = layoutOfHouse(house, context.templates);
     if (layout === null) continue;
     const doorway = await readDoorway(context.runtime, layout);
     // A door found there: the home is hung, written so, and the door is left as it hangs.

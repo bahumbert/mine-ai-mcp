@@ -14,7 +14,7 @@ const RECIPIENT_MOVING_CODE = "[DROP_RECIPIENT_MOVING]";
 /** The code `drop_item` answers with when others stand so close to the recipient that they could take the toss: nothing was tossed, and it can go once they moved. */
 const RECIPIENT_CROWDED_CODE = "[DROP_RECIPIENT_CROWDED]";
 
-/** The code `drop_item` answers with when the recipient stands still on a floor no toss from a reachable one rests at their feet from (a ledge): nothing was tossed. */
+/** The code `drop_item` answers with when the recipient stands still where no toss from a spot in reach gets to them (a ledge, a wall between): nothing was tossed. */
 const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
 
 /** How far across (blocks) a failed walk to a player may have ended for the hand-over's own approach to take over; an errand is told where its poster is only farther than this (`village/errand.ts`). */
@@ -38,7 +38,7 @@ export async function giveItem(context: SkillContext, player: string, item: stri
   return result.status === "done" && taken !== null ? { ...result, taken } : result;
 }
 
-/** The reason a hand-over that did not happen tells the code that must act on it (a recipient to try again later, one out of reach by height, or the body taken by the reflex). */
+/** The reason a hand-over that did not happen tells the code that must act on it (a recipient to try again later, one out of reach by height or behind something solid, or the body taken by the reflex). */
 function failedGiveReason(outcome: ActOutcome): { readonly reason: "recipient_busy" | "recipient_unreachable" | "body_taken" } | Record<string, never> {
   if (outcome.error?.startsWith(RECIPIENT_MOVING_CODE) || outcome.error?.startsWith(RECIPIENT_CROWDED_CODE)) return { reason: "recipient_busy" };
   if (outcome.error?.startsWith(RECIPIENT_OUT_OF_REACH_CODE)) return { reason: "recipient_unreachable" };
@@ -51,7 +51,7 @@ export interface GiveBounds {
   readonly dropSignal?: AbortSignal;
   /** Aborted when the items are not due any more: the walk up to the player stops. */
   readonly closed?: AbortSignal;
-  /** Read once beside the player: false, and nothing is dropped (the answer is "stopped"). */
+  /** Read once beside the player: false (the trade over, the partner unable to take), and nothing is dropped (the answer is "stopped"). */
   readonly stillDue?: () => boolean;
 }
 

@@ -32,7 +32,7 @@ export function fullRelationLine(partner: string): string {
   relation = withEndedTrade(relation, held, heldWindow(3, scoring));
   const open = halfPaid(4);
   relation = withSaid(withTrade(relation, open, heldWindow(4, scoring)), side("have"), side("need"), 4);
-  const why = `did not answer when you asked for ${filler(200, "request")}`;
+  const why = `did not answer when you asked for ${JSON.stringify(filler(200, "request"))}`;
   for (let index = 0; index < 3; index += 1) relation = withScoreEvent(relation, { kind: "request_ignored", why }, index, scoring);
   // The longest band words ("you have no strong feeling about ...") and the gifts clause, which no trade above adds.
   relation = { ...relation, score: -15, facts: { ...relation.facts, giftsGiven: 64, giftsReceived: 64 } };

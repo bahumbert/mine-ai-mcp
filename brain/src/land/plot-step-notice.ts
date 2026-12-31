@@ -10,9 +10,10 @@ import type { KnownFarm } from "../memory.ts";
 import type { WorkInput } from "../mind.ts";
 import { SendBack } from "../model-ask.ts";
 import { cellText } from "../skills/pen-note.ts";
+import { saidText } from "../said-text.ts";
 import { farmLand, type LandPlot } from "./farm-land.ts";
-import { namesPlot, plotName, readWish } from "./places.ts";
-import { horizontal, landOutOfReach, sameCentre } from "./plots.ts";
+import { besideSaid, namesPlot, plotName, readWish } from "./places.ts";
+import { horizontal, landOutOfReach, sameCentre, sameDimension } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
 import { houseForPartnerNotice } from "../village/move-owner.ts";
 
@@ -83,20 +84,29 @@ function bareStep(land: Land): { readonly does: string; readonly plot: LandPlot 
 /** The member's farm plot with no note a bare step tends when it is planted (the notice reads no ground); none at the most farms kept. */
 const memberFarm = (land: Land): LandPlot | undefined => (isFull(land) ? undefined : land.plots.find((plot) => plot.kind === "farm" && !noted(plot, land) && !mine(plot)));
 
+/** No farm kept and no farm plot on the land, the bot's own or a member's: its first farm, which the step finds the place of itself (plan 2026-12-27-fix-building-places Task 5). */
+const noFarmYet = (land: Land): boolean => (land.input.farms ?? []).length === 0 && land.plots.every((plot) => plot.kind !== "farm");
+
 /** A `beside` that names no plot of the land and no farm. */
 function besideUnknown(step: FarmStep, land: Land): SendBack | null {
   const { beside } = step;
   // A side or a place in the room line's words is read as that side or place, never an unknown name.
   if (beside === undefined || readWish(land.plots, step) !== step || land.plots.some((plot) => namesPlot(plot, land.plots, beside))) return null;
+  // A "#<n>", label or box of the bot's own pen or home names that plot, as the farm step reads it (`besideSaid`): never unknown.
+  const { input } = land;
+  const here = input.areas.filter((area) => sameDimension(area, input.snapshot.dimension));
+  if (besideSaid("farm", step, land.plots, here, input.persona.username).beside !== beside) return null;
   if (isPosition(beside) && farmAt(beside, land) !== null) return null;
   // The farm step refuses this itself, with its own words.
   if (landOutOfReach(land.plots, land.input.snapshot, FARM_WORKS) !== null) return null;
   const has = land.plots.map((plot) => plotEntry(plot, land)).join(", ");
-  const bare = bareStep(land);
   const sent = JSON.stringify({ skill: "farm", crop: step.crop ?? "<item to plant>" });
+  const key = `beside-unknown ${landKey(land.plots)}`;
+  if (noFarmYet(land)) return new SendBack(`${saidText(beside, 96)} names nothing on your land, which has: ${has}. You have no farm yet: send ${sent} alone, with no "beside" and no "side"; the step finds the place, walks there and levels it`, "beside-unknown-no-farm", key);
+  const bare = bareStep(land);
   const fresh = isFull(land) ? `You keep ${KNOWN_FARMS}, the most: ${noFifth}` : 'For a new farm, send "beside" and "side" of a place of the room line';
   const other = land.plots.some((plot) => plot.kind === "farm" && plot !== bare.plot) ? '; another farm is tended by its name as "beside"' : "";
-  return new SendBack(`"${beside}" names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", `beside-unknown ${landKey(land.plots)}`);
+  return new SendBack(`${saidText(beside, 96)} names nothing on your land, which has: ${has}. From here, a bare ${sent}, with no "beside" and no "side", ${bare.does}. ${fresh}${other}`, "beside-unknown", key);
 }
 
 /** Whether `step` tends no farm and takes up no plot: it asks for a new one. */
@@ -137,4 +147,9 @@ function newFarmAsked(step: FarmStep, land: Land): SendBack | null {
   const asked = full ? ` and you keep ${KNOWN_FARMS}, the most: ${noFifth}` : ", not one you have";
   const again = full ? "" : "; for a new farm, send the same step again";
   return new SendBack(`this farm step asks for a new farm${asked}: ${list}.${orTends} To tend one, send ${tend} with no "side"; if your objective is already met, answer done${again}`, "farm-new", `farm-new ${landKey(held)}`);
+}
+
+/** Forgets the "asks for a new farm" notices in `sent`, so the next new farm asked is told again (a farm step not done ends here). */
+export function forgetFarmNotice(sent: Set<string>): void {
+  for (const key of [...sent]) if (key.startsWith("farm-new ")) sent.delete(key);
 }

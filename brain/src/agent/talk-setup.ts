@@ -118,6 +118,7 @@ function createTalks(host: TalkSetupHost, relations: AgentRelations | null, plac
     budget: conversations.budget,
     modelFree: conversations.modelFree,
     ...(conversations.waitForModel !== undefined && { waitForModel: conversations.waitForModel }),
+    ...(conversations.shutdown !== undefined && { shutdown: conversations.shutdown }),
     ...(village !== null && { village: village.talk }),
     talkRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     localized: localizedChat !== undefined,

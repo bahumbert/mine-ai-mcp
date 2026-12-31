@@ -61,6 +61,11 @@ function reflexActivity(states: readonly ReflexState[]): string | null {
   return parts.length ? parts.join("; ") + "." : null;
 }
 
+/** One entry of a list-valued override: a name, or a counted item (`food.keep`). */
+function listEntry(entry: string | { readonly item: string; readonly count: number }): string {
+  return typeof entry === "string" ? entry : `${entry.item} x${entry.count}`;
+}
+
 /** A reminder of the live policy whenever combat, or a policy refusal, shaped the interval. A
  * forgotten override is visible here beside the reflex counts it caused; defaults are stated
  * so a withdrawal under defaults is not mistaken for one caused by an earlier edit. */
@@ -70,7 +75,7 @@ export function formatPolicyReminder(survival: SurvivalStatus | undefined, activ
     state.reflex === "hostile_reflex" || state.reflex === "dragon_reflex" || state.kind === "combat_phase" || state.exclusion === "prohibited");
   if (!combat) return null;
   const overrides = survival.policy.overrides.map((override) =>
-    `${text(override.path)}=${text(Array.isArray(override.value) ? override.value.join("|") : String(override.value))}`);
+    `${text(override.path)}=${text(Array.isArray(override.value) ? override.value.map(listEntry).join("|") : String(override.value))}`);
   return `**Survival policy in effect:** ${overrides.length ? overrides.join(", ") : "defaults, no overrides"} (revision ${text(survival.policy.revision)}).`;
 }
 

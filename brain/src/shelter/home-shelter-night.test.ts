@@ -7,6 +7,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { cellOf, MAX_RESUMES } from "./flow-basics.ts";
 import { homeShelterFlow } from "./home-shelter.ts";
 import { centre, cut, DOOR, FAST, HOME, homeRig, INNER, intercept, LOWER, LOWER_KEY, mocked, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, WALLS, type HomeRig } from "./home-shelter-fixtures.test.ts";
+import { sleepEvidence } from "./bed-shelter-fixtures.test.ts";
 import type { Position } from "../runtime-client.ts";
 import type { ShelterContext } from "./resume.ts";
 
@@ -103,7 +104,8 @@ for (const tps of [20, 10]) {
         night.stop();
         const label = `${name}, hung ${hung}`;
         assert.equal(r.sleeps(), sleeps, label);
-        assert.equal(said(result), `${hung ? "the day came; I stayed behind my shut door" : "the day came and my doorway is open"}; resumes: 0`, label);
+        const slept = sleeps === 1 ? "; I slept till morning in my bed" : "";
+        assert.equal(said(result), `${hung ? "the day came; I stayed behind my shut door" : "the day came and my doorway is open"}${slept}; resumes: 0`, label);
         assert.equal(clock.pendingGlobalTimers(), 0, label);
       }
     }
@@ -131,20 +133,72 @@ test("the server stopped at night, in bed or not: she stays shut in, alive, and 
   }
 });
 
-test("a sleep the server refuses is not sent again, and the result says why she did not sleep", async () => {
+// A `sleep` answered with no morning: refused, woken at night, or a success that is no morning. None is sent again, and the words say why.
+const NO_MORNING = [
+  ["refused", refused("monsters are near the bed", "BED_HOSTILES_NEARBY"), "monsters are near the bed"],
+  ["woken at night", { status: "partial" as const, error: "woke at night", code: null, preempted: false, result: { status: "partial" as const, sleep: sleepEvidence({ morning: false, observation: "woke at night" }) } }, "woke at night"],
+  ["no morning", { status: "succeeded" as const, error: null, code: null, preempted: false, result: { status: "succeeded" as const, sleep: sleepEvidence({ morning: false, observation: "respawn set" }) } }, "respawn set"],
+] as const;
+
+for (const [name, answer, words] of NO_MORNING) {
+  test(`a sleep answered with no morning (${name}): not sent again, the result says why she did not sleep, and no words say she slept`, async () => {
+    const { clock, installed } = mocked(); using _installed = installed;
+    const r = homeRig();
+    r.bedInRoom();
+    intercept(r, (tool) => (tool === "sleep" ? answer : null));
+    let calls = 0;
+    const act = r.context.body.act;
+    r.context.body.act = (tool, input, reason, options) => { if (tool === "sleep") calls += 1; return act(tool, input, reason, options); };
+    r.dayAt(60);
+    const result = await run(clock, r, homeShelterFlow(r.context, HOME));
+    assert.equal(result.status, "done");
+    assert.equal(calls, 1, "one sleep is sent");
+    assert.ok(said(result).includes(`I did not sleep till morning: ${words}`), said(result));
+    assert.doesNotMatch(said(result), /I slept/u);
+  });
+}
+
+const MORNING = { status: "succeeded" as const, error: null, code: null, preempted: false, result: { status: "succeeded" as const, sleep: { asleep: false, morning: true, respawnSet: true, placedBed: false, timeOfDay: 0, observation: "slept" } } };
+
+for (const tps of [20, 10]) {
+  for (const hung of [true, false]) {
+    test(`asked to end after a slept night at ${tps} ticks a second, ${hung ? "behind a hung door" : "shut in"}: the day came, and the words say she slept`, async () => {
+      const { clock, installed } = mocked(); using _installed = installed;
+      const r = homeRig({ inventory: carriedBed });
+      for (const cell of hung ? [LOWER, UPPER] : []) {
+        r.runtime.world.set(cellKey(cell), "oak_door");
+        r.runtime.openCells.set(cellKey(cell), false);
+      }
+      const night = serverNight(clock, r, { tps, from: 13_000 });
+      let slept = false;
+      const act = night.context.body.act.bind(night.context.body);
+      night.context.body.act = async (tool, input, reason, options) => {
+        const out = await act(tool, input, reason, options);
+        if (tool === "sleep") slept = true;
+        return out;
+      };
+      const home = hung ? { ...HOME, house: { ...HOME.house, hung: true } } : HOME;
+      const result = await run(clock, r, homeShelterFlow(night.context, home, {}, () => slept), NIGHT_MS, STEP_MS);
+      night.stop();
+      const told = hung ? "the day came; I stayed behind my shut door" : "the day came and my doorway is open";
+      assert.equal(said(result), `${told}; I slept till morning in my bed; resumes: 0`);
+      assert.equal(r.sleeps(), 1);
+      assert.equal(clock.pendingGlobalTimers(), 0);
+    });
+  }
+}
+
+test("a slept night stopped in the wait: the sleep was sent, and the stop says nothing about a sleep", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = homeRig();
   r.bedInRoom();
-  r.runtime.failNext.sleep = { error: "monsters are near the bed", result: { status: "failed", error: "monsters are near the bed" } };
-  intercept(r, (tool) => (tool === "sleep" ? refused("monsters are near the bed", "BED_HOSTILES_NEARBY") : null));
-  let calls = 0;
-  const act = r.context.body.act;
-  r.context.body.act = (tool, input, reason, options) => { if (tool === "sleep") calls += 1; return act(tool, input, reason, options); };
-  r.dayAt(60);
+  let sent = 0;
+  intercept(r, (tool) => { if (tool !== "sleep") return null; sent += 1; return MORNING; });
+  clock.after(500, () => r.controller.abort());
   const result = await run(clock, r, homeShelterFlow(r.context, HOME));
-  assert.equal(result.status, "done");
-  assert.equal(calls, 1);
-  assert.match(said(result), /I did not sleep till morning: monsters are near the bed/u);
+  assert.equal(result.status, "stopped");
+  assert.equal(sent, 1, "the night was slept before the stop");
+  assert.equal("detail" in result, false, "a stopped result carries no words about a sleep");
 });
 
 test("a sleep cut before it answered is sent again, within the resume bound", async () => {

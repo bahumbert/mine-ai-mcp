@@ -15,9 +15,10 @@ import type { HelpHost } from "../village/help.ts";
 import type { SkillContext } from "../skills.ts";
 import { newWork } from "../agent/work.ts";
 import type { Handoff } from "./handoff.ts";
+import { HandoffRunner } from "./handoff-run.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import { agreeTrade, cancelTrade, newestTrade, proposeTrade, sameDealTerms, stillOwesMe } from "./trade.ts";
-import type { Body } from "../body.ts";
+import { Body } from "../body.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { openRequest } from "./requests.ts";
 import type { ItemCount, RelationEvent, Trade, TradeEvent, TradeSettings } from "./types.ts";
@@ -60,12 +61,13 @@ function harness(over: { settings?: Partial<TradeSettings>; village?: VillageBoa
   return { c, book, handoffs, awaits, events, logs, chat, state };
 }
 
-const snapshot = (over: { inventory?: BotSnapshot["inventory"]; theo?: Position | null | "absent"; position?: Position } = {}): BotSnapshot => ({
+const snapshot = (over: { inventory?: BotSnapshot["inventory"]; theo?: Position | null | "absent"; position?: Position; dropped?: BotSnapshot["droppedItems"] } = {}): BotSnapshot => ({
   ...new FakeRuntime().snapshot,
   position: over.position ?? { x: 0, y: 64, z: 0 },
   inventory: over.inventory ?? [{ name: "bread", count: 10 }, { name: "oak_log", count: 10 }],
   // The other speakers of the tests stand next to the bot, so the reach check passes.
   players: over.theo === "absent" ? [] : [{ username: "Theo", position: over.theo === undefined ? { x: 2, y: 64, z: 0 } : over.theo }, ...["Bruno", "Ayla2", "Zed"].map((username) => ({ username, position: { x: 2, y: 64, z: 0 } }))],
+  ...(over.dropped !== undefined && { droppedItems: over.dropped }),
 });
 
 const decision = (over: Partial<TradeDecision> = {}): TradeDecision => ({ action: "accept", give: bread(5), get: ingots(5), first: "me", ...over });
@@ -1183,6 +1185,47 @@ async function collectEndsWithBag(h: Harness, iron: number, yields: ReadonlySet<
   h.state.now += 1_000;
   await h.c.tick(away(bagWith(iron)), yields, signal);
 }
+
+test("a partner's line starts no collect while none of their goods lie within reach; once they lie, one collect takes them and no second runs", async () => {
+  const h = harness();
+  await h.c.onDecision(decision({ first: "them", get: ingots(5) }), "Theo", away());
+  await h.c.tick(away(), new Set(), signal);
+  h.c.heardLine("Theo", h.state.now, 2);
+  h.state.now += 6_000;
+  await h.c.tick(snapshot({ dropped: [] }), new Set(), signal);
+  assert.deepEqual(kinds(h), [], "5 s after the line, nothing lies: no collect");
+  h.state.now += 1_000;
+  await h.c.tick(snapshot({ dropped: [{ name: "iron_ingot", count: 5, distance: 2 }] }), new Set(), signal);
+  h.state.now += 1_000;
+  await h.c.tick(snapshot({ dropped: [{ name: "iron_ingot", count: 5, distance: 2 }] }), new Set(), signal);
+  assert.deepEqual(kinds(h), ["collect"], "the goods lie: one collect, and none while it runs");
+});
+
+test("a collect queued for goods the partner paid since is ended done with nothing picked up: no pick-up is asked", async () => {
+  const h = harness();
+  await collecting(h);
+  await h.c.tick(withIron(snapshot(), 5), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, ingots(5), "the 5 iron came in by the walk-over");
+  const runtime = new FakeRuntime();
+  const runner = new HandoffRunner({ trades: h.c, persona: testPersona(), log: () => {}, stockGiven: () => {} });
+  const ended = await runner.run(h.handoffs[0]!, { runtime, body: new Body(runtime, () => undefined), signal });
+  assert.deepEqual(ended, { outcome: "done", detail: "already received" });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "pick_up_items"), []);
+  h.state.now += 1_000;
+  await h.c.tick(withIron(snapshot(), 5), new Set(), signal);
+  assert.deepEqual(kinds(h), ["collect", "give"], "the skipped collect frees the trade: my give is queued");
+});
+
+test("a collect queued for iron and bread, with the bread paid since, asks to pick up the iron only", async () => {
+  const h = harness();
+  await collecting(h, [...ingots(5), ...bread(1)]);
+  await h.c.tick(snapshot({ inventory: [{ name: "bread", count: 11 }, { name: "oak_log", count: 10 }] }), new Set(), signal);
+  assert.deepEqual(theirTrade(h).received, bread(1), "the bread came in by the walk-over");
+  const runtime = new FakeRuntime();
+  const runner = new HandoffRunner({ trades: h.c, persona: testPersona(), log: () => {}, stockGiven: () => {} });
+  await runner.run(h.handoffs[0]!, { runtime, body: new Body(runtime, () => undefined), signal });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "pick_up_items").map((call) => call.input), [{ item: "iron_ingot", radius: 6 }]);
+});
 
 test("items walked over after the agreement are received when the collect finds nothing; my give is queued", async () => {
   const h = harness();
@@ -2996,4 +3039,187 @@ test("owedTo counts my late give on a trade they paid first and I broke: their h
   assert.equal(theirTrade(h).state, "broken");
   assert.equal(h.c.owedTo("Theo", "bread"), 5, "a late give of my bread is what the held payment asks for");
   assert.equal(h.c.owedTo("Theo", "oak_log"), 0, "an item my side does not give is owed nothing");
+});
+
+// Plan 2026-12-26-l7-trade-count Task 6: a trade is credited no more than the runtime says the bot picked up, and goods of
+// a gather go to those near at the gain that held them.
+const planks = (count: number): ItemCount[] => [{ item: "oak_planks", count }];
+/** A status of a runtime that counts pickups: `picked` is what the bot picked up from the ground on this connection. */
+const counted = (s: BotSnapshot, picked: Readonly<Record<string, number>>): BotSnapshot => ({ ...s, pickedUp: { session: "s1", complete: true, items: picked } });
+const holding = (s: BotSnapshot, name: string, count: number): BotSnapshot => ({ ...s, inventory: [...s.inventory, { name, count }] });
+const receivedBy = (h: Harness, partner: string) => h.book.get(partner)!.trades.at(-1)!.received;
+
+/** A trade agreed where `partner` pays first with `get`, and the tick that sees the bag before anything comes. */
+async function owes(h: Harness, get: ItemCount[], before: BotSnapshot, partner = "Theo"): Promise<void> {
+  await h.c.onDecision(decision({ first: "them", give: bread(1), get }), partner, before);
+  await h.c.tick(before, new Set(), signal);
+}
+
+/** One tick a second later that sees `seen`. */
+async function later(h: Harness, seen: BotSnapshot): Promise<void> {
+  h.state.now += 1_000;
+  await h.c.tick(seen, new Set(), signal);
+}
+
+test("a craft intermediate the partner is owed is not a payment", async () => {
+  const h = harness();
+  await owes(h, planks(4), counted(snapshot(), {}));
+  await later(h, counted(holding(snapshot(), "oak_planks", 4), {}));
+  assert.deepEqual(receivedBy(h, "Theo"), []);
+  assert.equal(theirTrade(h).state, "agreed");
+  await later(h, counted(holding(snapshot(), "oak_planks", 8), { oak_planks: 4 })); // then their toss, picked up
+  assert.deepEqual(receivedBy(h, "Theo"), planks(4));
+});
+
+test("a payment in two ticks is credited both times", async () => {
+  const h = harness();
+  await owes(h, cobble(8), counted(snapshot(), {}));
+  await later(h, counted(holding(snapshot(), "cobblestone", 4), { cobblestone: 4 }));
+  await later(h, counted(holding(snapshot(), "cobblestone", 8), { cobblestone: 8 }));
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(8));
+});
+
+test("what one trade was credited is not credited again from goods made after it", async () => {
+  const h = harness();
+  await owes(h, cobble(8), counted(snapshot(), {}));
+  await owes(h, cobble(8), counted(snapshot(), {}), "Bruno");
+  await later(h, counted(holding(snapshot(), "cobblestone", 8), { cobblestone: 8 }));
+  await later(h, counted(holding(snapshot(), "cobblestone", 16), { cobblestone: 8 }));
+  assert.deepEqual([receivedBy(h, "Theo"), receivedBy(h, "Bruno")], [cobble(8), []]);
+});
+
+test("a toss before the trade is agreed is claimed from what was kept, and counts once", async () => {
+  const h = harness();
+  h.c.heardLine("Theo", h.state.now, 2);
+  await h.c.tick(counted(snapshot(), {}), new Set(), signal);
+  const carrying = counted(holding(snapshot(), "cobblestone", 8), { cobblestone: 8 });
+  await later(h, carrying);
+  await h.c.onDecision(giftOf(cobble(8)), "Theo", carrying);
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(8));
+  await owes(h, cobble(8), carrying, "Bruno");
+  await later(h, counted(holding(snapshot(), "cobblestone", 16), { cobblestone: 8 }));
+  assert.deepEqual(receivedBy(h, "Bruno"), []);
+});
+
+test("goods that came with no pickup stay no payment after pickups of the item leave room", async () => {
+  const h = harness();
+  await owes(h, cobble(4), counted(snapshot(), {}));
+  await later(h, counted(holding(snapshot(), "cobblestone", 4), {}));
+  h.state.now += 10 * MIN; // the trade's time ends: the bag is read once more for what arrived unseen
+  await h.c.tick(counted(holding(snapshot(), "cobblestone", 4), { cobblestone: 4 }), new Set(), signal);
+  assert.deepEqual(receivedBy(h, "Theo"), []);
+});
+
+/** A bag of `count` cobblestone, `picked` of them ever picked up, with nobody near: only a read of the bag can credit it. */
+const unseen = (count: number, picked = 0): BotSnapshot => counted({ ...holding(snapshot(), "cobblestone", count), players: [] }, picked === 0 ? {} : { cobblestone: picked });
+
+/** The trade's time ends: the bag is read once more for what arrived unseen. */
+async function atDeadline(h: Harness, seen: BotSnapshot): Promise<void> {
+  h.state.now += 10 * MIN;
+  await h.c.tick(seen, new Set(), signal);
+}
+
+/** The wait for their side ends: the next tick reads the bag for what arrived unseen. */
+async function waitEnds(h: Harness, seen: BotSnapshot): Promise<void> {
+  h.c.awaitEnded(theirTrade(h).id, "done");
+  await later(h, seen);
+}
+
+test("goods found in the bag at a trade's end are capped by what was picked up, each trade after the other", async () => {
+  const h = harness();
+  await owes(h, cobble(4), unseen(0));
+  await owes(h, cobble(4), unseen(0), "Bruno");
+  await later(h, unseen(4, 4));
+  await later(h, unseen(8, 4)); // nobody stood near either gain: none is credited yet
+  await atDeadline(h, unseen(8, 4));
+  assert.deepEqual([receivedBy(h, "Theo"), receivedBy(h, "Bruno")], [cobble(4), []]);
+});
+
+test("goods that came with no pickup, then left the bag, hide no later payment", async () => {
+  for (const [name, had] of [["made and used", 0], ["mine, handed back", 8]] as const) {
+    const h = harness();
+    await owes(h, cobble(4), unseen(had));
+    await later(h, unseen(had === 0 ? 4 : 0)); // made, or gone into the furnace
+    await later(h, unseen(had === 0 ? 0 : 8)); // used, or handed back
+    await later(h, unseen(had + 4, 4)); // their toss, walked over
+    await atDeadline(h, unseen(had + 4, 4));
+    assert.deepEqual(receivedBy(h, "Theo"), cobble(4), name);
+  }
+});
+
+test("a tick with no baseline keeps which goods had no pickup", async () => {
+  const h = harness();
+  await owes(h, cobble(4), unseen(0));
+  await later(h, unseen(4)); // made
+  h.c.forgetSeen(); // a status read that failed
+  await later(h, unseen(4));
+  await later(h, unseen(0)); // used
+  await later(h, unseen(4, 4)); // their toss
+  await atDeadline(h, unseen(4, 4));
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(4));
+});
+
+test("goods an action says it did not bring, gone from the bag by then, hide no later payment", async () => {
+  const h = harness();
+  await owes(h, cobble(4), unseen(0));
+  const gathered = h.c.takingOut([{ item: "cobblestone", count: Infinity }], unseen(0).inventory);
+  await later(h, unseen(4));
+  await later(h, unseen(0));
+  gathered([], unseen(0).inventory);
+  await later(h, unseen(0));
+  await later(h, unseen(4, 4)); // their toss
+  await atDeadline(h, unseen(4, 4));
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(4));
+});
+
+test("goods with no pickup in the same tick as an action's own are no payment later", async () => {
+  const h = harness();
+  await owes(h, cobble(4), unseen(0));
+  const gathered = h.c.takingOut(cobble(4), unseen(0).inventory);
+  await later(h, unseen(8)); // the action's 4, and 4 more from nowhere
+  gathered(cobble(4), unseen(8).inventory);
+  h.state.now += 1_000;
+  await h.c.tick(unseen(12, 4), new Set(["cobblestone"]), signal); // mined
+  await waitEnds(h, unseen(12, 4));
+  assert.deepEqual(receivedBy(h, "Theo"), []);
+});
+
+test("what the cap holds back at a read of the bag is not credited by the next one", async () => {
+  const h = harness();
+  await owes(h, cobble(8), unseen(0));
+  await later(h, unseen(4, 4)); // their toss
+  await later(h, unseen(8, 4)); // made, while no trade has spent the pickups
+  await waitEnds(h, unseen(8, 4));
+  h.state.now += 1_000;
+  await h.c.tick(unseen(12, 8), new Set(["cobblestone"]), signal); // mined
+  await waitEnds(h, unseen(12, 8));
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(4));
+});
+
+test("a partner who came late in a gather is not credited with what came in before", async () => {
+  const h = harness();
+  const beside = (name: string, count: number): BotSnapshot => ({ ...holding(snapshot(), "cobblestone", count), players: [{ username: name, position: { x: 2, y: 64, z: 0 } }] });
+  await owes(h, cobble(8), beside("Theo", 0), "Bruno"); // the older trade, which the goods went to when all who were near shared them
+  await owes(h, cobble(8), beside("Theo", 0));
+  const gathered = h.c.takingOut([{ item: "cobblestone", count: Infinity }], beside("Theo", 0).inventory);
+  await later(h, beside("Theo", 8));
+  h.state.now += 31_000; // Theo is no longer lately near
+  await h.c.tick(beside("Bruno", 9), new Set(), signal);
+  await later(h, beside("Bruno", 10));
+  gathered(cobble(2), beside("Bruno", 10).inventory);
+  await later(h, beside("Bruno", 10));
+  assert.deepEqual([receivedBy(h, "Theo"), receivedBy(h, "Bruno")], [cobble(8), []]);
+});
+
+test("what the cap holds back at a collect's end hides no later payment once it left the bag", async () => {
+  const h = harness();
+  await owes(h, cobble(8), unseen(0));
+  await later(h, unseen(4, 4)); // their toss, walked over
+  await later(h, unseen(8, 4)); // made, while no trade has spent the pickups: the cap lets it through
+  await waitEnds(h, unseen(8, 4)); // the bag is read, 4 credited of the 8
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(4));
+  await later(h, unseen(4, 4)); // the made ones are used
+  await later(h, unseen(8, 8)); // the rest of their toss, walked over
+  await atDeadline(h, unseen(8, 8));
+  assert.deepEqual(receivedBy(h, "Theo"), cobble(8));
 });

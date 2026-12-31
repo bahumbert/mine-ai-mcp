@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { farmPromptFacts, goalP50, orderCheckWorst } from "./prompt-fixtures.ts";
+import { farmPromptFacts, goalP50, orderCheckWorst, ownCheckWorst } from "./prompt-fixtures.ts";
 import { opportunityLine } from "./opportunities.ts";
 import { goalParts, SHRINK_ORDER } from "./prompt-parts.ts";
 import { personaPrompt } from "./llm-mind.ts";
-import { orderCheckParts, orderCheckSystemPrompt } from "./order-end-check.ts";
+import { ORDER_CHECK_RULES, OWN_GOAL_CHECK_RULES, orderCheckParts, orderCheckSystemPrompt } from "./order-end-check.ts";
 import { HINTS } from "./prompt-budget.ts";
 import {
   budgetFor,
@@ -30,6 +30,17 @@ test("the order check's worst case fits its budget at level 0, and one token les
   assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
   assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
   assert.deepEqual(fitted(PROMPT_BUDGET.check - 1).shrunk, ["steps: older details cut to 160 characters"]);
+});
+
+test("an own goal's check worst case fits its budget with nothing shrunk, and its rules are no longer than the order's", () => {
+  const input = ownCheckWorst();
+  const system = orderCheckSystemPrompt(personaPrompt(input.persona, true, false), true);
+  assert.equal(input.objective.requester, null);
+  assert.equal(input.steps.length, 20);
+  const fitted = (tokens: number) => fitPrompt(system, orderCheckParts(input), SHRINK_ORDER.check, tokens, DEFAULT_CHARS_PER_TOKEN);
+  assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
+  assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
+  assert.ok(OWN_GOAL_CHECK_RULES.length <= ORDER_CHECK_RULES.length, `${OWN_GOAL_CHECK_RULES.length} <= ${ORDER_CHECK_RULES.length}`);
 });
 
 /** A part that renders `lengths[level]` copies of `char` (level beyond the list: the last one). */

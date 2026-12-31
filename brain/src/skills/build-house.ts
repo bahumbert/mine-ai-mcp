@@ -35,6 +35,7 @@ import { previousOfReplaced, resumedClause, type PreviousNote } from "./unfinish
 import { holdSite, prepareSite } from "./site-prep.ts";
 import { houseRecordAt, standingHouse } from "./recorded-house.ts";
 import { mayFinishStandingHome, smallHomePlanAt, smallHomeShort } from "./small-home-build.ts";
+import { takenSiteRefusal, TAKEN_HEAD } from "./taken-site.ts";
 
 export { houseBox, siteBox };
 
@@ -100,7 +101,7 @@ async function buildFromStep(context: SkillContext, step: Extract<Step, { skill:
   const { plan } = house;
   const site = `${plan.site.door.x},${plan.site.door.y},${plan.site.door.z}`;
   // A resumed house's result says what it resumed (spec D5), its door as it stands now; a stopped result has no detail and stays as it is.
-  const said = (result: SkillResult): SkillResult => resumed === null || result.status === "stopped" || result.detail === undefined ? moved(result) : noted(result, resumedClause({ ...resumed, materials: house.plan.materials }, template, step));
+  const said = (result: SkillResult): SkillResult => resumed === null || result.status === "stopped" || result.detail === undefined || result.detail.startsWith(TAKEN_HEAD) ? moved(result) : noted(result, resumedClause({ ...resumed, materials: house.plan.materials }, template, step));
   let replaced = "";
   let replacedWhenBuilt = "";
   if (resumed === null) {
@@ -148,7 +149,7 @@ async function buildCleared(context: SkillContext, step: Extract<Step, { skill: 
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
   const moving = step.as === undefined && homed(own, plan.template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
-  return await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, again, told, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item));
+  return await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, house, start, remaining, replaced, replacedWhenBuilt, identity, step, again, told, previous, release }), home === null ? undefined : () => home.bill.map((entry) => entry.item));
 }
 
 /**
@@ -276,6 +277,7 @@ interface SitePlan {
   /** The same for a house built to its end in the step that started it: the note that stood comes back whole then, unless this house takes its place. */
   readonly replacedWhenBuilt: string;
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
+  readonly step: Extract<Step, { skill: "build" }>;
   /** A new house's own and materials, carried by every step a refusal of this step tells the model to repeat; a resumed house's carry only its `as`. */
   readonly again: FirstStepChoices;
   /** `again` as a result carries it when the record no longer keeps this house (`choicesToTell`). */
@@ -419,6 +421,8 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   const { template } = plan;
   const { kind } = template;
   const what = `a ${kind}`;
+  const taken = await takenSiteRefusal(context, { plan, step: sitePlan.step, own: sitePlan.own, resumed }, { giveBack: () => giveBack(context, held), giveUp: () => giveUp(context, held) });
+  if (taken !== null) return taken;
   // The house box in the plot: protected before the first block and again on every resume (the runtime keeps one region
   // per box): its own gathering and goals must not dig into the house (ADR-012). The build itself still works inside it.
   const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, houseBox(plan.batches.flat()), kind, `Keep my own digging out of the ${kind} I am building.`, context.self);

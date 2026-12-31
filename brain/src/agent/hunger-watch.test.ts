@@ -29,7 +29,7 @@ function fixture(hungryAt?: number) {
   const persona = hungryAt === undefined ? testPersona() : personaSchema.parse(personaFile({ hungryAt }));
   const host: SituationHost = {
     persona, random: () => 0, status: async () => hungry(20),
-    underCover: async () => state.covered, busy: () => state.busy, answeringNight: () => state.answer,
+    underCover: async () => state.covered, busy: () => state.busy, answeringNight: () => state.answer, lowHealthOpen: () => false,
     sleepRunning: () => state.sleepRunning, gettingFood: () => state.gettingFood, deciding: () => state.busy,
     raise: (info, snapshot) => { raised.push({ info, snapshot }); state.busy = [...state.busy, info.kind]; },
     end: (kind, detail, _snapshot, keepRunning) => { ended.push({ kind, detail, keepRunning }); state.busy = state.busy.filter((entry) => entry !== kind); },

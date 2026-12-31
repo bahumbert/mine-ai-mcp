@@ -105,6 +105,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // from 11025 to 13000 (a scan in steps of 1); raise 10860 and 10704 -> 11025, the smallest budget that keeps it whole.
   // The farm line says whose a member's harvest is (plan 2026-12-27-collab-live-finds Task 3, 57 characters): the
   // death-trip facts line is whole from 11042; raise 11025 -> 11042, the smallest budget that keeps it whole.
+  // No change for the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3): the facts line's edge is the test's constant `DEATH_TRIP_FACTS_EDGE` (`llm-mind-budget.test.ts`), under the budget.
+  // The third join of origin/main (level 7) into the collaboration track (2026-12-31), no change: the facts line is whole from 10990 and the asked-again
+  // form keeps its trip deaths from 11014 (a scan in steps of 1 from 10000 to 13000), both under the budget.
   work: 11042,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).

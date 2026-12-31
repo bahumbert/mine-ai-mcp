@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: creeper-escape-step
+tags: [regression]
+description: >-
+  Regression: a lit creeper behind a bot in a one-wide lane ends its escape blocked at a one-block step, so it stands and
+  takes the blast. The escape must step up one block and finish more than 7 blocks from the creeper at 20 health; a
+  two-block ledge in the same run is the control and must stay blocked. Expected red on the base at 20 and 10 ticks a
+  second (unverified until the master's run; plan 2026-12-28-fix-fight-choice, Task 1).
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/creeper-escape-step.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -24 -60 -8 12 -50 8 air"
+  - "fill -24 -63 -8 12 -62 8 dirt"
+  - "fill -24 -61 -8 12 -61 8 grass_block"
+  - "fill -24 -60 -8 -2 -60 8 grass_block"
+  - "fill -1 -60 -1 6 -59 -1 stone"
+  - "fill -1 -60 1 6 -59 1 stone"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], op: true, inventory: [] }
+params:
+  start: [0.5, -60, 0.5]
+  creeper: [3.5, -60, 0.5]
+  # Up to this many ticks for the swell: the creeper lights under 3 blocks, so it must pick its target and walk first (60 was too few, 2 of 2 runs).
+  observeTicks: 200
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

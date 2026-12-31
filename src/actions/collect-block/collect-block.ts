@@ -26,7 +26,7 @@ import { situationReader } from "../../world/target-situation.js";
 import { createDiscardedItems, type DiscardedItems } from "../../world/discarded-items.js";
 import { droppedItemName } from "../../world/item-pickup.js";
 import { useItemAt } from "../../world/item-use.js";
-import { observeToolTierLoss, type ToolTierLoss } from "../../world/tool-loss.js";
+import { observeToolTierLoss, toolLossPasses, type ToolTierLoss } from "../../world/tool-loss.js";
 import { bucketItems } from "../../world/buckets.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
@@ -237,14 +237,14 @@ export function beginCollectBlock(
     lostDrops: 0,
     mineRun: dependencies.mineRun ?? mine,
     random: dependencies.random,
-    toolLoss: observeToolTierLoss(bot),
+    toolLoss: observeToolTierLoss(bot, { passes: toolLossPasses(bot, request.onToolLoss, target.blockNames) }),
     routeGuard: new MineRouteGuard(bot, new AnchorTravel()),
     gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.wanted)),
   };
   lifetime?.addEventListener("abort", () => { attempt.toolLoss.close(); attempt.routeGuard.dispose(); }, { once: true });
   const fortune = carriesFortune(bot);
   observe(() => ({
-    baseline: { ...inventoryBefore },
+    baseline: { ...inventoryBefore }, objective: { remaining: 0 - attempt.broken.length, tolerance: 1, evadesOnly: true },
     checkpoint: { broken: attempt.broken.length, gained: attempt.gained(), requested: request.requested },
     completion: {
       kind: "current",
@@ -253,7 +253,7 @@ export function beginCollectBlock(
     },
   }));
   return async (context: ActionContext): Promise<CollectBlockResult> => {
-    const result = reportToolLoss(await runCollection(attempt, context), attempt.toolLoss.loss());
+    const result = reportToolLoss(await runCollection(attempt, context), attempt.toolLoss.losses().at(-1) ?? null);
     return fortune ? { ...result, collected: { ...result.collected, fortune } } : result;
   };
 }

@@ -5,6 +5,8 @@ import type { Bot } from "mineflayer";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { familyIndexOf } from "./item-families.js";
 import { watchServerTags } from "./server-tags.js";
+import { DEFAULT_FOOD_POLICY } from "../survival/policy/contract.js";
+import { selectPolicyFood } from "../survival/perception/food.js";
 import { isAutoEdibleFood, isRawFood, selectReflexFood } from "./food.js";
 
 const SHIPPED_VERSIONS = ["1.19.4", "1.20.1", "1.20.4", "1.20.6", "1.21.1", "1.21.4"] as const;
@@ -86,3 +88,30 @@ test("the reflex's choice is unchanged on 1.21.4: every pair of vanilla foods ca
   }
   assert.deepEqual(differences, []);
 });
+
+// --- owed food is kept for last (plan 2026-12-26-l7-trade-count Task 7) ----------------------------------------------
+
+const OWED_BEEF = [{ item: "cooked_beef", count: 4 }];
+
+/** At ordinary hunger (raw held back): what is carried, what is owed, the meal, and the raw food named as held back. */
+const OWED_MEALS: readonly [string, Record<string, number>, readonly { item: string; count: number }[], string | null, (string | null)?][] = [
+  ["other food goes before owed food", { cooked_beef: 4, bread: 3 }, OWED_BEEF, "bread", null],
+  ["what is beyond the kept count is food like any other", { cooked_beef: 5, bread: 3 }, OWED_BEEF, "cooked_beef", null],
+  ["two trades owing one food are summed", { cooked_beef: 4, bread: 3 }, [{ item: "cooked_beef", count: 2 }, { item: "cooked_beef", count: 2 }], "bread", null],
+  ["only owed food carried is eaten", { cooked_beef: 4 }, OWED_BEEF, "cooked_beef", null],
+  ["less than is owed, carried alone, is eaten", { cooked_beef: 3 }, OWED_BEEF, "cooked_beef", null],
+  ["held-back raw food goes before owed food", { cooked_beef: 4, porkchop: 2 }, OWED_BEEF, "porkchop", null],
+  ["with nothing owed the raw rule stands", { porkchop: 2 }, [], null, "porkchop"],
+  ["with no owed food carried the raw rule stands", { porkchop: 2 }, OWED_BEEF, null, "porkchop"],
+  // Which raw food is named as held back is not the point here: the owed one would not be eaten either.
+  ["with only owed raw food in danger the raw rule stands", { beef: 4, porkchop: 2 }, [{ item: "beef", count: 4 }], null],
+];
+
+for (const [name, carried, keep, meal, held] of OWED_MEALS) {
+  test(`the automatic eaters: ${name}`, () => {
+    const { bot } = createFakeBot({ health: 20, food: 12, carried });
+    const selection = selectPolicyFood(bot, { ...DEFAULT_FOOD_POLICY, keep });
+    assert.equal(selection.food?.name ?? null, meal);
+    if (held !== undefined) assert.equal(selection.withheld?.name ?? null, held);
+  });
+}

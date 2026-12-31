@@ -5,8 +5,8 @@ import { inventoryCounts } from "../../../src/actions/collect-block/collection-f
 import { arenaPoint } from "../arena/params.ts";
 import { createMeasureReader } from "../contract/checks/combat-data-measure.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { expectRefusedEscape, failUntilPinned, readServerBody } from "./pinned-escape.ts";
-import { forbidDigStraightDown } from "./styled-navigate.ts";
+import { expectRefusedEscape, failUntilPinned, readServerBody } from "./perch-collect-then-bridge-shared.ts";
+import { forbidDigStraightDown } from "./styled-navigate-shared.ts";
 
 /** Whether the server holds the block in the cell (the actor must be an operator). */
 async function serverHolds(context: ScenarioContext, cell: { x: number; y: number; z: number }, block: string): Promise<boolean> {

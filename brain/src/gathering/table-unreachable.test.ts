@@ -127,6 +127,69 @@ test("a table within reach where it stands is used, and no table is crafted", as
   assert.deepEqual(tableAndPickaxe(runtime), ["craft wooden_pickaxe"], calledTools(runtime).join(", "));
 });
 
+/** A home 20 blocks from the bot (which stands at 0,64,0): the walk back to it is needed (farther than 3 blocks). */
+const FAR_HOME = { x: 20, y: 64, z: 0 };
+
+for (const [label, error] of [["no route", NO_ROUTE], ["a slow walk", "[NAVIGATION_SLOW] The walk got almost no nearer."]] as const) {
+  test(`the walk back to the site ends with ${label}, no table near, one carried: the craft runs where the bot stands, and is done`, async () => {
+    const runtime = tableRuntime([{ name: "oak_planks", count: 9 }, { name: "crafting_table", count: 1 }], []);
+    runtime.failNext.navigate = { error };
+    const site = { home: FAR_HOME };
+    const result = await craftAtHome({ ...gathering(runtime), wear: newKnowledge() }, PICKAXE, "supplies", site, () => undefined);
+    assert.equal(result?.status, "done", `${JSON.stringify(result)}; ${calledTools(runtime).join(", ")}`);
+    assert.deepEqual(site.home, runtime.snapshot.position, "the site moves to where the bot stands");
+  });
+}
+
+/** The real refusal of a temporary craft with no table carried (src/actions/temporary-workstation.ts:338); the fake would craft. */
+const NOT_CARRIED = "[WORKSTATION_NOT_CARRIED] No crafting_table is carried for temporary use.";
+
+test("the walk back to the site ends with no route, no table near, none carried: the craft's own failure is the result", async () => {
+  const runtime = tableRuntime([{ name: "oak_planks", count: 9 }], []);
+  runtime.failNext.navigate = { error: NO_ROUTE };
+  runtime.failNext.craft_item = { error: NOT_CARRIED };
+  const result = await craftAtHome({ ...gathering(runtime), wear: newKnowledge() }, PICKAXE, "supplies", { home: FAR_HOME }, () => undefined);
+  assert.deepEqual(result, { status: "failed", detail: NOT_CARRIED }, JSON.stringify(result));
+});
+
+test("the walk back to the site fails after the bot moved on the way: the table in reach from there is walked to, not set down again", async () => {
+  const runtime = tableRuntime([{ name: "oak_planks", count: 9 }], ["60,64,0"]);
+  runtime.failNext.navigate = { error: NO_ROUTE, effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; } };
+  const result = await craftAtHome({ ...gathering(runtime), wear: newKnowledge() }, PICKAXE, "supplies", { home: { x: 80, y: 64, z: 0 } }, () => undefined);
+  assert.equal(result?.status, "done", JSON.stringify(result));
+  assert.deepEqual(tableAndPickaxe(runtime), ["craft wooden_pickaxe"], calledTools(runtime).join(", "));
+});
+
+test("a table near that the walk could not reach, and the walk back fails too: the table is walked to once, its cell recorded, and null", async () => {
+  const runtime = tableRuntime([{ name: "oak_planks", count: 9 }], [TABLE_CELL]);
+  runtime.failures.navigate = NO_ROUTE;
+  const knowledge = newKnowledge();
+  const result = await craftAtHome({ ...gathering(runtime), wear: knowledge }, PICKAXE, "supplies", { home: FAR_HOME }, () => undefined);
+  assert.equal(result, null, JSON.stringify(result));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate" && call.input.x === 6).length, 1, calledTools(runtime).join(", "));
+  assert.ok(knowledge.refusedTables.has(TABLE_CELL));
+  assert.deepEqual(tableAndPickaxe(runtime), [], calledTools(runtime).join(", "));
+});
+
+test("a walk back to the site that a hostile contact stops is the result: nothing is crafted", async () => {
+  const runtime = tableRuntime([{ name: "oak_planks", count: 9 }], []);
+  runtime.failNext.navigate = { error: HOSTILE };
+  const result = await craftAtHome({ ...gathering(runtime), wear: newKnowledge() }, PICKAXE, "supplies", { home: FAR_HOME }, () => undefined);
+  assert.ok(result?.status === "failed" && /HOSTILE_CONTACT/u.test(result.detail), JSON.stringify(result));
+  assert.deepEqual(tableAndPickaxe(runtime), [], calledTools(runtime).join(", "));
+});
+
+test("a cancel at the walk back to the site stops the craft: nothing is crafted and the result is stopped", async () => {
+  const runtime = tableRuntime([{ name: "oak_planks", count: 9 }, { name: "crafting_table", count: 1 }], []);
+  const controller = new AbortController();
+  runtime.failNext.navigate = { error: NO_ROUTE, effect: () => controller.abort() };
+  const site = { home: FAR_HOME };
+  const result = await craftAtHome({ ...gathering(runtime), signal: controller.signal, wear: newKnowledge() }, PICKAXE, "supplies", site, () => undefined);
+  assert.deepEqual(result, { status: "stopped" }, JSON.stringify(result));
+  assert.deepEqual(tableAndPickaxe(runtime), [], calledTools(runtime).join(", "));
+  assert.equal(site.home, FAR_HOME, "a cancelled walk does not move the site");
+});
+
 test("a cancel at the walk to the table stops the craft: nothing is crafted at it and the result is stopped", async () => {
   const runtime = tableRuntime([{ name: "oak_planks", count: 9 }], [TABLE_CELL]);
   const controller = new AbortController();

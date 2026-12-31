@@ -114,21 +114,22 @@ type LoadedOrUnloaded = ReturnType<Bot["blockAt"]>;
 
 /**
  * The walls of a home plot around a cell, read at the cell's height: a flood over the passable cells that reach it,
- * a door or a fence gate counted as a wall. It is enclosed when the flood reaches no cell on the plot's edge and no
- * unloaded one. Every cell the flood met shares the answer, since they are one component of passable cells.
+ * a door or a fence gate counted as a wall, and the door's own cells too (H1). It is enclosed when the flood reaches no
+ * cell on the plot's edge and no unloaded one. Every cell the flood met shares the answer, since they are one component of passable cells.
  * It is not `walkColumns`: that flood runs over a dense column array with a bool per cell, and has no edge to stop at;
  * this one walks unbounded cells and stops at the first edge or unloaded cell it reaches.
  */
-function enclosureOf(bot: Bot, region: ProtectedRegion, read: (cell: Vec3) => LoadedOrUnloaded): (cell: Vec3) => boolean {
+function enclosureOf(bot: Bot, region: ProtectedRegion, door: Vec3, read: (cell: Vec3) => LoadedOrUnloaded): (cell: Vec3) => boolean {
   const known = new Map<string, boolean>();
-  const passable = (block: NonNullable<LoadedOrUnloaded>) =>
-    isPassable(observeMineflayerBlock(block)) && !tagsOf(block.name, bot.version).some((tag) => tag === "doors" || tag === "fence_gates");
+  const inDoorway = (cell: Vec3) => cell.x === door.x && cell.z === door.z && (cell.y === door.y || cell.y === door.y + 1);
+  const passable = (cell: Vec3, block: NonNullable<LoadedOrUnloaded>) =>
+    !inDoorway(cell) && isPassable(observeMineflayerBlock(block)) && !tagsOf(block.name, bot.version).some((tag) => tag === "doors" || tag === "fence_gates");
   const onEdge = (cell: Vec3) => cell.x === region.min.x || cell.x === region.max.x || cell.z === region.min.z || cell.z === region.max.z;
   return (start) => {
     const answered = known.get(cellKey(start));
     if (answered !== undefined) return answered;
     const first = read(start);
-    if (first === null || !passable(first)) return false;
+    if (first === null || !passable(start, first)) return false;
     const met = new Set<string>([cellKey(start)]);
     const stack: Vec3[] = [start];
     let sealed = true;
@@ -146,7 +147,7 @@ function enclosureOf(bot: Bot, region: ProtectedRegion, read: (cell: Vec3) => Lo
           sealed = false;
           break search;
         }
-        if (!passable(block)) continue;
+        if (!passable(next, block)) continue;
         met.add(key);
         stack.push(next);
       }
@@ -182,7 +183,7 @@ export function homeGround(bot: Bot, feet: Vec3): HomeGround | null {
     return isAir(read(cell)) && isAir(read(cell.offset(0, 1, 0)));
   };
   return {
-    region, door, underRoof, enclosed: enclosureOf(bot, region, read),
+    region, door, underRoof, enclosed: enclosureOf(bot, region, door, read),
     doorRow: { width, starts, ...walkColumns(width, size, starts, walkable) }, sees: faceSight(bot),
   };
 }

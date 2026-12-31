@@ -230,6 +230,14 @@ const dropFails = (w: Walker, error: string, effect?: () => void) => w.runtime.d
 const IRON_TAKEN = { status: "succeeded", error: null, dropped: [{ item: "iron_ingot", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true } } as const;
 const gives = (w: Walker): number => w.handoffs.filter((h) => h.kind === "give").length;
 const runGive = (clock: FakeClock, w: Walker) => clock.settle(w.relations.runHandoff(handoffOf(w, "give"), contextOf(w)), MINUTE_MS);
+const drops = (w: Walker): number => w.runtime.submitted.filter((c) => c.tool === "drop_item").length;
+
+/** `w` shuts itself in (`why` null: it is out again), with no situation: it can take no goods, and its tick tells `other`. */
+async function shutIn(w: Walker, other: Walker, why: string | null = SHELTERING): Promise<void> {
+  w.relations.trades.cannotTakeNow(why);
+  await look(w);
+  await other.relations.trades.settled();
+}
 
 /** Ayla, who paid or is owed a gift, is busy with a situation (`why`), or no longer (null): her tick tells Theo. */
 async function busyPayer(t: { readonly ayla: Walker; readonly theo: Walker }, why: string | null = SHELTERING): Promise<void> {
@@ -418,4 +426,167 @@ test("watch 2: a spot told while the give walked to the one before is walked to 
   await clock.advance(31_000);
   await look(t.theo);
   assert.equal(gives(t.theo), tried + 1);
+}));
+
+// A partner that cannot take goods (plan 2026-12-26-l7-trade-count T1, run vg4).
+
+test("a partner that shelters gets no toss, and two such gives count no try", onMockedClock(async (clock) => {
+  const t = await agreed();
+  t.theo.relations.trades.cannotTakeNow(SHELTERING);
+  for (let tries = 0; tries < 2; tries += 1) {
+    const ended = await runGive(clock, t.ayla);
+    assert.deepEqual([ended.outcome, ended.detail], ["busy", "Theo is sheltering until day: nothing given. The trade stays: Theo is sheltering until day; your give is tried again by itself once they are free."]);
+  }
+  await t.theo.relations.trades.settled();
+  assert.equal(drops(t.ayla), 0);
+  assert.deepEqual([tradeOf(t.ayla).state, tradeOf(t.theo).state], ["agreed", "agreed"]);
+}));
+
+test("an unpaid swap whose recipient shuts in: the clock waits and no give is taken; out again, the give is taken and done", onMockedClock(async (clock) => {
+  const t = await agreed();
+  t.theo.relations.trades.cannotTakeNow(SHELTERING);
+  assert.equal((await runGive(clock, t.ayla)).outcome, "busy");
+  await shutIn(t.theo, t.ayla);
+  const tried = gives(t.ayla);
+  await pass(clock, t, 5);
+  assert.equal(gives(t.ayla), tried, "held while he shelters");
+  assert.notEqual(tradeOf(t.ayla).pausedSince ?? null, null);
+  assert.notEqual(tradeOf(t.theo).pausedSince ?? null, null);
+  await shutIn(t.theo, t.ayla, null);
+  await look(t.ayla);
+  assert.equal(gives(t.ayla), tried + 1);
+  t.ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true } });
+  assert.equal((await runGive(clock, t.ayla)).outcome, "done");
+  assert.deepEqual([tradeOf(t.ayla).state, tradeOf(t.ayla).pausedSince], ["i_gave", null]);
+}));
+
+test("an unpaid swap under a recipient that never comes out is cancelled once the 15 minutes and its own time are used, with no score", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await shutIn(t.theo, t.ayla);
+  await pass(clock, t, 11);
+  assert.deepEqual([tradeOf(t.ayla).state, tradeOf(t.theo).state], ["agreed", "agreed"], "the clock waits");
+  await pass(clock, t, 19);
+  assert.deepEqual([tradeOf(t.ayla).state, tradeOf(t.theo).state], ["cancelled", "cancelled"]);
+  assert.deepEqual(scores(t.ayla, t.theo), []);
+}));
+
+test("a bot that paid and shuts itself in with no situation holds the clock too: its partner's give waits", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await aylaPays(t);
+  await shutIn(t.ayla, t.theo);
+  const tried = gives(t.theo);
+  await pass(clock, t, 12);
+  assert.deepEqual([tradeOf(t.ayla).state, tradeOf(t.theo).state, gives(t.theo)], ["i_gave", "they_gave", tried]);
+  assert.equal(t.theo.relations.trades.partnerBusy(tradeOf(t.theo).id), SHELTERING);
+}));
+
+// A payer on a player's order (plan 2026-12-26-l7-trade-count T2): the clocks wait, gives and waits go on.
+
+/** `w` is away on a player's order (`on` false: it is over): its tick tells `other`. */
+async function onOrder(w: Walker, other: Walker, on = true): Promise<void> {
+  w.relations.trades.awayOnOrder(on);
+  await look(w);
+  await other.relations.trades.settled();
+}
+const states = (t: { readonly ayla: Walker; readonly theo: Walker }) => [tradeOf(t.ayla).state, tradeOf(t.theo).state];
+const waitsOf = (w: Walker): number => w.handoffs.filter((h) => h.kind === "await").length;
+
+test("the payer's order over, the clock runs again and breaks the trade at its time", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await aylaPays(t);
+  await onOrder(t.theo, t.ayla);
+  await pass(clock, t, 5);
+  await onOrder(t.theo, t.ayla, false);
+  assert.deepEqual([tradeOf(t.ayla).pausedMs, tradeOf(t.ayla).pausedSince], [5 * MINUTE_MS, null]);
+  await pass(clock, t, 12);
+  assert.deepEqual(states(t), ["broken", "broken"]);
+}));
+
+test("a payer on an order is not broken at the pay-back time: the order holds the clock 15 minutes a trade at most", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await aylaPays(t);
+  await onOrder(t.theo, t.ayla);
+  await pass(clock, t, 12);
+  assert.notEqual(tradeOf(t.ayla).pausedSince ?? null, null, "the payer's record holds the clock");
+  await pass(clock, t, 8);
+  assert.deepEqual(states(t), ["i_gave", "they_gave"], "10 minutes of pay-back time and the pause");
+  await pass(clock, t, 7);
+  assert.deepEqual(states(t), ["broken", "broken"]);
+}));
+
+test("under the partner's order I wait for its side as before, told nothing of busy", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await aylaPays(t);
+  await onOrder(t.theo, t.ayla);
+  const id = tradeOf(t.ayla).id;
+  assert.equal(t.ayla.relations.trades.partnerBusy(id), null);
+  t.ayla.relations.trades.awaitEnded(id, "dropped");
+  const waits = waitsOf(t.ayla);
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal(waitsOf(t.ayla), waits + 1);
+}));
+
+test("a situation over the order pauses in full again, and its end leaves the order's clock-only pause", onMockedClock(async (clock) => {
+  const t = await agreed();
+  await aylaPays(t);
+  await onOrder(t.theo, t.ayla);
+  const id = tradeOf(t.ayla).id;
+  t.theo.relations.trades.awayOnOrder(false);
+  await shelter(t, "is getting food");
+  assert.equal(t.ayla.relations.trades.partnerBusy(id), "is getting food");
+  t.ayla.relations.trades.awaitEnded(id, "dropped");
+  const waits = waitsOf(t.ayla);
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal(waitsOf(t.ayla), waits, "no wait while it is busy");
+  t.theo.relations.trades.busyWith(null);
+  await onOrder(t.theo, t.ayla);
+  assert.equal(t.ayla.relations.trades.partnerBusy(id), null);
+  await look(t.ayla);
+  assert.equal(waitsOf(t.ayla), waits + 1, "waited for again");
+  assert.notEqual(tradeOf(t.ayla).pausedSince ?? null, null);
+}));
+
+test("I paid and await, on an order: no pause, and their give goes on", onMockedClock(async () => {
+  const t = await agreed();
+  await aylaPays(t);
+  await onOrder(t.ayla, t.theo);
+  assert.deepEqual([tradeOf(t.ayla).pausedSince ?? null, tradeOf(t.theo).pausedSince ?? null], [null, null]);
+  assert.equal(gives(t.theo), 1);
+}));
+
+test("part paid both ways, the payer on an order: its partner's give still comes due", onMockedClock(async (clock) => {
+  const t = pair();
+  await t.theo.relations.trades.onDecision({ action: "propose", give: IRON, get: BREAD, first: "me" }, "Ayla", t.theo.runtime.snapshot);
+  await t.ayla.relations.trades.onDecision({ action: "accept", give: BREAD, get: IRON, first: "them" }, "Theo", t.ayla.runtime.snapshot);
+  await t.theo.relations.trades.settled();
+  await look(t.ayla);
+  const id = tradeOf(t.theo).id;
+  await t.theo.relations.trades.tookInHandoff(id, [{ item: "iron_ingot", count: 2 }]);
+  t.theo.runtime.addItem("iron_ingot", -2);
+  t.ayla.runtime.addItem("iron_ingot", 2);
+  await t.ayla.relations.trades.tookInHandoff(id, [{ item: "bread", count: 2 }]);
+  t.ayla.runtime.addItem("bread", -2);
+  t.theo.runtime.addItem("bread", 2);
+  await look(t.theo);
+  await look(t.ayla);
+  await onOrder(t.ayla, t.theo);
+  assert.notEqual(tradeOf(t.theo).pausedSince ?? null, null, "the payer's clock waits");
+  t.theo.relations.trades.handoffDropped(id);
+  const tried = gives(t.theo);
+  await clock.advance(31_000);
+  await look(t.theo);
+  assert.equal(gives(t.theo), tried + 1);
+}));
+
+test("a bot shut in that is owed nothing by the trade pauses no clock", onMockedClock(async () => {
+  const t = pair();
+  await t.theo.relations.trades.onDecision({ action: "propose", give: IRON, get: [], first: "me" }, "Ayla", t.theo.runtime.snapshot);
+  await t.ayla.relations.trades.onDecision({ action: "accept", give: [], get: IRON, first: "them" }, "Theo", t.ayla.runtime.snapshot);
+  await t.theo.relations.trades.settled();
+  await look(t.ayla);
+  await shutIn(t.theo, t.ayla);
+  assert.equal(tradeOf(t.theo).state, "agreed");
+  assert.deepEqual([tradeOf(t.theo).pausedSince ?? null, t.ayla.relations.trades.partnerBusy(tradeOf(t.ayla).id)], [null, null]);
 }));

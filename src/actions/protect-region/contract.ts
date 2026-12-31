@@ -23,6 +23,9 @@ export const PROTECT_REGION_DESCRIPTION =
 
 const blockSchema = z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() });
 
+/** One line of text: no control character and no line or paragraph separator. A function, not a `pattern`: the published schema keeps none. */
+const isOneLine = (text: string): boolean => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text);
+
 export const protectRegionInputSchema = z.strictObject({
   corner_a: blockSchema.optional().describe("One corner of the box, inclusive; give corner_b with it."),
   corner_b: blockSchema.optional().describe("The opposite corner, inclusive."),
@@ -60,13 +63,20 @@ export const protectRegionInputSchema = z.strictObject({
     .trim()
     .min(1)
     .max(32)
+    .refine(isOneLine, "owner must be one line of text, with no control characters: send the player's name as the game spells it")
     .optional()
     .describe("Whose build this is: a player's name. Omit it for this bot's own build."),
   village: z
     .literal(true)
     .optional()
     .describe("True for another member's village: its farm plot is open ground to the village. Give owner with it."),
-  label: z.string().trim().min(1).max(80).describe("A short name, e.g. \"Tom's house\"."),
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .refine(isOneLine, "label must be one line of text, with no control characters: send the name without line breaks")
+    .describe("A short name, e.g. \"Tom's house\"."),
   reason: z.string().trim().min(1).max(240).describe("Why, in your own words. Stored with the region."),
 });
 

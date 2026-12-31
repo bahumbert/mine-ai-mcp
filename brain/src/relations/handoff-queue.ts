@@ -1,9 +1,10 @@
 // The hand-offs a trade controller asked the agent for: which are on its stack, which are due to be taken, when a dropped one is taken again, and what the partner's hand-off told (where it waits, that it comes).
 import type { Position } from "../runtime-client.ts";
 import { RETAKE_AFTER_MS, type GiveBook } from "./gives.ts";
-import { awaitKey, type Handoff, sameBlock } from "./handoff.ts";
+import { awaitKey, type Handoff } from "./handoff.ts";
 import { owedItems } from "./trade.ts";
 import type { Trade } from "./types.ts";
+import { sameBlock } from "./walk-to-waiter.ts";
 
 export class HandoffQueue {
   /** Hand-offs the agent was asked for and has not ended, by trade id. */

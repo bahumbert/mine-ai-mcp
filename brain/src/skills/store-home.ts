@@ -11,11 +11,13 @@ import { STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotSnapshot, CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
+import { setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { usableWarehouse } from "../village/warehouse.ts";
 import { HOSTILE_CONTACT_RANGE } from "#src/survival/perception/combat/threats.js";
 import { distanceBetween } from "./positions.ts";
-import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, walkToDoor, type Ledger, type Placement } from "./store-deposit.ts";
+import { bedToStand, standAfter, standOnly, type ChestPart } from "./store-bed.ts";
+import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, storedWords, walkToDoor, type Ledger, type Placement, type StoreResult, type ToStore } from "./store-deposit.ts";
 
 const NO_HOME = "you have no home: build your own house or set_home first (drop_item buries instead)";
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
@@ -98,14 +100,14 @@ export async function homeLack(context: SkillContext, why: string, retry: string
   return { lack: looked.lack === null ? null : `your home has no chest with room and ${looked.lack.words}` };
 }
 
-/** `store_items`' look at a house with no plan: the step's result when it can take no load, else null. */
-async function refuseClaim(context: SkillContext, home: HomeRecord, why: string, retry?: string): Promise<SkillResult | null> {
+/** `store_items`' look at a house with no plan: how its chests part ends when it can take no load, else null. */
+async function refuseClaim(context: SkillContext, home: HomeRecord, { target, inventory, retry }: HomeLoad, why: string): Promise<ChestPart | null> {
   const looked = await lookAtClaim(context, home, why, retry);
-  if ("ended" in looked) return looked.ended;
+  if ("ended" in looked) return walkEnded(looked.ended);
   if (looked.lack === null) return null;
   context.foundRoom?.(false);
   const detail = `your home has no chest with room and ${looked.lack.words}; ${CHEST_WAY_OUT}, or drop_item what you need least`;
-  return { status: "failed", detail, ...(looked.lack.noCell === true && { noFreeCell: true as const }) };
+  return nothingWent(withSetDownWords({ status: "failed", detail, ...(looked.lack.noCell === true && { noFreeCell: true as const }) }, inventory, target), true);
 }
 
 /** The bot's own home plot of this home: its door is the plot's centre. Undefined when the land keeps no such row. */
@@ -159,11 +161,65 @@ async function tellHomeRoom(context: SkillContext, ledger: Ledger, placement: Pl
   else if (!ledger.interrupted && placement.at === null && (await homeChests(context, home)).usable.length === 0) context.foundRoom?.(false);
 }
 
+/** What a home store puts in, from what is carried: with `retry`, what a failed walk or a taken body says to send again. */
+interface HomeLoad extends ToStore {
+  readonly inventory: readonly CarriedStack[];
+  readonly retry?: string | undefined;
+}
+
+/** A chests part that put nothing in: `tryBed` false after a walk that failed. */
+const nothingWent = (result: ChestPart["result"], tryBed: boolean): ChestPart => ({ result, moved: false, tryBed, storedDetail: null });
+
+/** The chests part of a store whose walk home was stopped or refused. */
+const walkEnded = (walk: SkillResult): ChestPart => nothingWent(walk.status === "stopped" ? "stopped" : walk, false);
+
+/**
+ * A failed chests part adds the words of each carried item it was asked for that no step sets down (a furnace, a crafting table).
+ * A bed is left out (`standBedAtHome` says its own), and so is a chest: its words name this very step. The home is in this
+ * dimension here (`storeHome` checked it).
+ */
+function withSetDownWords(result: StoreResult, inventory: readonly CarriedStack[], target: ReadonlyMap<string, number>): StoreResult {
+  if (result.status !== "failed") return result;
+  const kept = inventory.filter((stack) => target.has(stack.name) && !(stack.families ?? []).some((family) => family === "bed" || family === STORAGE_FAMILY));
+  const words = setDownWordsFor(kept, true);
+  return words === null ? result : { ...result, detail: `${result.detail}; ${words}` };
+}
+
+/**
+ * The chests part of a home store: walks home, deposits into the home's chests nearest the door first, and places a carried
+ * container when none has room. What can be known before the walk is checked before it: no chest with room and no container carried.
+ */
+async function storeInChests(context: SkillContext, home: HomeRecord, load: HomeLoad, chestItem: BotSnapshot["chestItem"], why: string): Promise<ChestPart> {
+  const { target, notes, inventory, retry } = load;
+  const container = inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
+  // A house with a plan has its chests read once; one with none is read again at its door, from the world.
+  const planned = hasNoPlan(context, home) ? null : await homeChests(context, home);
+  if (planned === null) {
+    const refused = await refuseClaim(context, home, load, why);
+    if (refused !== null) return refused;
+  } else if (planned.usable.length === 0 && container === undefined) {
+    context.foundRoom?.(false);
+    const refusal: StoreResult = { status: "failed", detail: `no chest in your home has room and you carry none${chestItem ? `: get_items ${chestItem} makes one` : ""}` };
+    return nothingWent(withSetDownWords(refusal, inventory, target), true);
+  }
+  const unreached = await walkToDoor(context, home.door, "your home", why, retry);
+  if (unreached !== null) return walkEnded(unreached);
+  const chests = planned ?? await homeChests(context, home);
+  const ledger = await ledgerOf(context, target, retry);
+  const taken = chests.all.map(({ x, y, z }) => ({ x, y, z }));
+  const placement = await depositAndPlace(context, ledger, chests.usable, why, (container) => placeContainer(context, home, container, taken, ledger, why));
+  const moved = listItems(ledger.moved) !== "";
+  if (placement === "stopped") return { result: "stopped", moved, tryBed: false, storedDetail: moved ? storedWords(ledger) : null };
+  await tellHomeRoom(context, ledger, placement, home);
+  return { result: withSetDownWords(describeOutcome(ledger, placement, notes), ledger.inventory, target), moved, tryBed: !ledger.interrupted, storedDetail: null };
+}
+
 /**
  * Walks home and puts the items into its chests, nearest the door first; a carried container is placed inside the home,
- * or beside it on the plot, when no chest has room. What can be known before the walk is checked before it: no home in this dimension, nothing to
- * store, no chest with room and no container carried. `retry`: what a failed walk or a taken body says to send again,
- * when another step stores through this one.
+ * or beside it on the plot, when no chest has room ({@link storeInChests}). The only bed asked is stood at home after that
+ * (`store-bed.ts`), which walks there even when no chest can take the rest. No home in this dimension and nothing to store
+ * are told before anything is sent. `retry`: what a failed walk or a taken body says to send again, when another step stores
+ * through this one.
  */
 export async function storeHome(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string, retry?: string): Promise<SkillResult> {
   const home = context.home?.() ?? null;
@@ -172,25 +228,9 @@ export async function storeHome(context: SkillContext, step: Extract<Step, { ski
     const shared = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
     return { status: "failed", detail: shared === null ? NO_HOME : NO_HOME_SHARED };
   }
-  const { target, notes } = itemsToStore(step.items, before.inventory);
-  if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
-  const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
-  // A house with a plan has its chests read once; one with none is read again at its door, from the world.
-  const planned = hasNoPlan(context, home) ? null : await homeChests(context, home);
-  if (planned === null) {
-    const refused = await refuseClaim(context, home, why, retry);
-    if (refused !== null) return refused;
-  } else if (planned.usable.length === 0 && container === undefined) {
-    context.foundRoom?.(false);
-    return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
-  }
-  const unreached = await walkToDoor(context, home.door, "your home", why, retry);
-  if (unreached !== null) return unreached;
-  const chests = planned ?? await homeChests(context, home);
-  const ledger = await ledgerOf(context, target, retry);
-  const taken = chests.all.map(({ x, y, z }) => ({ x, y, z }));
-  const placement = await depositAndPlace(context, ledger, chests.usable, why, (container) => placeContainer(context, home, container, taken, ledger, why));
-  if (placement === "stopped") return { status: "stopped" };
-  await tellHomeRoom(context, ledger, placement, home);
-  return describeOutcome(ledger, placement, notes);
+  const { inventory } = before;
+  const asked = itemsToStore(step.items, inventory);
+  const { notes, bed } = bedToStand(step.items, inventory, asked, context.owed?.() ?? []);
+  if (asked.target.size === 0) return bed === null ? { status: "failed", detail: `nothing stored; ${notes.join("; ")}` } : standOnly(context, notes, why);
+  return standAfter(context, await storeInChests(context, home, { target: asked.target, notes, inventory, retry }, before.chestItem, why), bed, why);
 }

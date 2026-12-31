@@ -136,7 +136,7 @@ function carvedFromBedrock(open: Record<string, FakeCell>): Record<string, FakeC
   return { ...cells, ...open };
 }
 
-test("a shut-in bot with no farmland near searches once", async () => {
+test("a shut-in bot with no farmland near makes no farmland search", async () => {
   const { bot, clock } = farmBot(20, new Vec3(0.5, 63, 0.5), carvedFromBedrock({ "0,63,0": "air", "0,64,0": "air" }));
   using _timers = clock.install();
   await using runtime = createNavigationRuntime(bot);
@@ -144,7 +144,10 @@ test("a shut-in bot with no farmland near searches once", async () => {
   const walk = await clock.settle(new ActionRunner().run(createNavigateAction(bot, runtime),
     { x: 30, y: 62, z: 0, range: 0, dig: false, scaffold: false, build: true }), 120_000);
   assert.match(errorOf(walk.result), /\[NAVIGATION_STOPPED\].*no path found/);
-  assert.equal(count(events, "search_started"), 1);
+  // Two searches: the walk's own, and the one look for its drop that a held walk makes (spec 2026-12-27-fix-stuck-bots
+  // "Cost"). None is the farmland search: no farmland is near.
+  assert.equal(count(events, "farmland_landing_opened"), 0);
+  assert.equal(count(events, "search_started"), 2);
 });
 
 for (const rate of [20, 10])

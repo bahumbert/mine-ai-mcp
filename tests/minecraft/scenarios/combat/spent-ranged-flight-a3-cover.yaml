@@ -28,6 +28,9 @@ params:
   shooter_follow_range: 64
   # Drained by the driver to food 4 (no sufficient hunger, so no recovery source: the cover class of a2 decision version 3).
   drain_food: 4
+  # A bow skeleton stands to draw at about 16 blocks: with the default clear range (16) that flight counts as separated and
+  # the chain under test never starts (3 of 18 runs at 10 tps, 2026-12-27).
+  evade_clear_range: 36
   # The foreground navigate runs west, away from the shooter (integer coordinates: a fraction is INVALID_ARGUMENTS).
   target: [-40, -60, 0]
   # The successor walk: x and z are a step from where the actor stands then, y the floor level.

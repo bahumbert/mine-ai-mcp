@@ -553,7 +553,10 @@ export class AgentRelations {
     const asks = board.openAsks().filter((ask) => !same(ask.from, persona.username) && !this.asksRead.has(ask));
     await Promise.all(asks.map((ask) => {
       this.asksRead.add(ask);
-      return answerAsk({ persona, runtime, signal, board, book: this.book, trades: this.trades, mind, lacks, short, open, told: tellPlace, say, log }, ask)
+      // The far chests count as carried for the lacks line, as the chat tier's block reads them; the near ones come in with the bag.
+      const lacksWithChests = (inventory: BotSnapshot["inventory"]) => lacks(withStored(inventory, this.trades.holdings.noted().far));
+      const stored = async (snapshot: BotSnapshot) => (await this.ownStock(snapshot)).near;
+      return answerAsk({ persona, runtime, signal, board, book: this.book, trades: this.trades, mind, stored, lacks: lacksWithChests, short, open, told: tellPlace, say, log }, ask)
         .catch((error: unknown) => log(`could not answer ${ask.from}'s ask: ${String(error)}`));
     }));
   }

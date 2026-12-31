@@ -15,6 +15,15 @@ function runtimeDiagnostics(sup: SupervisorState) {
     heartbeatAgeMs: sup.clock.now() - sup.lastHeartbeat,
     activity: sup.activity,
     heartbeat: sup.heartbeat,
+    outage: sup.outage === null
+      ? null
+      : {
+        reason: sup.outage.reason,
+        final: sup.outage.final,
+        attempt: sup.outage.attempts,
+        // A wait for the next try is a failed state with its timer set; no timer means the reconnect stopped.
+        retrying: !(sup.runtime.kind === "failed" && sup.restartTimer === null),
+      },
     restarts: {
       used: recentRestarts(sup, windowMs).length,
       budget: sup.options.restartsPerWindow ?? RUNTIME_RESTARTS_PER_WINDOW,

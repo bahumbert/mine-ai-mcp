@@ -53,6 +53,9 @@ export const run: MineAiScenario = async context => {
     }
   });
   let defeated = false;
+  // A bare hand needs about 40 hits from one block: each hurt the server confirms is progress.
+  const onHurt = (packet: { entityId: number }) => { if (packet.entityId === target.id) context.progress("enderman hit"); };
+  bot._client.on("damage_event", onHurt);
   try {
     const result = await hunt(bot, {
       matches: entity => entity.id === target.id && entity.isValid,
@@ -69,5 +72,5 @@ export const run: MineAiScenario = async context => {
     const builtBelow = roofs.some(event => event.stopped === null && event.cell.y === start.y - 2);
     const passed = builtBelow && defeated && bot.health > 0;
     return { status: passed ? "succeeded" : "failed", detail: JSON.stringify({ builtBelow, roofs, health: bot.health, result }) };
-  } finally { stopObserving(); owner.survival.answered.clear(); }
+  } finally { bot._client.off("damage_event", onHurt); stopObserving(); owner.survival.answered.clear(); }
 };

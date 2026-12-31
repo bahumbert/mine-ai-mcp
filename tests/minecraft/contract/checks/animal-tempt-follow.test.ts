@@ -45,7 +45,7 @@ test("the scene's stillness guard and game-time bound hold every trial's worst c
   assert.equal(animalTemptFollow.waitsForFake, undefined, "the measured tempt fake of task b3 answers the check");
 });
 
-// the scene's goal timeout counts game ticks, and the trial is also cut at timeout + 120 s of wall time (tests/minecraft/README.md "watchdog"): at 10 tps the worst case must fit both
+// the scene's goal timeout counts game ticks, and the trial is also cut at timeout + 120 s of wall time: at 10 tps the worst case must fit both
 for (const ticksPerSecond of [20, 10]) {
   test(`the worst case of the whole assay fits the scene's timeout and wall backstop at ${ticksPerSecond} tps`, () => {
     const worst = worstCaseTicks();

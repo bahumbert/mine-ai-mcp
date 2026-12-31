@@ -8,7 +8,7 @@ import { readAirSupply } from "../../../src/world/air-supply.ts";
 import { botEyesInWater, hasQualifiedEyeWaterSample } from "../../../src/world/eyes-in-water.ts";
 import { SERVER_ANSWER_TICKS, waitForServerTicks } from "../../../src/world/world-age.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
-import { run as runSequence } from "./action-sequence.ts";
+import { runActionSequence as runSequence } from "./action-sequence-shared.ts";
 
 type Point = readonly [number, number, number];
 type Position = { readonly x: number; readonly y: number; readonly z: number };

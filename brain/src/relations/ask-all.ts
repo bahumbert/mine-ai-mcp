@@ -2,6 +2,7 @@
 // board, the answer of each bot that reads it, and the asker's pick among the yeses.
 import { manhattan } from "../conversation/state.ts";
 import { monotonicClock, positionOf, type Clock } from "../conversation/socialise.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { AskAnswer, AskAnswerInput, Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
@@ -9,8 +10,9 @@ import type { SkillResult } from "../skills.ts";
 import type { BoardAsk, BoardOffer, TradeBoard } from "./board.ts";
 import type { RelationBook } from "./book.ts";
 import type { TradeController } from "./controller.ts";
-import { carriedOf, freeInventory, sideText } from "./items.ts";
+import { carriedOf, freeInventory, freeStacks, heldTotal, sideText, type OwedItem } from "./items.ts";
 import { pickLine } from "./prompts.ts";
+import { withStored } from "./own-chests.ts";
 import { acquaintance } from "./record.ts";
 import { flipped } from "./trade.ts";
 import { agreedDetail, offerFor, type TradeAsks } from "./trading.ts";
@@ -45,6 +47,8 @@ export interface AskAnyoneDeps {
   readonly mind: Pick<Mind, "pickOffer">;
   readonly book: Pick<RelationBook, "summaries">;
   readonly trades: Pick<TradeController, "freeOf" | "checkDecision" | "onDecision" | "owed">;
+  /** What my own near chests hold: the offer counts them with the bag. */
+  readonly stored: (snapshot: BotSnapshot) => Promise<readonly HeldStock[]>;
   /** Keeps the place a yes carries. */
   readonly told: (name: string, place: Position) => void;
   /** The bot whose yes is about to be taken: its deal is this ask's. */
@@ -67,9 +71,12 @@ export async function askAnyone(deps: AskAnyoneDeps): Promise<SkillResult> {
   const self = persona.username;
   const snapshot = await deps.runtime.status();
   if (signal.aborted) return { status: "stopped" };
+  // Read before the deal check: nothing is awaited between that check and the ask's post.
+  const near = await deps.stored(snapshot);
+  if (signal.aborted) return { status: "stopped" };
   const early = deps.dealt?.();
   if (early) return early;
-  const offer = offerFor(snapshot.inventory, want, deps.bill, deps.trades.owed());
+  const offer = offerFor(withStored(snapshot.inventory, near), want, deps.bill, deps.trades.owed());
   board.postAsk({ from: self, want, offer, place: snapshot.position, ...(except !== undefined && { except }) });
   try {
     deps.log(`trade: ask anyone ${want.join(", ")}`);
@@ -148,8 +155,8 @@ async function pickYes(deps: AskAnyoneDeps, yeses: readonly BoardOffer[]): Promi
 }
 
 /**
- * Whether to ask my model at all, from my record of the asker and my free bag: someone I talked with, and I hold a wanted
- * item my running objective is not short of, or lack an offered one.
+ * Whether to ask my model at all, from my record of the asker and my free bag and near chests (the `inventory` it is given
+ * counts both): someone I talked with, and I hold a wanted item my running objective is not short of, or lack an offered one.
  */
 export function mayAnswer(ask: BoardAsk, record: Relation | null, inventory: BotSnapshot["inventory"], short: readonly string[]): boolean {
   return acquaintance(record) && (ask.want.some((item) => !short.includes(item) && carriedOf(inventory, item) > 0) || ask.offer.some(({ item }) => carriedOf(inventory, item) === 0));
@@ -167,6 +174,8 @@ export interface AnswerDeps {
   readonly book: Pick<RelationBook, "get" | "summaries">;
   readonly trades: Pick<TradeController, "openWith" | "checkDecision" | "onDecision" | "owed">;
   readonly mind: Pick<Mind, "answerAsk">;
+  /** What my own near chests hold (the bag's counts and the chests' are read together by {@link storedFree}). */
+  readonly stored: (snapshot: BotSnapshot) => Promise<readonly HeldStock[]>;
   readonly lacks: (inventory: BotSnapshot["inventory"]) => readonly string[];
   /** The items my running objective is short of its count: none of them is given. */
   readonly short: (inventory: BotSnapshot["inventory"]) => readonly string[];
@@ -177,6 +186,20 @@ export interface AnswerDeps {
   /** Says `line` to all, ending with `place`. */
   readonly say: (line: string, place: Position) => Promise<void>;
   readonly log: (line: string) => void;
+}
+
+/**
+ * The near chest rows less what the agreed trades keep of them: per item, the owed count the bag cannot cover (`heldTotal`
+ * less the carried count), taken off the rows as {@link freeStacks} takes a bag's held counts.
+ */
+function storedFree(rows: readonly HeldStock[], inventory: BotSnapshot["inventory"], owed: readonly OwedItem[]): HeldStock[] {
+  const kept = new Map<string, number>();
+  for (const item of new Set(rows.map((row) => row.item))) {
+    const count = Math.max(0, heldTotal(owed, item) - carriedOf(inventory, item));
+    if (count > 0) kept.set(item, count);
+  }
+  // `freeStacks` keys its stacks by `name`; a chest row keys its item by `item`.
+  return freeStacks(rows.map((row) => ({ ...row, name: row.item })), kept).map(({ name: _name, ...row }) => row);
 }
 
 /** The model's answer to `ask`, or null when the ask ended first: its call ends with it, queued or running. */
@@ -202,11 +225,14 @@ export async function answerAsk(deps: AnswerDeps, ask: BoardAsk): Promise<void> 
   const snapshot = await deps.runtime.status();
   // With a trade or an offer already open between us, the answer would replace or cross it.
   const busy = () => trades.openWith(from) !== undefined || board.offerFrom(from, self) !== undefined;
-  // What agreed or held trades keep back is not mine to give or to read as carried.
-  const bag = freeInventory(snapshot.inventory, trades.owed());
-  if (signal.aborted || busy() || !mayAnswer(ask, book.get(from), bag, deps.short(bag)) || !deps.open(snapshot)) return;
+  // What agreed or held trades keep back is not mine to give or to read as carried, in the bag or the chests near.
+  const owed = trades.owed();
+  const near = await deps.stored(snapshot);
+  const bag = freeInventory(snapshot.inventory, owed);
+  const held = freeInventory(withStored(snapshot.inventory, near), owed);
+  if (signal.aborted || busy() || !mayAnswer(ask, book.get(from), held, deps.short(held)) || !deps.open(snapshot)) return;
   const reply = await replyTo(deps, ask, {
-    persona, asker: from, want: ask.want, offer: ask.offer, bag, lacks: deps.lacks(bag),
+    persona, asker: from, want: ask.want, offer: ask.offer, bag, stored: storedFree(near, snapshot.inventory, owed), lacks: deps.lacks(held),
     opinion: book.summaries([from]).join(""), where: whereIs(snapshot, from, ask.place),
   });
   const over = () => signal.aborted || board.askFrom(from) !== ask;
@@ -214,7 +240,8 @@ export async function answerAsk(deps: AnswerDeps, ask: BoardAsk): Promise<void> 
   if (reply.give.length === 0 && reply.get.length === 0) return log(`trade: yes to ${from} dropped: it names no item`);
   deps.told(from, ask.place);
   const now = await deps.runtime.status();
-  const kept = findShortGive(reply.give, deps.short(freeInventory(now.inventory, trades.owed())));
+  const nowNear = await deps.stored(now);
+  const kept = findShortGive(reply.give, deps.short(freeInventory(withStored(now.inventory, nowNear), trades.owed())));
   if (kept !== undefined) return log(`trade: yes to ${from} dropped: my objective lacks ${kept}`);
   const deal = { action: "propose" as const, give: [...reply.give], get: [...reply.get], first: reply.first };
   const refused = trades.checkDecision(deal, from, now);

@@ -1,0 +1,56 @@
+template: ../../templates/flat-single-action.yaml
+
+name: navigate-strait-deep-water-land-across
+tags: [regression]
+description: >-
+  Navigate to dry land 80 blocks east across a 48-block strait of deep open water, with no boat (plan
+  2026-12-26-l7-find-words Task 1: the next action from a shore that the explore walk now reaches). Navigate refuses
+  the route up front with NAVIGATION_DEEP_WATER (the swim is longer than the 32-block budget), before the first step:
+  the bot stays on its start shore, dry, at 20 health. Run record
+  .mine-labs/runs/2026-12-26T21-15-57-313Z-t00015-s8-strait-deep-water-land-across/results.json: navigate failed in
+  221 ms with start equal to end, so the refusal, not a swim, is what the scenario sees.
+
+world:
+  gamerules:
+    randomTickSpeed: 0
+
+geometry:
+  # A corridor z -4..4 (nine wide), walled with bedrock to world-bottom (as necessary-lava-bridge.yaml): open grass
+  # beside a pool lets navigate walk round it (run 2026-12-26 #1: succeeded in 27.5 s). Walls at z -5 and z 5 from x -8
+  # to 81, end caps at x -8 and x 81: the only way to x 80 is through the pool.
+  - fill: { block: bedrock, from: [-8, -64, -5], to: [81, -30, -5] }
+  - fill: { block: bedrock, from: [-8, -64, 5], to: [81, -30, 5] }
+  - fill: { block: bedrock, from: [-8, -64, -4], to: [-8, -30, 4] }
+  - fill: { block: bedrock, from: [81, -64, -4], to: [81, -30, 4] }
+  # Deep open water is three deep with a water floor and at least nine wide in x and z (navigation/world/deep-water.ts):
+  # water from y -62 (the dirt under the grass) to y -58, x 16..63 (48 blocks, past the swim budget of 32), z -4..4.
+  # Narrower or shallower water is waded or swum, which ends no route (run 2026-12-26 #2: the one-wide corridor and the
+  # two-deep pool both succeeded). Dry land from x 64.
+  - fill: { block: water, from: [16, -62, -4], to: [63, -58, 4] }
+
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+
+params:
+  action: navigate
+  input:
+    x: 80
+    y: -60
+    z: 0
+    range: 2
+  expect:
+    status: failed
+    errorContains: NAVIGATION_DEEP_WATER
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    # The refusal leaves the bot where it started: it did not swim, drown or wade (a dry start shore is the point).
+    - { kind: reach, who: Actor, pos: [0.5, -60, 0.5], radius: 1 }
+    - { kind: health, who: Actor, health: 20 }

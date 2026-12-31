@@ -30,13 +30,14 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
   return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && (lines.moveThings === true || skill !== "move_things") && (lines.wall === true || skill !== "wall") && ((lines.claimHouse?.length ?? 0) > 0 || skill !== "claim_house"));
 }
 
+/** The usage line of one skill, as `lines` calls for it; `noFarm` (`OfferedLines.noFarm`) gives the farm line of a bot with no farm. */
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
   if (skill === "ask_chest") return askChestUsage(lines.askOps);
   if (skill === "claim_house") return claimUsage(lines.claimHouse ?? [], lines.claimVote === true);
   if (skill === "move_things") return moveThingsUsage(lines.oldHouseDoor);
   const { family } = styleOrDefault(persona.style);
   const asHouse = skill === "build" ? `${warehouseUsage(lines.villageWarehouse, family, TEMPLATES)}${freeUsage(lines.villageFree)}` : "";
-  const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);
+  const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, lines.noFarm === true, asHouse);
   if (skill === "store_items" && lines.sharedStore !== undefined) return storeUsage(persona, lines.sharedStore.home);
   if (skill === "wall" && lines.wallTakeDown === true) return `${line} ${WALL_TAKE_DOWN_USAGE}`;
   return skill === "build" ? `${line}${moveUsage(lines.villageMove)}` : line;

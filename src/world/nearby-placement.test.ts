@@ -371,9 +371,15 @@ for (const { house, change } of HOUSES) {
   });
 }
 
-test("a small house with no free cell but the bot's sends the furnace only where the bot can see: from a standing spot, else nowhere", async () => {
+/** `smallHouse` with no free cell in the room but the bot's, (3, 62, 0): with the passage behind it, one bed pair. */
+function fullSmallHouse(): Record<string, string> {
   const cells = smallHouse();
   for (let x = 3; x <= 5; x += 1) for (let z = -1; z <= 1; z += 1) if (x !== 3 || z !== 0) fill(cells, "stone", [x, 62, z], [x, 65, z]);
+  return cells;
+}
+
+test("a small house with no free cell but the bot's sends the furnace only where the bot can see: from a standing spot, else nowhere", async () => {
+  const cells = fullSmallHouse();
   const { bot, clock } = homeBot(cells, new Vec3(3, 62, 0), "furnace");
   assertPassageRefused(bot);
   using _timers = clock.install();
@@ -384,9 +390,26 @@ test("a small house with no free cell but the bot's sends the furnace only where
   assert.equal(walks.length, 1, JSON.stringify(walks));
   assert.equal(result.kind, "placed", JSON.stringify(result));
   if (result.kind !== "placed") return;
-  // The one roofed cell left, the bot's own, now in sight from the spot it walked to.
-  assert.deepEqual(result.position, new Vec3(3, 62, 0));
+  // H1: the door's empty cells count as wall, so (3, 62, 0) and the passage behind it are walled in: the room's last free
+  // bed pair. The furnace keeps off it by day (the next test) and goes to the yard, seen from the tunnel's mouth.
+  assert.deepEqual(walks, [new Vec3(1, 62, 0)]);
+  assert.deepEqual(result.position, new Vec3(-1, 62, -2));
   assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+});
+
+// The cause of the yard above: with no floor for a bed in the passage there is no pair, and the furnace stays in the room.
+test("a full small house with no bed pair takes the furnace in the room's cell, by no walk out of the house", async () => {
+  const cells = { ...fullSmallHouse(), [cellKey(new Vec3(2, 61, 0))]: "water" };
+  const { bot, clock } = homeBot(cells, new Vec3(3, 62, 0), "furnace");
+  using _timers = clock.install();
+  const { walk, walks } = walking(bot);
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "furnace", { walk }), 50);
+  const told = `${JSON.stringify(result)}; walks ${walks}`;
+  assert.equal(result.kind, "placed", told);
+  if (result.kind !== "placed") return;
+  assert.deepEqual(result.position, new Vec3(3, 62, 0), told);
+  // The room's cells and the tunnel's mouth are x 1..3 on the door's row.
+  for (const spot of walks) assert.ok(spot.x >= 1 && spot.x <= 3 && spot.z === 0, told);
 });
 
 test("at home a cell under leaves is not under a roof: a table goes in the open, not under the leaves", async () => {

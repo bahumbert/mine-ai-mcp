@@ -40,6 +40,8 @@ export interface StackDeps {
   applyPaperSettings(serverDir: string): Promise<void>;
   /** One line for the player: the console shows it and the launcher log keeps it. */
   say(line: string): void;
+  /** Watches a started bot's host for a lost connection (`stack-connection.ts`); absent: the real watch. A stack test supplies a no-op, since the real one polls for as long as the bot runs. */
+  watchBotConnection?(state: StackState, bot: RunningBot): void;
   /** Starts the chat command sources once the stack runs; absent: the real ones (`chat/sources.ts`). A stack test supplies a recording stand-in, since the real loops poll for as long as the stack runs. */
   startChatCommands?(state: StackState): ChatCommandsHandle;
 }

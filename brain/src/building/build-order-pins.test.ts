@@ -139,20 +139,20 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "tithe-barn": "59be0656adae54c3117c5959bcf102f6cba6e4228ad2203977f575526b52fdd0",
 };
 
-/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-27 with "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5; before it the small-home sentence after the walls clause, plan 2026-12-24-small-homes Task 5). */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-31 where "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5) joined the shorter temporary-house sentence (plan 2026-12-26-l7-body-tools Task 5; before them the small-home sentence after the walls clause and the list form out, plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "980f2c299d97cb76952992b7ec32dd7f2a4b3dbc3aada6b2701bf25a18c51b8c",
-  "east-asia": "452ea2900520533ee76c11bb17e20ce7e93f78f9ef514366f589f3acfd4e91dd",
-  "europe": "21bb35044c63347c0078a4a45f6a3496ffa8c3c93f0a2d80536b8ed7a839da70",
-  "north-america": "c90eb6a8763ffcdf2a5c597416cf6bd3e49a40d231f9d6587209e74b9aadac58",
+  "africa": "cfc85fe0a3e88fba60487d5370782688cc22165e9f9df81fb7438be24f7f6121",
+  "east-asia": "482fc0de685be7abecb4df4c604f532cf0355cd40e1cefac49a3ef39a969e298",
+  "europe": "e4b059e421783c228ce033a55a1221ae9f7f772b828bf880dc8ab6de70f1c492",
+  "north-america": "0504bb98542e39d9a91f5051133694cc676654b8f0bff5cda6c7a56374734104",
 };
 
-/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-27 with "near you" (plan 2026-12-27-collab-live-finds Task 5; before it with the list form out, plan 2026-12-24-small-homes Task 5). */
+/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-31 with the same two sentences (before them with the list form out, plan 2026-12-24-small-homes Task 5; before it, at 608ad01f: the house text the walls clause leaves as it was). */
 const PINNED_HOUSE_USAGE: Readonly<Record<string, string>> = {
-  "africa": "3182116baa5248837aefe031affa425af8f35b4800c93a9846c361fa86167c95",
-  "east-asia": "882e2392b811bd41761c33666873dddcd9db3ac4392b780f812036412657f48a",
-  "europe": "c2a52cfd5d6e5e972f0ab879740783f9da2280a6a9f7335a859e8bfc5d40eca2",
-  "north-america": "db88095f37a0524e577c5c0a9663a667fb62282c5a45f3f3f94b63d018a84000",
+  "africa": "249b67ff8d2be68535b0a5a410c6846e23b71907de440bc093d2e58544bdbbca",
+  "east-asia": "170f5033a146025bb6f560768c5a1e1106de7ed872045afd2721bf2e5c8dfc3b",
+  "europe": "b7752b1df772f7887d68fd776404e962134bc04e6d105dc4d61f056357a21a38",
+  "north-america": "a80954053b10f7322547eeb7dac61c25828ae17a7e8be8ccc626aef59ff38168",
 };
 
 /** `PINNED_CATALOGUE`: the catalogue line of each shipped house, at 608ad01f (walls have no catalogue line in the house lists). */
