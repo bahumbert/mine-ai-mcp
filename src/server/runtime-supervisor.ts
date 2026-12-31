@@ -122,6 +122,7 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     freeze: null,
     everReady: false,
     outage: null,
+    reconnects: NO_STREAK,
   };
 
   const links = new LinkHub({
@@ -296,7 +297,7 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
 /**
  * Applies one message of the current runtime child; a failed, failing or replaced child's messages are ignored. A
  * `connection_lost` before the first ready is the join failing (`RUNTIME_EXITED`); after it, the lost connection is
- * an outage the reconnect retries (`RUNTIME_DISCONNECTED`), and the outage's tries count on.
+ * an outage the reconnect retries (`RUNTIME_DISCONNECTED`), and its tries count on until the bot has stayed in.
  */
 function handleRuntimeMessage(parts: SupervisorParts, from: RuntimeChild, raw: unknown): void {
   const { sup } = parts;
@@ -333,6 +334,7 @@ function handleRuntimeMessage(parts: SupervisorParts, from: RuntimeChild, raw: u
     // Ready shows a live loop; the shorter deadline counts from here, not from the last start-up heartbeat.
     sup.lastHeartbeat = sup.clock.now();
     sup.streak = readyAgain(sup.streak, sup.lastHeartbeat);
+    sup.reconnects = readyAgain(sup.reconnects, sup.lastHeartbeat);
     if (reconnected || sup.streak.attempts > 0) printSupervisorLine(sup, { event: "runtime_ready", observedAt: new Date().toISOString(), attempt: sup.streak.attempts });
   }
 }

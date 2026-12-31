@@ -152,6 +152,7 @@ type PlannedRestart =
  */
 function planRestart(sup: SupervisorState, code: ObservedFailureCode, wasStarting: boolean): PlannedRestart | null {
   if (sup.stopping) return null;
+  settleReconnects(sup);
   if (code === "RUNTIME_DISCONNECTED") return { rule: "reconnect", decision: planReconnect(sup) };
   if (restartRuleOf(sup.options) === "window") {
     if (wasStarting) sup.startFailures += 1;
@@ -165,12 +166,22 @@ function planRestart(sup: SupervisorState, code: ObservedFailureCode, wasStartin
 }
 
 /**
+ * Any failure ends the play since the last `ready`: the reconnect streak starts again when that play reached
+ * `healthyMs` (under either rule). Its `readyAt` is dropped, so the time the runtime is down never counts as play.
+ */
+function settleReconnects(sup: SupervisorState): void {
+  const healthyMs = restartSettingsOf(sup.options)?.healthyMs ?? RUNTIME_RESTART.healthyMs;
+  sup.reconnects = { ...streakAt(sup.reconnects, sup.clock.now(), healthyMs), readyAt: null };
+}
+
+/**
  * The reconnect's decision, from the outage the handler set: a refusal the server named, or restarts off, stops it;
- * otherwise this is the next try, after the backoff the reconnect policy gives. Restarts are on under the rule `window`
- * when its window is not 0, under `delays` when it has settings.
+ * otherwise this is the streak's next try, after the backoff the reconnect policy gives. Restarts are on under the rule
+ * `window` when its window is not 0, under `delays` when it has settings.
  */
 function planReconnect(sup: SupervisorState): ReconnectDecision {
   const outage = sup.outage!;
+  outage.attempts = sup.reconnects.attempts;
   if (outage.final !== null) return { kind: "stop", reason: "final", final: outage.final };
   const windowRule = restartRuleOf(sup.options) === "window";
   const settings = restartSettingsOf(sup.options);
@@ -180,6 +191,7 @@ function planReconnect(sup: SupervisorState): ReconnectDecision {
   // time it reported, so a later stall would count the play as no play.
   if (!windowRule && settings !== null) sup.streak = streakAt(sup.streak, sup.clock.now(), settings.healthyMs);
   outage.attempts += 1;
+  sup.reconnects = { attempts: outage.attempts, readyAt: null };
   return { kind: "retry", attempt: outage.attempts, delayMs: reconnectDelayMs(outage.attempts, Math.random) };
 }
 

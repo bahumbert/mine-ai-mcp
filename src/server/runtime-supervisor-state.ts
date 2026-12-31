@@ -161,9 +161,11 @@ export interface SupervisorState {
   everReady: boolean;
   /** Set from a lost connection until the next `ready`: the reason, the refusal named (if any) and the tries so far. */
   outage: ConnectionOutage | null;
+  /** The reconnect tries in a row, kept across a `ready`: only `healthyMs` of play ends them, so a kick loop slows down. */
+  reconnects: RestartStreak;
 }
 
-/** A lost Minecraft connection not yet rejoined: `attempts` counts the reconnect tries the supervisor has planned. */
+/** A lost Minecraft connection not yet rejoined: `attempts` shows the count of the reconnect streak. */
 export interface ConnectionOutage {
   readonly reason: string;
   readonly final: FinalRefusal | null;

@@ -6,6 +6,7 @@ import {
   errorMessageOf,
   eventsOf,
   fakeSupervised,
+  fastRestart,
   hangNewest,
   mcpCall,
   whenFailed,
@@ -14,6 +15,7 @@ import {
   type FakeSupervised,
 } from "../test-support/supervised-runtime.js";
 import type { FinalRefusal } from "./lost-connection.js";
+import { RUNTIME_RESTART } from "./runtime-liveness.js";
 
 const TEN_MINUTES = 600_000;
 const LOSS = "the server closed the connection";
@@ -78,9 +80,74 @@ test("a 20-minute outage: each try waits its backoff, and the first ready ends t
   await whenHealthy(runtime.url);
   assert.equal((await diagnosticsOf(runtime.url)).outage, null);
 
-  // A new loss after the outage starts a new count.
+  // A new loss after ten minutes of play (healthyMs) starts a new count.
+  await play(runtime, RUNTIME_RESTART.healthyMs);
   const again = await loseNewest(runtime);
   assert.equal(again.runtime.failure.restart.attempt, 1);
+});
+
+/** The newest child lives `ms` of clock, beating as a live one does: a ready child silent for 1 s is a stall. */
+async function play(runtime: FakeSupervised, ms: number): Promise<void> {
+  const stop = runtime.clock.every(() => runtime.children.at(-1)!.beat(), 250);
+  await runtime.clock.advance(ms, 250);
+  stop();
+}
+
+/** Waits for the planned try's spawn and its `ready`; `attempt` of the wait is checked against its backoff. */
+async function rejoinAfterBackoff(runtime: FakeSupervised, attempt: number): Promise<void> {
+  const base = Math.min(5_000 * 2 ** (attempt - 1), 300_000);
+  const waited = await untilSpawn(runtime, runtime.children.length + 1, base + 5_000);
+  assert.ok(waited >= base && waited < base + 6_000, `try ${attempt} waited ${waited} ms, backoff ${base} ms`);
+  await whenHealthy(runtime.url);
+}
+
+for (const [label, options] of [
+  ["window", { restartWindowMs: TEN_MINUTES }],
+  ["delays", { restart: fastRestart }],
+] as const) {
+  test(`rule ${label}: a bot let in and lost again after seconds waits longer each time`, async (t) => {
+    const runtime = await fakeSupervised(t, `reconnect-loop-${label}`, options);
+    for (let attempt = 1; attempt <= 8; attempt += 1) {
+      const status = await loseNewest(runtime);
+      assert.equal(status.runtime.failure.restart.attempt, attempt);
+      assert.equal((await diagnosticsOf(runtime.url)).outage.attempt, attempt);
+      await rejoinAfterBackoff(runtime, attempt);
+      assert.equal((await diagnosticsOf(runtime.url)).outage, null);
+      await play(runtime, 3_000);
+    }
+  });
+}
+
+for (const [played, attempt] of [[60_000, 1], [59_999, 2]] as const) {
+  test(`a loss after ${played} ms of play, of 60 000 healthy, is try ${attempt}`, async (t) => {
+    const runtime = await fakeSupervised(t, `reconnect-healthy-${played}`, { restart: fastRestart });
+    await loseNewest(runtime);
+    await rejoinAfterBackoff(runtime, 1);
+    await play(runtime, played);
+    assert.equal((await loseNewest(runtime)).runtime.failure.restart.attempt, attempt);
+  });
+}
+
+test("play before a stall ends the reconnect count, though the restarted runtime is lost after seconds", async (t) => {
+  const runtime = await fakeSupervised(t, "reconnect-played-stall", { restart: fastRestart });
+  await loseNewest(runtime);
+  await rejoinAfterBackoff(runtime, 1);
+  await play(runtime, fastRestart.healthyMs);
+  assert.match(await hangNewest(runtime, 1), /restart 1 of 2/);
+  assert.equal((await loseNewest(runtime)).runtime.failure.restart.attempt, 1);
+});
+
+test("the time a stalled runtime is down is not play: a loss before its next ready goes on counting", async (t) => {
+  const slowRestart = { delays: [{ minMs: 100_000, maxMs: 100_000 }], attempts: 2, healthyMs: 60_000 };
+  const runtime = await fakeSupervised(t, "reconnect-down-time", { restart: slowRestart, silentStart: (start) => start === 3 });
+  await loseNewest(runtime);
+  await rejoinAfterBackoff(runtime, 1);
+  const request = mcpCall(runtime.url, 1, "hang");
+  await runtime.children.at(-1)!.arrived("/hang");
+  await runtime.clock.advance(1_250);
+  await errorMessageOf(await request);
+  await untilSpawn(runtime, 3, 110_000);
+  assert.equal((await loseNewest(runtime)).runtime.failure.restart.attempt, 2);
 });
 
 test("a lost connection after three stalls in the window restarts once more, without using the stall budget", async (t) => {
@@ -135,6 +202,14 @@ for (const final of ["name_in_use", "banned", "not_whitelisted"] as const) {
     assert.equal(outage.retrying, false);
   });
 }
+
+test("a refusal after a quick rejoin still shows the tries made", async (t) => {
+  const runtime = await fakeSupervised(t, "reconnect-refused-after-try", { restartWindowMs: TEN_MINUTES });
+  await loseNewest(runtime);
+  await rejoinAfterBackoff(runtime, 1);
+  await loseNewest(runtime, "banned");
+  assert.equal((await diagnosticsOf(runtime.url)).outage.attempt, 1);
+});
 
 test("a lost connection before the first ready is a failed join: one start-up retry, then down", async (t) => {
   const runtime = await fakeSupervised(t, "reconnect-join", {
