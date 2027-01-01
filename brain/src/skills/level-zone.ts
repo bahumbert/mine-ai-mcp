@@ -5,6 +5,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { sameDimension as areaIn } from "../land/plots.ts";
 import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
+import { headMaterials } from "../building/tool-materials.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
@@ -259,23 +260,25 @@ async function readLevelArea(runtime: BotRuntime, min: LevelBox["min"], max: Lev
 
 /** How many of an item the stacks hold beyond the blocks reserved for what comes next. */
 function spareOf(context: SkillContext, stacks: Stacks, reserved: Reserved): (item: string) => number {
-  // What it may spend: never the blocks reserved for what comes next (the house's own cobblestone), nor what an open trade owes.
+  // What it may spend: never the blocks reserved for what comes next (the house's own stone), nor what an open trade owes.
   return spareCounter(reserved, heldCounts(context.owed?.() ?? [], stacks))(stacks);
 }
 
-/** The block that fills `count` holes: the one the request names, else cobblestone when enough is spare, else dirt. */
+/** The block that fills `count` holes: the one the request names, else a stone when enough of it is spare, else dirt. */
 function fillBlockFor(count: number, has: (item: string) => number, fillWith: string | undefined): string {
-  // Dirt is the fill: quick to dig with a shovel and everywhere. Cobblestone only when enough of it is spare already;
-  // fetching it means mining stone (live 2026-10-02: a 42-block fill sent her mining for half an hour).
+  // Dirt is the fill: quick to dig with a shovel and everywhere. A stone (one a stone tool's recipes take) only when
+  // more of it than of dirt is spare, enough for every hole: fetching it means mining (live 2026-10-02: a 42-block
+  // fill sent her mining for half an hour).
   // A fill the request names (owner, 2026-10-02: "tell her with what materials to fill") is always used.
-  return fillWith ?? (has("cobblestone") >= count && has("cobblestone") > has("dirt") ? "cobblestone" : "dirt");
+  const stone = headMaterials("pickaxe").map(({ item }) => item).reduce((best, item) => (has(item) > has(best) ? item : best), "dirt");
+  return fillWith ?? (has(stone) >= count ? stone : "dirt");
 }
 
 function cellCount(batches: Batches): number {
   return batches.reduce((sum, batch) => sum + batch.length, 0);
 }
 
-/** The tool of each class the plan's dig needs and the stacks do not hold: stone when the cobblestone is spare, else wood. */
+/** The tool of each class the plan's dig needs and the stacks do not hold: stone when a stone is spare, else wood. */
 function toolsMissing(context: SkillContext, plan: LevelPlan, stacks: Stacks, reserved: Reserved): { item: string; count: number }[] {
   const has = spareOf(context, stacks, reserved);
   return plan.tools

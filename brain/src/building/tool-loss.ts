@@ -1,8 +1,6 @@
 import { heldCounts, spareCounter, type OwedItem } from "../relations/items.ts";
 import { errorCode, type CarriedStack, type ItemCount } from "../runtime-client.ts";
-
-/** Cobblestone a stone tool of each class takes: with that much spare, the tool is made in stone, else in wood. */
-export const TOOL_COBBLESTONE: Readonly<Record<string, number>> = { pickaxe: 3, axe: 3, shovel: 1, hoe: 2 };
+import { headMaterials } from "./tool-materials.ts";
 
 /**
  * Losses of one tool class with no gain between them that end a gathering step (a gain: a block the class's loss came on
@@ -26,9 +24,9 @@ export function lostToolClass(error: string | null | undefined): string | null {
   return /^\[TOOL_TIER_LOST\][^;]*; family: ([a-z_]+);/u.exec(error ?? "")?.[1] ?? null;
 }
 
-/** The best tier of a tool class the spare materials allow: stone with the cobblestone for it, else wood. */
+/** The best tier of a tool class the spare materials allow: stone when one of its stone recipes has its whole material spare, else wood. */
 export function toolToMake(toolClass: string, spare: (item: string) => number): string {
-  return spare("cobblestone") >= (TOOL_COBBLESTONE[toolClass] ?? 3) ? `stone_${toolClass}` : `wooden_${toolClass}`;
+  return headMaterials(toolClass).some(({ item, count }) => spare(item) >= count) ? `stone_${toolClass}` : `wooden_${toolClass}`;
 }
 
 /** What {@link ToolLosses} needs from the skill it serves. */

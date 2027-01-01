@@ -26,6 +26,18 @@ test("turns Mineflayer recipes into stable recursive steps and readable trees", 
   assert.match(preparation.plan.tree, /stick x2/);
   assert.match(preparation.plan.tree, /oak_log x1/);
 });
+test("a stone pickaxe is planned from the deepslate carried, though cobblestone's recipe is listed before it here", () => {
+  const { bot } = craftingBot({ cobbled_deepslate: 250, stick: 2 }, true, [
+    craftingRecipe("stone_pickaxe", 1, { cobblestone: 3, stick: 2 }, true),
+    craftingRecipe("stone_pickaxe", 1, { cobbled_deepslate: 3, stick: 2 }, true),
+  ]);
+
+  const preparation = planCraftingFromInventory(bot, [{ ...registry.itemsByName.stone_pickaxe, count: 1 }]);
+
+  assert.equal(preparation.kind, "ready");
+  assert.deepEqual(preparation.plan.carriedMaterials, [{ item: "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }]);
+});
+
 test("exposes missing leaves instead of the requested item", () => {
   const { bot } = craftingBot({});
   const target = registry.itemsByName.stone_pickaxe;
