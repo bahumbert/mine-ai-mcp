@@ -9,7 +9,7 @@ import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { lineFactsOf, tierCall, type LineFacts } from "./model-lanes.ts";
 import { describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
-import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, replySay, sameWords, withSay, type AskAnswer, type AskAnswerInput, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type PickOfferInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, REFUSAL_LIFTS, replySay, sameWords, withSay, type AskAnswer, type AskAnswerInput, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type PickOfferInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { answeringOnce, asOneRound, giftWords, withGiftAsked } from "./relations/gift-question.ts";
 import { askAnswerPrompt, askFieldsInstructions, describeAsk, describeOffers, parseAsks, parseGistPartners, pickOfferPrompt, readAskAnswer, readPick, readSpokenAnswer, readSwap, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
 import { AcceptHold } from "./village/answer-line.ts";
@@ -42,7 +42,7 @@ import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
 import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderCheckAnswer, type OrderCheckInput } from "./order-end-check.ts";
 import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
-import { checkExploreTarget, doneAfterPartSendBack, doneWithPartLeftSendBack, repeatSendBack } from "./work-send-backs.ts";
+import { checkExploreTarget, doneAfterPartSendBack, doneWithPartLeftSendBack, refuseFailedLately, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { hasStorage, offeredSkillLines, skillList, usageLines, type UsageLines } from "./work-skill-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
@@ -289,15 +289,7 @@ export class LlmMind implements Mind {
         const back = last?.told === true || last?.partly === true ? null : repeatSendBack(describeStep(step.data), last, this.resent(input));
         if (back !== null) throw new SendBack(back, "just-succeeded");
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
-        if (earlier !== undefined) {
-          // Rule 2 (owner, 2026-10-11): refused again and again with nothing changed, the objective is over.
-          const refusals = (refused.get(key) ?? 0) + 1;
-          refused.set(key, refusals);
-          if (refusals >= MAX_REFUSALS) {
-            return { kind: "give_up", guard: true, reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
-          }
-          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${REFUSAL_LIFTS}: choose a different step, or give this objective up`, "failed-lately");
-        }
+        if (earlier !== undefined) return refuseFailedLately(describeStep(step.data), earlier, refused);
         this.sendBackOnce(input, plotStepNotice(step.data, input));
         return { kind: "step", step: step.data, thought: reply.thought };
       }

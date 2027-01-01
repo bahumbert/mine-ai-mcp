@@ -2,6 +2,7 @@
 import { describeStep, type Step, targetItems } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
+import type { LastDeath } from "../last-death.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -191,6 +192,8 @@ export interface StepRun {
   readonly stalled: string | null;
   /** Why the death watch ended the step (`you died during this step at x y z ("cause")`), or null. */
   readonly died: string | null;
+  /** The death the watch ended the step for; absent when it did not. */
+  readonly death?: LastDeath;
   /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
   readonly leftOpen?: string;
   /** The door of a house whose sign was hung at the step's end, after its result was told. */

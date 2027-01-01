@@ -25,6 +25,8 @@ export interface DeathWatch {
   readonly settled: () => Promise<void>;
   /** Why this watch aborted the controller, or null (never aborted, or another abort came first). */
   readonly died: () => string | null;
+  /** The death that made this watch abort the controller, or null when it did not. */
+  readonly death: () => LastDeath | null;
 }
 
 /** The longest death cause the step's record keeps: the server's death message can carry a player's item or mob name. */
@@ -33,7 +35,7 @@ const MAX_CAUSE_CHARS = 120;
 const DEATH_READ_TIMEOUT_MS = DEFAULT_REQUEST_TIMEOUT_MSEC > 5_000 ? 2_000 : DEFAULT_REQUEST_TIMEOUT_MSEC;
 
 /** One line of plain text: a game text can hold a newline, which would start a fake step line in the next prompt. */
-function readable(cause: string): string {
+export function readable(cause: string): string {
   const line = cause.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim();
   return line.length > MAX_CAUSE_CHARS ? `${line.slice(0, MAX_CAUSE_CHARS - 3)}...` : line;
 }
@@ -69,6 +71,7 @@ async function readStatusUnlessAborted(status: () => Promise<BotSnapshot>, signa
  */
 export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps): DeathWatch {
   let died: string | null = null;
+  let seen: LastDeath | null = null;
   let pending: Promise<void> | null = null;
   let closed = false;
   const sample = (snapshot: BotSnapshot): void => {
@@ -76,6 +79,7 @@ export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps
     if (closed || baseline === undefined || controller.signal.aborted || death === null || death === undefined || death.observedAt === baseline?.observedAt) return;
     const { x, y, z } = death.position;
     const cause = death.cause === null ? "" : readable(death.cause);
+    seen = death;
     died = `you died during this step at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${cause === "" ? "" : ` (${JSON.stringify(cause)})`}`;
     controller.abort(new Error(died));
   };
@@ -106,5 +110,6 @@ export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps
       }
     },
     died: () => died,
+    death: () => seen,
   };
 }

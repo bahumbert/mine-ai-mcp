@@ -12,6 +12,7 @@ import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
+import { coordinates } from "./agent/situations.ts";
 import { conditionLine } from "./condition.ts";
 import { saidName, saidText } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
@@ -280,17 +281,35 @@ function madePart(made: MadeSoFar | null | undefined): PromptPart {
   return { key: "made", maxLevel: 2, render, label: (level) => `made: level ${level}` };
 }
 
-function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
-  const times = failure.count > 1 ? `failed ${failure.count} times, the last ` : "";
-  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now: do not send it)" : "";
-  return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(failure.detail, detailChars)}`;
+/** Whether the step is refused as it stands: failed often enough, and nothing that lifts it has changed. */
+const isRefused = (failure: EarlierFailure): boolean => failure.count >= MAX_STEP_FAILURES && !failure.changed;
+
+/**
+ * What the line says of a step that killed the bot (spec p5-orders D1): the game's messages quoted, the latest place, and
+ * the reason of its other failures when it also had some.
+ */
+function deathWords(deaths: NonNullable<EarlierFailure["deaths"]>, { count, detail, changed }: EarlierFailure): string {
+  const once = deaths.count === 1;
+  const causes = deaths.causes.map(({ cause, count: times }) => `${cause === null ? "no death message" : JSON.stringify(cause)}${once ? "" : ` x${times}`}`).join(", ");
+  const words = `you died doing this ${once ? "once" : `${deaths.count} times`} (${causes}), ${once ? "" : "the last "}at ${coordinates(deaths.position)}`;
+  return count > deaths.count && !changed ? `${words}; it also failed: ${detail}` : words;
 }
 
-/** The failures to show at a level: every refused one, and the latest of the others (the list is most recent first). */
+function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
+  const { count, deaths } = failure;
+  // A line of deaths only counts them in its own words.
+  const times = count > (deaths?.count ?? 1) ? `failed ${count} times, the last ` : "";
+  const lift = failure.strict === true ? "refused now, also after you move: until you carry a new kind of item" : "refused now: do not send it";
+  const refused = isRefused(failure) ? ` (${lift})` : "";
+  const reason = deaths === undefined ? failure.detail : deathWords(deaths, failure);
+  return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(reason, detailChars)}`;
+}
+
+/** The failures to show at a level: every refused one, every death, the latest of the others (the list is most recent first). */
 function failuresShown(failures: readonly EarlierFailure[], level: number): EarlierFailure[] {
   let others = 0;
   return failures.filter((failure) => {
-    if (failure.count >= MAX_STEP_FAILURES) return true;
+    if (isRefused(failure) || failure.deaths !== undefined) return true;
     others += 1;
     return others <= shownAt(FAILURES_NOT_REFUSED_SHOWN, level);
   });
@@ -300,14 +319,16 @@ function failuresShown(failures: readonly EarlierFailure[], level: number): Earl
  * Facts before, not corrections after (ADR-017): what already failed for this objective, and why. Other objectives'
  * failures guard by key (rule 2) but are not shown (live 2026-10-11: Theo's junk-drop hint of his own goal buried an
  * order's materials); nor is one whose cause changed (the inventory or the place differs: "no boat is carried" stayed
- * in a prompt while Vex crafted 13 boats). A refused step stays in front of the model at every level: a hidden refusal
+ * in a prompt while Vex crafted 13 boats). A step that killed the bot is shown in both cases (spec p5-orders D1). A refused step stays in front of the model at every level: a hidden refusal
  * would be a step sent back again and again.
  */
-function failuresPart(failures: readonly EarlierFailure[]): PromptPart {
+function failuresPart(failures: readonly EarlierFailure[], objective: string): PromptPart {
   const render = (level: number): string => {
     if (failures.length === 0) return "";
-    const lines = failuresShown(failures, level).map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
-    return `Steps that failed lately in this objective (the reason says what to do instead):\n${lines.join("\n")}`;
+    const shown = failuresShown(failures, level);
+    const lines = shown.map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
+    const whose = shown.every((failure) => failure.objective === objective) ? " in this objective" : "";
+    return `Steps that failed lately${whose} (the reason says what to do instead):\n${lines.join("\n")}`;
   };
   const label = (level: number) => `failures: ${failuresShown(failures, level).length} of ${failures.length} lines, details cut to ${shownAt(FAILURE_DETAIL_CHARS, level)} characters`;
   return { key: "failures", render, maxLevel: FAILURES_NOT_REFUSED_SHOWN.length - 1, label };
@@ -495,7 +516,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     pausedPart(input.paused),
     stepsPart(input.steps, input.made?.stepsTaken),
     madePart(input.made),
-    failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
+    failuresPart((input.earlierFailures ?? []).filter((failure) => (failure.objective === objective.text && !failure.changed) || failure.deaths !== undefined), objective.text),
     fixedPart("carried", carriedNote(input), "\n\n"),
   ];
 }

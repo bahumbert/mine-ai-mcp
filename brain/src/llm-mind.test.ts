@@ -5,9 +5,10 @@ import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { describeTrust } from "./order-consent.ts";
-import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
+import { MAX_REFUSALS, type ChatInput, type EarlierFailure, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { splitNestedSay } from "./bare-step-answer.ts";
+import { workParts } from "./prompt-parts.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -1541,6 +1542,69 @@ test("a step refused three times without a run in between ends the objective, ac
   assert.equal(refused.get(twice.key), 1);
   assert.equal((await spread.mind.next(input, signal)).kind, "give_up");
   assert.equal(refused.get(twice.key), 3);
+});
+
+// A death under a step (plan 2027-01-01-p5-orders Task 1, spec D1).
+const BUILD = { skill: "build", x: 40, z: 8 } as const;
+const FELL = "Ayla fell from a high place";
+/** The build that killed the bot twice, as `FailedSteps.earlier` gives it; `over` changes it. */
+const killedTwice = (over: Partial<EarlierFailure> = {}): EarlierFailure => ({ step: "build house at 40 8", key: stepKey(stepSchema.parse(BUILD)), detail: "you died during this step at 30 64 5", objective: "Build a house", minutesAgo: 2, count: 2, changed: false, strict: true, deaths: { count: 2, causes: [{ cause: FELL, count: 2 }], position: { x: 30.5, y: 64, z: 5.5 } }, ...over });
+/** The work prompt the model reads for `objective` with these earlier failures. */
+async function promptWith(earlierFailures: readonly EarlierFailure[], objective = "Build a house"): Promise<string> {
+  const { action, mind } = scriptedMind();
+  action.reply({ done: "ok" });
+  await mind.next(workInput(objective, { earlierFailures }), signal);
+  return action.requests[0]?.[1]?.content ?? "";
+}
+
+test("a refused step that killed the bot says how many failures were deaths: sent back with what lifts it, and at the third refusal given up", async () => {
+  const oneDeath = { count: 1, causes: [{ cause: FELL, count: 1 }], position: { x: 30, y: 64, z: 5 } };
+  const cases: readonly [Partial<EarlierFailure>, RegExp, string][] = [
+    [{}, /"build a small house" failed 2 times, 2 of them by your death, in the last 30 minutes, .*It is refused until you carry a new kind of item: choose a different step/u, "2 of them by your death (you died during this step at 30 64 5) and you carry no new kind of item since"],
+    [{ strict: undefined, deaths: oneDeath }, /failed 2 times, 1 of them by your death, .*It is refused until what you carry changes, you are 8 or more blocks/u, "1 of them by your death (you died during this step at 30 64 5) and nothing changed since"],
+  ];
+  for (const [over, sentBack, givenUp] of cases) {
+    const { action, mind } = scriptedMind();
+    action.reply({ thought: "Build.", step: BUILD }, { thought: "Build.", step: BUILD }, { thought: "Build.", step: BUILD });
+    const decision = await mind.next(workInput("Build a house", { earlierFailures: [killedTwice(over)] }), signal);
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", sentBack);
+    assert.equal(decision.kind === "give_up" && decision.reason, `"${describeStep(stepSchema.parse(BUILD))}" was refused 3 times: it failed 2 times lately, ${givenUp}`);
+  }
+});
+
+test("the prompt words a step that killed the bot by its deaths, the game's messages quoted", async () => {
+  const strict = " (refused now, also after you move: until you carry a new kind of item)";
+  const once = { count: 1, causes: [{ cause: null, count: 1 }], position: { x: -3.5, y: 64, z: 5 } };
+  const both = { count: 3, causes: [{ cause: FELL, count: 2 }, { cause: null, count: 1 }], position: { x: 30, y: 64, z: 5 } };
+  const lines: readonly [Partial<EarlierFailure>, string][] = [
+    [{}, `- build house at 40 8, 2 minutes ago${strict}: you died doing this 2 times ("${FELL}" x2), the last at 30 64 5`],
+    [{ strict: undefined }, `- build house at 40 8, 2 minutes ago (refused now: do not send it): you died doing this 2 times ("${FELL}" x2), the last at 30 64 5`],
+    [{ count: 3, deaths: both }, `- build house at 40 8, 2 minutes ago${strict}: you died doing this 3 times ("${FELL}" x2, no death message x1), the last at 30 64 5`],
+    [{ count: 1, strict: undefined, deaths: once }, "- build house at 40 8, 2 minutes ago: you died doing this once (no death message), at -4 64 5"],
+    [{ strict: undefined, deaths: once, detail: "[NO_ROUTE] no way there" }, "- build house at 40 8, failed 2 times, the last 2 minutes ago (refused now: do not send it): you died doing this once (no death message), at -4 64 5; it also failed: [NO_ROUTE] no way there"],
+    [{ changed: true }, `- build house at 40 8, 2 minutes ago: you died doing this 2 times ("${FELL}" x2), the last at 30 64 5`],
+    // Once something changed, the old reason of another failure is not repeated.
+    [{ changed: true, strict: undefined, deaths: once, detail: "no boat is carried" }, "- build house at 40 8, failed 2 times, the last 2 minutes ago: you died doing this once (no death message), at -4 64 5"],
+  ];
+  for (const [over, line] of lines) {
+    const prompt = await promptWith([killedTwice(over)]);
+    assert.ok(prompt.split("\n").includes(line), `${line}\nnot in:\n${prompt}`);
+  }
+});
+
+test("a death line stays at every budget level and takes no place from this objective's own failure", () => {
+  const own = { step: "craft 1 torch", key: "craft:torch", detail: "no coal", objective: "Get food", minutesAgo: 5, count: 1, changed: false };
+  const part = workParts(workInput("Get food", { earlierFailures: [killedTwice({ changed: true }), own] })).find(({ key }) => key === "failures")!;
+  const smallest = part.render(part.maxLevel);
+  assert.match(smallest, /- craft 1 torch, /u);
+  assert.match(smallest, /- build house at 40 8, /u);
+});
+
+test("a step that killed the bot is shown under another objective, and the heading then names no objective", async () => {
+  const other = await promptWith([killedTwice({ changed: true })], "Get food");
+  assert.match(other, /Steps that failed lately \(the reason says what to do instead\):\n- build house at 40 8, /u);
+  const own = await promptWith([killedTwice()]);
+  assert.match(own, /Steps that failed lately in this objective \(the reason says what to do instead\):\n/u);
 });
 
 test("a step unlike the ones that failed lately is not sent back; counts aside, the same thing is the same step", async () => {
