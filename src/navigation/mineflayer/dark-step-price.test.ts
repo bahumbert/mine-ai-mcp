@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { BEDTIME_END_TICK, BEDTIME_START_TICK } from "../../world/daylight.js";
+import { exposureOf } from "../../world/gear-exposure.js";
 import { watchPlacedLights } from "../../world/placed-lights.js";
 import { createFakeBot, type FakeHarness } from "../../test-support/fake-bot/index.js";
+import { createFakeClock } from "../../test-support/fake-bot/fake-clock.js";
 import { HORIZONTAL_TICKS_PER_BLOCK } from "../goals/index.js";
 import type { DarkStepPrice } from "../step-field.js";
 import { createDarkStepPrice } from "./dark-step-price.js";
@@ -74,10 +76,13 @@ const LIGHT_PAIRS = [[0, 0], [15, 0], [0, 5], [15, 5]] as const;
 /** y -64 is the world's floor: the cells sit just either side of the section edges at -48 and -32, and 0 shares a slot with -64 (level & 3). */
 const SPREAD_YS = [-64, -49, -48, -33, -32, 0];
 
-test("a cell is dark by the day rule (sky 0 and block 0) or the night rule (block 0 only), in every chunk, level and slot of the reader", () => {
-  for (const [timeOfDay, rule] of [
-    [NOON, (sky: number, block: number) => sky === 0 && block === 0],
-    [MIDNIGHT, (_sky: number, block: number) => block === 0],
+/** A covered cell bare (weight 1): 4 times (1 + 1). */
+const COVERED = 2 * PRICE;
+
+test("a cell is covered (sky 0 and block 0) at either hour, open dark (block 0 under a sky above 0) costs the plain price at night only, in every chunk, level and slot of the reader", () => {
+  for (const [timeOfDay, cost] of [
+    [NOON, (sky: number, block: number) => (sky === 0 && block === 0 ? COVERED : 0)],
+    [MIDNIGHT, (sky: number, block: number) => (block === 0 ? (sky === 0 ? COVERED : PRICE) : 0)],
   ] as const) {
     const harness = sceneAt(timeOfDay, { loadedColumns: [[0, 0], ...SPREAD_CHUNKS] });
     const cells: { x: number; y: number; z: number; sky: number; block: number }[] = [];
@@ -92,7 +97,7 @@ test("a cell is dark by the day rule (sky 0 and block 0) or the night rule (bloc
     const price = priceFrom(harness);
     // Alternating the cells makes each ask land on the slot another cell filled last.
     for (const cell of [...cells, ...cells.reverse()])
-      assert.equal(costAt(price, cell), rule(cell.sky, cell.block) ? PRICE : 0, `at ${timeOfDay}: ${JSON.stringify(cell)}`);
+      assert.equal(costAt(price, cell), cost(cell.sky, cell.block), `at ${timeOfDay}: ${JSON.stringify(cell)}`);
   }
 });
 
@@ -110,7 +115,7 @@ test("a layer or a section the client holds no data for adds nothing; a layer wi
     const harness = sceneAt(timeOfDay);
     const column = harness.bot.world.getColumnAt(new Vec3(0, -60, 0)) as unknown as LightWritingColumn;
     column.setBlockLight(new Vec3(4, -60, 0), 7);
-    assert.equal(costAt(priceFrom(harness), lone), PRICE, `at ${timeOfDay}: a layer with no section reads 0`);
+    assert.equal(costAt(priceFrom(harness), lone), COVERED, `at ${timeOfDay}: a layer with no section reads 0`);
   }
   const harness = sceneAt(NOON);
   lightAtCell(harness.bot, FEET, 15, 0);
@@ -128,7 +133,7 @@ test("a column holding no light section is read through the fake's measured ligh
   for (const timeOfDay of [NOON, MIDNIGHT]) {
     const harness = createFakeBot({ groundY: -61, position: new Vec3(0.5, -60, 0.5), server: { timeOfDay }, cells });
     const price = priceFrom(harness);
-    assert.equal(costAt(price, room), PRICE, `at ${timeOfDay}: sky 0, block 0 in a sealed cell`);
+    assert.equal(costAt(price, room), COVERED, `at ${timeOfDay}: sky 0, block 0 in a sealed cell`);
   }
   assert.equal(costAt(priceFrom(createFakeBot({ groundY: -61, position: new Vec3(0.5, -60, 0.5), server: { timeOfDay: NOON } })), NEARBY), 0, "open sky, by day: normal");
 });
@@ -140,16 +145,16 @@ test("the Nether and the End are priced by nothing: the day rule only, and no pr
   }
 });
 
-test("a search starting in a dark cell scales the goal estimate by 2, one starting in a lit cell by 1", () => {
+test("a search starting in a covered cell scales the goal estimate by 3 (4 + its 8 over 4), in an open dark one at night by 2, in a lit one by 1", () => {
   const harness = sceneAt(NOON);
   lightAtCell(harness.bot, FEET, 0, 0);
   lightAtCell(harness.bot, NEARBY, 15, 0);
-  assert.equal(priceFrom(harness, FEET).heuristicScale, 2);
+  assert.equal(priceFrom(harness, FEET).heuristicScale, 3);
   assert.equal(priceFrom(harness, NEARBY).heuristicScale, 1);
   const night = sceneAt(MIDNIGHT);
   lightAtCell(night.bot, FEET, 15, 0);
   lightAtCell(night.bot, NEARBY, 0, 4);
-  assert.equal(priceFrom(night, FEET).heuristicScale, 2, "at night any cell with block light 0 is dark, the sky open");
+  assert.equal(priceFrom(night, FEET).heuristicScale, 2, "at night a cell with block light 0 and sky 15 is open dark: (4 + 4) / 4");
   assert.equal(priceFrom(night, NEARBY).heuristicScale, 1);
 });
 
@@ -177,8 +182,8 @@ test("the hour and the dimension are read once per search, and each cell's light
   assert.equal(reads.columns - afterBuild.columns, 1, "a section's column is looked up once for the whole search");
 });
 
-test("a cell is settled by the least light read: by day a lit sky reads no block layer, at night the sky layer is never read", () => {
-  for (const [timeOfDay, expected] of [[NOON, { sky: 3, block: 1 }], [MIDNIGHT, { sky: 0, block: 3 }]] as const) {
+test("a cell is settled by the least light read: by day a lit sky reads no block layer; at night the sky is read only where block light is 0", () => {
+  for (const [timeOfDay, expected] of [[NOON, { sky: 3, block: 1 }], [MIDNIGHT, { sky: 3, block: 3 }]] as const) {
     const harness = sceneAt(timeOfDay);
     lightAtCell(harness.bot, FEET, 15, 0);
     lightAtCell(harness.bot, NEARBY, 0, 0);
@@ -208,14 +213,14 @@ test("a torch placed after the chunk was sent lights the cells it reaches, by da
     lightAtCell(harness.bot, { x: 1, y: -60, z: 5 }, 15, 15); // a marker, so the section holds data in both layers, as one the server sent does
     for (const cell of [FEET, NEARBY, FAR]) lightAtCell(harness.bot, cell, 0, 0);
     const before = priceFrom(harness);
-    assert.equal(costAt(before), PRICE, `at ${timeOfDay}: the chunk says dark before the torch`);
+    assert.equal(costAt(before), COVERED, `at ${timeOfDay}: the chunk says covered before the torch`);
     harness.world.setCell(TORCH, "torch");
     const after = priceFrom(harness);
     assert.equal(costAt(after), 0, `at ${timeOfDay}: three cells from the torch (11): lit`);
-    assert.equal(costAt(after, FAR), PRICE, `at ${timeOfDay}: 30 steps from it (0): still dark`);
-    assert.equal(costAt(before, { x: 4, y: -60, z: 0 }), PRICE, `at ${timeOfDay}: a search built before the torch reads the list it began with`);
+    assert.equal(costAt(after, FAR), COVERED, `at ${timeOfDay}: 30 steps from it (0): still covered`);
+    assert.equal(costAt(before, { x: 4, y: -60, z: 0 }), COVERED, `at ${timeOfDay}: a search built before the torch reads the list it began with`);
     harness.world.setCell(TORCH, "air");
-    assert.equal(costAt(priceFrom(harness)), PRICE, `at ${timeOfDay}: the torch broken again`);
+    assert.equal(costAt(priceFrom(harness)), COVERED, `at ${timeOfDay}: the torch broken again`);
   }
 });
 
@@ -230,7 +235,7 @@ test("a torch in the next chunk lights the cells of this one within its reach, a
   harness.world.setCell(new Vec3(28, -60, 0), "torch");
   const price = priceFrom(harness);
   assert.equal(costAt(price, reaching), 0, "13 steps: lit");
-  assert.equal(costAt(price, beyond), PRICE, "14 steps: dark");
+  assert.equal(costAt(price, beyond), COVERED, "14 steps: covered");
 });
 
 test("a column with no light section is read through the chunk's light and the search's own list: a torch placed after the search began changes nothing for it", () => {
@@ -266,46 +271,46 @@ test("a search begun at tick 12541 prices the day, the next at 12542 the night; 
 
 // ── The careful scale (plan 2026-12-11-l5-death-trips-a3 Task 2c) ────────────
 // A dark start with a lit cell within 8 cells (in x and z) and one cell up or down, and a goal within 160 ticks (40 blocks), takes 1.5 on the
-// goal estimate; the progress keeps the merged 2 whatever the estimate.
+// goal estimate; the progress keeps the start's own scale whatever the estimate (3 at a covered start, 2 at an open dark one at night).
 
-test("a dark start at night with a torch-lit cell 5 cells away, and a goal 120 ticks off: heuristic 1.5, progress 2 (the merged code: 2 and 2)", () => {
+test("a covered night start with a torch-lit cell 5 cells away, and a goal 120 ticks off: heuristic 1.5, progress 3 (the start's own scale)", () => {
   const price = priceFrom(nightWithLitCell({ x: 5, y: FEET.y, z: 0 }), FEET, 120);
   assert.equal(price.heuristicScale, 1.5);
-  assert.equal(price.progressScale, 2);
+  assert.equal(price.progressScale, 3);
 });
 
 test("the lit cell's reach is 8 cells in x and z and one level up or down; the estimate's bound is 0 < estimate <= 160: each side of each bound", () => {
-  // Each row is one lit cell (block light 4, a night start) and the scale it must give: 1.5 inside the reach, 2 just outside it.
+  // Each row is one lit cell (block light 4, a covered night start, scale 3) and the scale it must give: 1.5 inside the reach, 3 just outside it.
   const reach: readonly (readonly [string, { x: number; y: number; z: number }, number])[] = [
     ["8 cells in x", { x: 8, y: FEET.y, z: 0 }, 1.5],
-    ["9 cells in x", { x: 9, y: FEET.y, z: 0 }, 2],
+    ["9 cells in x", { x: 9, y: FEET.y, z: 0 }, 3],
     ["8 cells in -x", { x: -8, y: FEET.y, z: 0 }, 1.5],
-    ["9 cells in -x", { x: -9, y: FEET.y, z: 0 }, 2],
+    ["9 cells in -x", { x: -9, y: FEET.y, z: 0 }, 3],
     ["8 cells in z", { x: 0, y: FEET.y, z: 8 }, 1.5],
-    ["9 cells in z", { x: 0, y: FEET.y, z: 9 }, 2],
+    ["9 cells in z", { x: 0, y: FEET.y, z: 9 }, 3],
     ["8 cells in -z", { x: 0, y: FEET.y, z: -8 }, 1.5],
-    ["9 cells in -z", { x: 0, y: FEET.y, z: -9 }, 2],
+    ["9 cells in -z", { x: 0, y: FEET.y, z: -9 }, 3],
     ["8 in x and 8 in z", { x: 8, y: FEET.y, z: 8 }, 1.5],
     ["-8 in x and -8 in z", { x: -8, y: FEET.y, z: -8 }, 1.5],
     ["one cell up", { x: 0, y: FEET.y + 1, z: 0 }, 1.5],
-    ["two cells up", { x: 0, y: FEET.y + 2, z: 0 }, 2],
+    ["two cells up", { x: 0, y: FEET.y + 2, z: 0 }, 3],
     ["one cell down", { x: 0, y: FEET.y - 1, z: 0 }, 1.5],
-    ["two cells down", { x: 0, y: FEET.y - 2, z: 0 }, 2],
+    ["two cells down", { x: 0, y: FEET.y - 2, z: 0 }, 3],
   ];
   for (const [label, cell, scale] of reach) {
     const price = priceFrom(nightWithLitCell(cell), FEET, 120);
     assert.equal(price.heuristicScale, scale, label);
-    assert.equal(price.progressScale, 2, `${label}: the progress keeps the merged scale`);
+    assert.equal(price.progressScale, 3, `${label}: the progress keeps the start's scale`);
   }
   const lit = { x: 5, y: FEET.y, z: 0 };
-  for (const [estimate, scale] of [[-5, 2], [0, 2], [1, 1.5], [160, 1.5], [161, 2]] as const)
+  for (const [estimate, scale] of [[-5, 3], [0, 3], [1, 1.5], [160, 1.5], [161, 3]] as const)
     assert.equal(priceFrom(nightWithLitCell(lit), FEET, estimate).heuristicScale, scale, `estimate ${estimate}`);
 });
 
-test("a dark start with nothing lit within reach scales 2 and 2, a lit start 1 and 1 (already green: the merged scales)", () => {
+test("a covered start with nothing lit within reach scales 3 and 3, a lit start 1 and 1", () => {
   const dark = priceFrom(nightWithLitCell({ x: 9, y: FEET.y, z: 0 }, 0), FEET, 120);
-  assert.equal(dark.heuristicScale, 2);
-  assert.equal(dark.progressScale, 2);
+  assert.equal(dark.heuristicScale, 3);
+  assert.equal(dark.progressScale, 3);
   const harness = sceneAt(MIDNIGHT);
   holdLightAroundStart(harness);
   lightAtCell(harness.bot, FEET, 0, 4);
@@ -314,11 +319,12 @@ test("a dark start with nothing lit within reach scales 2 and 2, a lit start 1 a
   assert.equal(lit.progressScale, 1);
 });
 
-test("a lit cell whose block section the client holds no data for does not count: at night 2, by day (sky 15 there) 1.5", () => {
-  // The start sits at y -49 (level 0, dark, with its block section); the sample's top row, y -48, is level 1, where the column holds a sky section
-  // only: no block section there, so no block light and no data. Night ignores the sky, so the cell is not lit; by day its sky 15 lights it.
+test("a lit cell whose block section the client holds no data for does not count: at night 3 (the start is covered), by day (sky 15 there) 1.5", () => {
+  // The start sits at y -49 (level 0, covered, with its block section); the sample's top row, y -48, is level 1, where the column holds a sky section
+  // only: no block section there, so no block light and no data. Night reads the sky only where block light is 0, and that cell has no block data: not lit;
+  // by day its sky 15 lights it.
   const start = { x: 0, y: -49, z: 0 };
-  for (const [timeOfDay, scale] of [[MIDNIGHT, 2], [NOON, 1.5]] as const) {
+  for (const [timeOfDay, scale] of [[MIDNIGHT, 3], [NOON, 1.5]] as const) {
     const harness = sceneAt(timeOfDay);
     holdLightAroundStart(harness);
     lightAtCell(harness.bot, start, 0, 0);
@@ -335,14 +341,15 @@ test("a column with no light written at all falls back to the fake's measured li
   assert.equal(priceFrom(sceneAt(NOON), FEET, 120).heuristicScale, 1, "day");
 });
 
-test("a null column (not loaded) lights nothing: 2", () => {
+test("a null column (not loaded) lights nothing: an open dark start (the fake's open air at night) keeps 2", () => {
+  // The start's column holds no section data (one zero write creates none), so the start reads the fake's light: sky 15, block 0 at night: open dark.
   const harness = sceneAt(MIDNIGHT, { loadedColumns: [[0, 0]] }); // chunk -1 is not loaded: the sample reads null there
   lightAtCell(harness.bot, FEET, 0, 0);
   assert.equal(priceFrom(harness, FEET, 120).heuristicScale, 2);
 });
 
-test("by day a dark start scales 1.5 when a cell 5 away is lit (sky 3), and 2 when that cell is dark (sky 0, block 0)", () => {
-  for (const [neighbourSky, scale] of [[3, 1.5], [0, 2]] as const) {
+test("by day a covered start scales 1.5 when a cell 5 away is lit (sky 3), and 3 when that cell is covered too (sky 0, block 0)", () => {
+  for (const [neighbourSky, scale] of [[3, 1.5], [0, 3]] as const) {
     const harness = sceneAt(NOON);
     holdLightAroundStart(harness);
     lightAtCell(harness.bot, FEET, 0, 0);
@@ -351,7 +358,7 @@ test("by day a dark start scales 1.5 when a cell 5 away is lit (sky 3), and 2 wh
   }
 });
 
-test("a placed torch 14 cells away (emit 14) leaves the start dark and lights the cells 6 to 8 away at night: 1.5", () => {
+test("a placed torch 14 cells away (emit 14) leaves the start covered and lights the cells 6 to 8 away at night: 1.5", () => {
   // A torch lights a cell at emit minus the steps: 14 at 14 steps is 0 (the start stays dark), 8 at 6 steps and 6 at 8 are lit within the sample.
   const harness = sceneAt(MIDNIGHT);
   watchPlacedLights(harness.bot);
@@ -359,7 +366,7 @@ test("a placed torch 14 cells away (emit 14) leaves the start dark and lights th
   lightAtCell(harness.bot, FEET, 0, 0);
   harness.world.setCell(new Vec3(14, FEET.y, 0), "torch");
   const price = priceFrom(harness, FEET, 120);
-  assert.equal(costAt(price, FEET), PRICE, "the start is dark");
+  assert.equal(costAt(price, FEET), COVERED, "the start is covered");
   assert.equal(price.heuristicScale, 1.5);
 });
 
@@ -412,4 +419,77 @@ test("the cells the sample read are answered from its cache: asking the price ab
   for (let dx = -8; dx <= 8; dx += 1) for (let dz = -8; dz <= 8; dz += 1) for (const dy of [-1, 0, 1])
     costAt(price, { x: FEET.x + dx, y: FEET.y + dy, z: FEET.z + dz });
   assert.equal(counter.reads - afterSample, 0, "every cell of the sample box was answered from the sample's cache");
+});
+
+/** A diamond chestplate (the one chestplate the contract check measured: 8 armour, 2 toughness), a netherite sword and a shield: gear the fake answers for. */
+const MEASURED_GEAR = { diamond_chestplate: 1, netherite_sword: 1, shield: 1 } as const;
+
+test("a covered dark cell costs 4 times (1 + weight): 8 bare, 4 times (1 + the gear's exposure) in the measured gear at full health, 8 in it at 2 health", async () => {
+  const bare = sceneAt(NOON);
+  holdLightAroundStart(bare);
+  lightAtCell(bare.bot, FEET, 0, 0);
+  assert.equal(costAt(priceFrom(bare), FEET), 8, "bare: exposure 1, health full: weight 1");
+
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const harness = createFakeBot({ clock, groundY: -61, position: new Vec3(FEET.x + 0.5, FEET.y, FEET.z + 0.5), server: { timeOfDay: NOON }, carried: MEASURED_GEAR });
+  await harness.bot.equip(harness.bot.inventory.items().find((item) => item.name === "diamond_chestplate")!, "torso");
+  await clock.advance(100);
+  holdLightAroundStart(harness);
+  lightAtCell(harness.bot, FEET, 0, 0);
+  // The exposure of these numbers (armour 8, toughness 2, sword 12.8 dps, shield), as `exposureOf` reads them; below 1 and above the 0.15 floor.
+  const exposure = exposureOf({ armor: 8, toughness: 2, meleeDps: 12.8, bowReady: false, shield: true }).exposure;
+  assert.ok(exposure > 0.15 && exposure < 1, `the measured gear is neither bare nor at the floor: ${exposure}`);
+  assert.equal(costAt(priceFrom(harness), FEET), 4 * (1 + exposure), "measured gear at full health: weight = its exposure");
+  harness.combat.setHealth(2);
+  await clock.advance(100);
+  assert.equal(costAt(priceFrom(harness), FEET), 8, "at 2 of 20 health the lost health alone takes the weight to 1");
+});
+
+test("below the cap the lost health adds to the gear's exposure: 18 of 20 health in the measured gear is weight exposure + 0.1", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const harness = createFakeBot({ clock, groundY: -61, position: new Vec3(FEET.x + 0.5, FEET.y, FEET.z + 0.5), server: { timeOfDay: NOON }, carried: MEASURED_GEAR });
+  await harness.bot.equip(harness.bot.inventory.items().find((item) => item.name === "diamond_chestplate")!, "torso");
+  await clock.advance(100);
+  holdLightAroundStart(harness);
+  lightAtCell(harness.bot, FEET, 0, 0);
+  const exposure = exposureOf({ armor: 8, toughness: 2, meleeDps: 12.8, bowReady: false, shield: true }).exposure;
+  harness.combat.setHealth(18);
+  await clock.advance(100);
+  // The sum is 0.75 here, under the cap: a price that counts lost health only at low health would read 4 * (1 + exposure) and fail.
+  assert.ok(exposure + 0.1 < 1, "the sum stays under the cap, so the health term is not clipped");
+  assert.ok(Math.abs(costAt(priceFrom(harness), FEET) - 4 * (1 + exposure + 0.1)) < 1e-9, "18 of 20: lost 0.1 adds to the exposure");
+});
+
+test("the fingerprint carries the weight to one decimal: a tenth or more of weight is a new search, less than a tenth the same one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const harness = createFakeBot({ clock, groundY: -61, position: new Vec3(FEET.x + 0.5, FEET.y, FEET.z + 0.5), server: { timeOfDay: NOON }, carried: MEASURED_GEAR });
+  await harness.bot.equip(harness.bot.inventory.items().find((item) => item.name === "diamond_chestplate")!, "torso");
+  await clock.advance(100);
+  holdLightAroundStart(harness);
+  lightAtCell(harness.bot, FEET, 0, 0);
+  const exposure = exposureOf({ armor: 8, toughness: 2, meleeDps: 12.8, bowReady: false, shield: true }).exposure;
+  // Preconditions: the two weights used sit where the comparison means what it says.
+  assert.ok(exposure + 0.1 < 1, "18 of 20 stays under the cap");
+  assert.equal((exposure + 0.0005).toFixed(1), exposure.toFixed(1), "19.99 of 20 is within the same tenth as 20 of 20");
+  const fingerprintAt = async (health: number) => {
+    harness.combat.setHealth(health);
+    await clock.advance(100);
+    return priceFrom(harness).fingerprint;
+  };
+  const full = await fingerprintAt(20);
+  assert.equal(await fingerprintAt(19.99), full, "a weight within one tenth keeps the search's identity");
+  assert.notEqual(await fingerprintAt(18), full, "a weight a tenth higher is a new search");
+});
+
+test("at night an open dark cell (sky above 0, block 0) costs the plain 4 whatever the gear, a covered one (sky 0) costs 8 bare", () => {
+  const harness = sceneAt(MIDNIGHT);
+  holdLightAroundStart(harness);
+  lightAtCell(harness.bot, FEET, 15, 0);
+  lightAtCell(harness.bot, NEARBY, 0, 0);
+  const price = priceFrom(harness);
+  assert.equal(costAt(price, FEET), PRICE, "open dark at night: the plain price");
+  assert.equal(costAt(price, NEARBY), 2 * PRICE, "covered at night: 4 times (1 + 1)");
 });

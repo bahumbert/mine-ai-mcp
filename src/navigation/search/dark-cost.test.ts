@@ -109,6 +109,22 @@ test("the dark way is still taken when the lit way costs more than the dark one 
   assert.ok(way.some((cell) => cell.x === 0 && Math.abs(cell.z) <= 4), `the route did not cross the dark band: ${JSON.stringify(way)}`);
 });
 
+test("only-dark way still found: a covered dark corridor, the only way to the goal, is taken at its full price (a price, not a ban)", () => {
+  // A one-cell corridor along z 0 from x -6 to 46, stone on both sides: every way to the goal runs through it. Each corridor cell is covered dark,
+  // so a step costs two ordinary blocks (8 ticks, `dark-step-price.ts`). A search that refuses or overprices a covered cell finds no route.
+  const world = corridorWorld(-6, 46);
+  const covered: DarkStepPrice = {
+    costAt: (x, _y, z) => (z === 0 && x >= -6 && x <= 46 ? 2 * HORIZONTAL_TICKS_PER_BLOCK : 0),
+    fingerprint: "test:covered-corridor",
+    heuristicScale: 1,
+    progressScale: 1,
+  };
+  const goal = { x: 40, y: 63, z: 0 };
+  const way = routeOf(searchWith(covered, goal, FEET, undefined, world).advance(BUDGET));
+  assert.deepEqual(way.at(-1), goal, "the route arrives");
+  assert.ok(way.every((cell) => cell.z === 0), `the route left the corridor: ${JSON.stringify(way)}`);
+});
+
 test("a search whose start is dark, with the goal estimate scaled by 2, visits about as many nodes as an unpriced one; at 1 it spreads", () => {
   // Open ground, every cell dark: each step costs 8 against the estimate's 4 a block (`goals/index.ts`), so unscaled the estimate under-promises by half.
   const goal = { x: 4, y: 63, z: 4 };
@@ -151,6 +167,18 @@ test("a partial route at heuristic 1.5 with progress 1.5 is the strict-progress 
 });
 
 /** Open ground x and z from `xMin` to `xMax` and `zMin` to `zMax`, the flat world's layers (the lane geometry needs more room than `flatWorld`'s 11 by 11). */
+/** A one-cell corridor along z 0 (floor of stone at y 62, air above) with stone walls at z -1 and 1: the only way between its ends. */
+function corridorWorld(xMin: number, xMax: number): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = xMin; x <= xMax; x += 1)
+    for (let z = -1; z <= 1; z += 1) {
+      world.load({ x, y: 62, z }, { stateId: 1 });
+      if (z !== 0) for (const y of [63, 64]) world.load({ x, y, z }, { stateId: 1 });
+      else for (const y of [63, 64, 65]) world.load({ x, y, z }, { stateId: 0 });
+    }
+  return world;
+}
+
 function wideWorld(xMin: number, xMax: number, zMin: number, zMax: number): MemoryWorld {
   const world = new MemoryWorld();
   for (let x = xMin; x <= xMax; x += 1)

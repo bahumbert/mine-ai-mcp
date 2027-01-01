@@ -34,11 +34,12 @@ params:
   ways:
     tunnel:
       - { from: [20, -60, -1], to: [44, -59, 1] }
-  # The model's cheapest walk: the tunnel is the only way, 244 before the price and 424 after it (45 dark cells on the way to x 58): dearer, still taken.
+  # The model's cheapest walk: the tunnel is the only way, 244 before the price and 604 after it (45 covered cells on the way to x 58, 8 each for an actor
+  # with no gear): dearer, still taken.
   costs:
     into-the-cave-behind-the-tunnel:
       before: { tunnel: 244 }
-      after: { tunnel: 424 }
+      after: { tunnel: 604 }
   settleTicks: 200
   legs:
     - name: into-the-cave-behind-the-tunnel
