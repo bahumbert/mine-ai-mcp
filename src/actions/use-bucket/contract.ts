@@ -1,8 +1,12 @@
+import type { Bot } from "mineflayer";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Vec3 } from "vec3";
 import { LOADED_SEARCH_RADIUS } from "../../navigation/processes/mining/block-exploration.js";
-import { LIQUIDS, type LiquidName } from "../../world/liquid.js";
+import { observedEyeHeight } from "../../world/block-visibility.js";
+import type { ItemUseResult } from "../../world/index.js";
+import { isLiquidSource, LIQUIDS, type LiquidName } from "../../world/liquid.js";
+import { SERVER_ANSWER_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 
 export const USE_BUCKET = "use_bucket" as const;
@@ -124,6 +128,35 @@ export const useBucketOutcomes = {
     `[BUCKET_TARGET_OCCUPIED] The target cell holds ${name}; a bucket pours only into air or something a liquid replaces.`,
   noFace: "[BUCKET_NO_FACE] No solid block beside the target cell faces the bot, so there is nothing to pour against.",
   failed: (reason: string) => `[BUCKET_FAILED] The bucket use did not take effect: ${reason}`,
+  /** Appended to a failed fill whose source is still a source: the server's answer carries no reason. */
+  fillUnanswered: (liquid: string, cell: BucketCell, distance: number) =>
+    `The ${liquid} at (${cell.x}, ${cell.y}, ${cell.z}) is still a source, ${distance.toFixed(1)} blocks from your eyes; the server gave no reason. A fill from another place or of another source may take.`,
   noLineOfSight:
     "[BUCKET_NO_LINE_OF_SIGHT] After navigation, no source was visible within bucket reach from supported dry ground above it. No bucket use was attempted.",
 } as const;
+
+/**
+ * A fill's wait for the server's answer: server ticks, so a slow server gets the same game time as a fast one.
+ * Its wall backstop ends a wait the server stopped answering as `timedOut`.
+ */
+export const FILL_SERVER_WAIT = { ticks: SERVER_ANSWER_TICKS, wallMs: serverPacedWallMs(SERVER_ANSWER_TICKS) } as const;
+
+/**
+ * The error of a use the server did not confirm. A fill whose source is still a source says so, with the eyes' distance
+ * from the source's centre: the server's answer carries no reason. No sentence when the wait ended on the wall clock
+ * (no answer came), or when no use went out (`serverTicksWaited` is set only once a use was sent).
+ */
+export function unconfirmedUseError(
+  bot: Bot,
+  request: UseBucketRequest,
+  target: Vec3 | null,
+  use: Extract<ItemUseResult, { kind: "failed" }>,
+): string {
+  if (request.action !== "fill" || target === null || use.timedOut === true || use.serverTicksWaited === undefined) {
+    return use.error;
+  }
+  if (!isLiquidSource(bot, bot.blockAt(target), request.liquid)) return use.error;
+  const distance = bot.entity.position.offset(0, observedEyeHeight(bot.entity), 0).distanceTo(target.offset(0.5, 0.5, 0.5));
+  const cell = { x: target.x, y: target.y, z: target.z };
+  return `${use.error} ${useBucketOutcomes.fillUnanswered(request.liquid, cell, distance)}`;
+}

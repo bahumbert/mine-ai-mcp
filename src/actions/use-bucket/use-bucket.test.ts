@@ -4,7 +4,7 @@ import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
-import { createFakeBot, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { useItemAt } from "../../world/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
@@ -127,12 +127,13 @@ function poolWorld(held: string | null = null, cells: Record<string, FakeCell> =
  * `ticksPerSecond`. The use is the real `useItemAt` against the fake, so the answer is the one the server gave
  * (contract check `bucket-pour-and-fill`, stack fill, 1.21.4).
  */
-function stackFillWorld(carried: Record<string, number>, ticksPerSecond: number) {
-  const { bot, clock } = createFakeBot({
+function stackFillWorld(carried: Record<string, number>, ticksPerSecond: number, clock: FakeClock = createFakeClock({ mode: "manual" })) {
+  const { bot, server, world } = createFakeBot({
     position: new Vec3(0.5, -60, 0.5),
     cells: { "-3,-60,0": "stone", "2,-60,0": { name: "water", properties: { level: 0 } } },
     carried,
     server: { ticksPerSecond },
+    clock,
   });
   const dependencies: UseBucketDependencies = {
     createMovements: () => ({}) as never,
@@ -145,7 +146,7 @@ function stackFillWorld(carried: Record<string, number>, ticksPerSecond: number)
     explore: async () => ({ kind: "none", reason: "a named cell needs no search" }),
     useItem: useItemAt,
   };
-  return { bot, clock, dependencies };
+  return { bot, clock, server, world, dependencies };
 }
 
 const STACK_FILL_CELL = { action: "fill", liquid: "water", cell: { x: 2, y: -60, z: 0 } } as const;
@@ -174,6 +175,65 @@ for (const ticksPerSecond of [20, 10]) {
     assert.deepEqual(result.bucket.carried, { before: { bucket: 1, water_bucket: 0 }, after: { bucket: 0, water_bucket: 1 } });
   });
 }
+
+/** The server's reply to a fill it did not confirm within its 40 server ticks, as `useItemAt` words it (the bucket gain not seen). */
+const UNCONFIRMED_USE = "The use of bucket was not confirmed within 40 server ticks; observed water_bucket inventory=0, expected at least 1.";
+/** The fill text for the stack fill's cell (2,-60,0) from the eyes at (0.5,-58.38,0.5): 2.29 blocks, one decimal. */
+const STILL_SOURCE = "The water at (2, -60, 0) is still a source, 2.3 blocks from your eyes; the server gave no reason. A fill from another place or of another source may take.";
+
+test("a fill the server answers without taking says the source is still there, how far the eyes are, and that no reason was given", async () => {
+  const { bot, clock, dependencies } = stackFillWorld({ bucket: 1 }, 20);
+  const answered = { ...dependencies, useItem: async () => ({ kind: "failed" as const, serverTicksWaited: 40, error: UNCONFIRMED_USE }) };
+  const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, answered));
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, `[BUCKET_FAILED] The bucket use did not take effect: ${UNCONFIRMED_USE} ${STILL_SOURCE}`);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a fill on a stopped server gets no source sentence: the wait ends on the wall clock, at ${ticksPerSecond} tps`, async () => {
+    // The wait reads the global timers: a mocked clock installed for the test (`test-writing` T1).
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const { bot, server, dependencies } = stackFillWorld({ bucket: 1 }, ticksPerSecond, clock);
+    server.stop();
+    const result = await clock.settle(useBucket(bot, STACK_FILL_CELL, {}, dependencies), 12_000);
+    assert.equal(result.status, "failed");
+    assert.match(result.error, /^\[BUCKET_FAILED\] The bucket use did not take effect: The use of bucket was not confirmed within 40 server ticks/);
+    assert.doesNotMatch(result.error, /is still a source/);
+  });
+}
+
+test("a fill whose source is gone after the answer gets no source sentence", async () => {
+  const { bot, clock, world, dependencies } = stackFillWorld({ bucket: 1 }, 20);
+  const gone = {
+    ...dependencies,
+    useItem: async () => {
+      world.setCell(new Vec3(2, -60, 0), "air");
+      return { kind: "failed" as const, serverTicksWaited: 40, error: UNCONFIRMED_USE };
+    },
+  };
+  const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, gone));
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, `[BUCKET_FAILED] The bucket use did not take effect: ${UNCONFIRMED_USE}`);
+});
+
+test("a fill whose use was never sent gets no source sentence", async () => {
+  const { bot, clock, dependencies } = stackFillWorld({ bucket: 1 }, 20);
+  const unsent = { ...dependencies, useItem: async () => ({ kind: "failed" as const, error: "planted equip failure" }) };
+  const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, unsent));
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, "[BUCKET_FAILED] The bucket use did not take effect: planted equip failure");
+});
+
+test("a pour the server leaves unanswered gets no source sentence, even into a cell that is a source", async () => {
+  const { bot, clock, dependencies, setCell } = poolWorld("water_bucket");
+  bot.entity.position.set(0.5, 64, 0.5);
+  setCell(new Vec3(1, 64, 0), "water");
+  const unanswered = { ...dependencies, useItem: async () => ({ kind: "failed" as const, serverTicksWaited: 40, error: UNCONFIRMED_USE }) };
+  const result = await driven(clock, useBucket(bot, { action: "pour", liquid: "water", cell: { x: 1, y: 64, z: 0 } }, {}, unanswered));
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, `[BUCKET_FAILED] The bucket use did not take effect: ${UNCONFIRMED_USE}`);
+});
 
 test("the receipt schema requires carried, and refuses a negative count in it", async () => {
   const { bot, clock, dependencies } = stackFillWorld({ bucket: 2 }, 20);

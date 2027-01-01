@@ -58,6 +58,8 @@ import {
   useBucketInputSchema,
   useBucketResultSchema,
   useBucketAnnotations,
+  FILL_SERVER_WAIT,
+  unconfirmedUseError,
   useBucketOutcomes,
   type BucketCell,
   type BucketLiquid,
@@ -121,10 +123,10 @@ function scoopSource(
     // A ray to the centre can dip into the shore before reaching the source.
     lookAt: target.offset(0.5, 0.9, 0.5),
     expectedInventoryGain: { item: bucketItem(liquid, true), count: 1 },
-    ...(options.lifeSaving && {
-      expectedCells: [{ position: target, matches: (block) => !isLiquidSource(bot, block, liquid) }],
-      lifeSaving: true as const,
-    }),
+    // A life-saving pick-up keeps its client-tick wait (a reflex under a fall); a fill waits for the server's answer.
+    ...(options.lifeSaving
+      ? { expectedCells: [{ position: target, matches: (block) => !isLiquidSource(bot, block, liquid) }], lifeSaving: true as const }
+      : { serverWait: FILL_SERVER_WAIT }),
     signal: options.signal,
     ...(options.onSent && { onSent: options.onSent }),
   });
@@ -252,7 +254,6 @@ function evidence(bot: Bot, progress: BucketProgress): BucketUseEvidence {
 function failure(bot: Bot, progress: BucketProgress, error: string): UseBucketResult {
   return { status: "failed", error, bucket: evidence(bot, progress) };
 }
-
 /**
  * Why a named cell cannot be what it was named for, asked before the walk.
  *
@@ -537,7 +538,7 @@ export function beginUseBucket(
     progress.targetBefore = bot.blockAt(resolved.target)?.name ?? null;
     const use = await castBucket(bot, progress, item, resolved.target, context, dependencies);
     if (use.kind === "refused") return failure(bot, progress, use.error);
-    if (use.kind === "failed") return failure(bot, progress, useBucketOutcomes.failed(use.error));
+    if (use.kind === "failed") return failure(bot, progress, useBucketOutcomes.failed(unconfirmedUseError(bot, request, progress.target, use)));
     return confirmBucketUsed(bot, progress, context);
   };
 }
