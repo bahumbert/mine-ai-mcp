@@ -195,7 +195,7 @@ test("a house's refused cell with a player in it says the same words, naming the
   const result = await runStep({ skill: "build", template: "rustic-small", structure: "house", ...door, facing: "south" }, site.context);
   const at = `${cell!.x} ${cell!.y} ${cell!.z}`;
   assert.deepEqual(site.occupied(), [{ fact: `Tester stands in a cell of a small rustic house at ${at}: it cannot be placed until they step out`, now: true }]);
-  assert.match(detailOf(result), /^a small rustic house stopped at part 2\//u);
+  assert.match(detailOf(result), /^a small rustic house stopped at stage 1 of 4 \(floor\)/u);
   assert.ok(detailOf(result).includes(`; Tester stands in a cell of it (${at}): ${THEN}; `), detailOf(result));
 });
 

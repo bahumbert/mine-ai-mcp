@@ -3,8 +3,8 @@
 import { describeOpenedRegion, navigateOutcomes, type OpenedRegion } from "#src/actions/navigate/contract.ts";
 import type { ActOutcome } from "./body.ts";
 import { unfinishedHousePlan } from "./building/house-facts.ts";
-import type { HousePlan } from "./building/plan.ts";
-import { callWorks, scaffoldReserve, stageAt, stageCellsNow } from "./building/stage-progress.ts";
+import { stageAt, type HousePlan } from "./building/plan.ts";
+import { callWorks, scaffoldReserve, stageCellsNow } from "./building/stage-progress.ts";
 import { billOfMaterials, type MaterialCount } from "./building/blueprint.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";

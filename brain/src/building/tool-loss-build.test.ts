@@ -148,7 +148,7 @@ test("the pickaxe lost again in the same step ends the build, saying what was re
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^a small medieval house stopped at part 1\/\d+: \[TOOL_TIER_LOST\] wooden_pickaxe was lost/u);
+  assert.match(detail, /^a small medieval house stopped at stage 1 of 4 \(floor\): \[TOOL_TIER_LOST\] wooden_pickaxe was lost/u);
   assert.match(detail, /wooden_pickaxe was remade earlier in this step and lost again/u);
   assert.match(detail, /; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":\d+,"z":-?\d+,"own":true\} resumes it$/u);
   assert.equal(calls(runtime).filter((call) => call === "craft wooden_pickaxe").length, 1);
@@ -161,5 +161,5 @@ test("when the new pickaxe cannot be made, the build says why", async () => {
   runtime.failNext.collect_block = { error: "[NO_REACHABLE_MATCHING_TARGETS] none" };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { building: { unfinished: null } }));
   assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /stopped at part 1\/\d+: \[TOOL_TIER_LOST\] stone_pickaxe was lost.*; making a new wooden_pickaxe failed: /u);
+  assert.match(result.status === "failed" ? result.detail : "", /stopped at stage 1 of 4 \(floor\): \[TOOL_TIER_LOST\] stone_pickaxe was lost.*; making a new wooden_pickaxe failed: /u);
 });

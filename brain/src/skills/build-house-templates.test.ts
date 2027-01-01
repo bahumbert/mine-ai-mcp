@@ -124,7 +124,7 @@ test("an unfinished house goes on from the first part of its stage and is checke
   };
   const context = contextFor(runtime, { style: "medieval", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 5\/\d+/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at stage 2 of 4 \(walls\)/u);
   runtime.world.set("0,64,2", "oak_door"); // the first stage's calls hung the door: in the game it stands
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(second.status, "done");

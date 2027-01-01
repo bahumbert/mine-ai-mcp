@@ -202,11 +202,11 @@ test("a new house over an unfinished record keeps the old one behind it, whichev
   const tracked = /is no longer tracked/u;
   const cases: { name: string; unfinished: UnfinishedHouse; area: boolean; failBuild: boolean; status: string; says: RegExp; never?: RegExp; kept: (note: UnfinishedHouse | null) => string | undefined }[] = [
     { name: "built", unfinished: rondavelNote, area: true, failBuild: false, status: "done", says: /^built a small medieval house/u, never: tracked, kept: (note) => note?.kind },
-    { name: "a part fails", unfinished: rondavelNote, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+/u, never: tracked, kept: (note) => note?.previous?.kind },
+    { name: "a part fails", unfinished: rondavelNote, area: true, failBuild: true, status: "failed", says: /stopped at stage 1 of 4 \(floor\)/u, never: tracked, kept: (note) => note?.previous?.kind },
     // A note whose template is gone cannot be planned, so no new house takes its place: it is kept like any other.
     { name: "its template is gone", unfinished: goneNote, area: false, failBuild: false, status: "done", says: /; the build is complete: nothing of it is left to build$/u, never: tracked, kept: (note) => note?.kind },
     // Two notes deep, the new house stopped: the one behind the replaced note leaves the record, and the result says so.
-    { name: "the note behind leaves", unfinished: hanokNote, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected until released/u, kept: (note) => note?.previous?.kind },
+    { name: "the note behind leaves", unfinished: hanokNote, area: true, failBuild: true, status: "failed", says: /stopped at stage 1 of 4 \(floor\).*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected until released/u, kept: (note) => note?.previous?.kind },
     // Built to its end in the same step, the replaced note comes back whole, the note behind it too: nothing left the record.
     { name: "two notes deep, built", unfinished: hanokNote, area: true, failBuild: false, status: "done", says: /^built a small medieval house/u, never: tracked, kept: (note) => (note?.previous?.kind === "rondavel" ? note.kind : undefined) },
   ];

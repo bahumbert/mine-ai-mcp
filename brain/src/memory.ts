@@ -2,6 +2,8 @@ import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
 import { materialsSchema, plainRolesSchema, shapesSchema } from "./building/material-schemas.ts";
+import { unfinishedHousePlan } from "./building/house-facts.ts";
+import { namesStage, stoppedAt } from "./building/plan.ts";
 import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
@@ -406,6 +408,12 @@ export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: 
   return { note, context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
 
+/** Where an unfinished house stopped: its stage when its plan has more than one, else its part (a plan that cannot be rebuilt too). */
+function unfinishedAt(house: UnfinishedHouse): string {
+  const plan = unfinishedHousePlan(house);
+  return plan !== null && namesStage(plan) ? stoppedAt(plan, house.part) : `part ${house.part + 1}`;
+}
+
 function describe(memory: Memory, scoring: Scoring | undefined): string {
   switch (memory.kind) {
     case "place": return `I know a place: ${memory.place.name} (${memory.place.detail}).`;
@@ -414,7 +422,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
       const { house } = memory;
       return house === null
         ? "I have no unfinished house any more."
-        : `I left a ${house.kind} unfinished at part ${house.part + 1}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
+        : `I left a ${house.kind} unfinished at ${unfinishedAt(house)}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
     }
     case "farm": {
       const { farm } = memory;

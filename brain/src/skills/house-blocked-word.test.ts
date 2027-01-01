@@ -59,7 +59,7 @@ test("a part stopped by a body is named at once, told now; a policy, route, plac
     const { result, told } = await buildTold(runtime);
     assert.deepEqual(told.filter((line) => line.fact.startsWith("I stopped building")), row.told, row.name);
     assert.equal(result?.status, "failed", row.name);
-    if (row.keepsForm) assert.match(result?.detail ?? "", /^my house stopped at part 1\/10: \[BUILD_INCOMPLETE\]/u, "the failed answer keeps its form");
+    if (row.keepsForm) assert.match(result?.detail ?? "", /^my house stopped at stage 1 of 4 \(floor\): \[BUILD_INCOMPLETE\]/u, "the failed answer keeps its form");
   }
 });
 

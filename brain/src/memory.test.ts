@@ -390,7 +390,10 @@ test("the note of an unfinished wall names its start, and a house's still its do
   const wall = { kind: "stone wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" as const }, part: 1, structure: "wall" as const };
   assert.equal(memoryNote({ kind: "unfinished_house", house: wall }).note, "I left a stone wall unfinished at part 2, start 10 64 3 facing east.");
   const house = { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" as const }, part: 0 };
-  assert.equal(memoryNote({ kind: "unfinished_house", house }).note, "I left a small medieval house unfinished at part 1, door 4 64 2 facing north.");
+  assert.equal(memoryNote({ kind: "unfinished_house", house }).note, "I left a small medieval house unfinished at stage 1 of 4 (floor), door 4 64 2 facing north.");
+  // A house whose plan cannot be rebuilt from its record keeps the part wording.
+  const lost = { ...house, kind: "gone house", template: "no-such-template", part: 2 };
+  assert.equal(memoryNote({ kind: "unfinished_house", house: lost }).note, "I left a gone house unfinished at part 3, door 4 64 2 facing north.");
 });
 
 // T19: a gone wall's recall names it a wall (memory.ts `recall`, the structure's noun), a gone house stays a house.

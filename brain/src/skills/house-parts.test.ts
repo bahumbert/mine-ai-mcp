@@ -7,7 +7,7 @@ import { siteBreakRequest } from "../../../src/actions/build-structure/build-str
 import { createMovements, observeMineflayerBlock, packKey } from "../../../src/navigation/index.ts";
 import { createFakeBot } from "../../../src/test-support/fake-bot/index.ts";
 import { flatWorld } from "../../../src/test-support/navigation.ts";
-import { planTemplate, type HousePlan, type Materials, type Site } from "../building/plan.ts";
+import { planTemplate, stoppedAt, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import { STYLES } from "../building/styles.ts";
 import { classicTemplate, templateFor, type ClassicSize } from "../building/templates.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
@@ -51,6 +51,21 @@ test("an iron door's upper cell is built with its door: no part sends the cell a
   const sent = runtime.submitted.filter((call) => call.tool === "build_structure").flatMap((call) => call.input.blocks as { x: number; y: number; z: number; block_name: string }[]);
   assert.deepEqual(sent.filter((cell) => cell.x === 0 && cell.y === 65 && cell.z === 2), [], "the upper cell of the iron door is never sent as air");
   assert.ok(sent.some((cell) => cell.x === 0 && cell.y === 64 && cell.z === 2 && cell.block_name === "iron_door"), "the iron door is sent");
+});
+
+// T6 (plan 2027-01-01-interview-haiku-texts): a house of more than one stage says the stage it stopped in; a one-stage build keeps its part.
+test("stoppedAt names the stage of a four-stage house by its part, and the part of a one-stage build", () => {
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  assert.equal(plan.batches.length, 10);
+  assert.equal(plan.stages.length, 4);
+  assert.equal(stoppedAt(plan, 0), "stage 1 of 4 (floor)");
+  // Each side of a stage boundary: a stage's last part names that stage, the next part names the next.
+  assert.equal(stoppedAt(plan, 2), "stage 1 of 4 (floor)");
+  assert.equal(stoppedAt(plan, 3), "stage 2 of 4 (walls)");
+  assert.equal(stoppedAt(plan, 8), "stage 3 of 4 (roof)");
+  assert.equal(stoppedAt(plan, 9), "stage 4 of 4 (finish)");
+  const oneStage: HousePlan = { ...plan, stages: plan.stages.slice(0, 1) };
+  assert.equal(stoppedAt(oneStage, 1), "part 2/10");
 });
 
 test("kept supports are refused to the movement policy", () => {
@@ -302,6 +317,18 @@ test("a dirt roof carried in its exact count is off the list while the parts tha
 
 // An iron door goes last with the cobblestone under it, so the last part places one. The first cell checked climbs nothing
 // (one more at least): 1 carried is what the last part places and stays off the list, 2 carried are spare.
+// T6: a final check that stops keeps its check number (`final check N/M`), it does not name a stage.
+test("a final check that stops says final check, with its number, and not a stage", async () => {
+  const plan = classicPlan("medieval", "small", SITE, { door: "iron_door" });
+  const runtime = withScaffold(new FakeRuntime(), ["dirt", "cobblestone"], [{ name: "cobblestone", count: 2 }]);
+  const result = await keptBuild(runtime, plan, (fact) => {
+    if (fact.startsWith("checking every block")) runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  });
+  assert.ok(result !== null && result.status === "failed", "precondition: the final check stops");
+  assert.match(result.detail, /stopped at final check 1\/\d+: \[BUILD_INCOMPLETE\]/u);
+  assert.doesNotMatch(result.detail, /stage \d of/u);
+});
+
 for (const [carried, spare] of [[1, false], [2, true]] as const) test(`the final check counts as the last part: with ${carried} cobblestone carried and the iron door's doorstep in the last part, the first check is sent with cobblestone ${spare ? "on" : "off"} the list`, async () => {
   const plan = classicPlan("medieval", "small", SITE, { door: "iron_door" });
   assert.equal(plan.batches.at(-1)!.filter((cell) => cell.block === "cobblestone").length, 1, "precondition: the last part places one cobblestone");
@@ -345,7 +372,7 @@ test("a part stopped for want of a block to stand on (nothing to place against, 
       if (fact.endsWith("part 8/10")) scenario.atPart?.(runtime);
     });
     assert.equal(failed?.status, "failed", scenario.name);
-    assert.match(failed.detail, /stopped at part 8\/10/u, scenario.name);
+    assert.match(failed.detail, /stopped at stage 3 of 4 \(roof\)/u, scenario.name);
     assert.equal(failed.detail.endsWith(`${scenario.says ?? fetchDirt}; resume here`), scenario.climb, `${scenario.name}: ${failed.detail}`);
     assert.equal(/to climb with/u.test(failed.detail), scenario.climb, scenario.name);
   }
