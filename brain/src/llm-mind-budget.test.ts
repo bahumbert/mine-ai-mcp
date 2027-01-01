@@ -1350,8 +1350,8 @@ test("the six worst danger clauses fit 108 tokens in all, the longest one 79 cha
   const nowMs = Date.parse("2026-12-28T18:00:00.000Z");
   const at = (minutesAgo: number): string => new Date(nowMs - minutesAgo * 60_000).toISOString();
   const place = { x: 0, z: 0 };
-  const hurt = (threats: { name: string; count: number }[]): Danger => ({ dimension: null, position: { x: 0, y: 64, z: 0 }, at: at(9999), died: false, threats });
-  const death = (threats: { name: string; count: number }[]): Danger => ({ dimension: "minecraft:overworld", position: { x: 0, y: 64, z: 0 }, at: at(9999), died: true, threats });
+  const hurt = (threats: { name: string; count: number }[]): Danger => ({ dimension: null, position: { x: 0, y: 64, z: 0 }, at: at(9999), died: false, reach: 16, threats });
+  const death = (threats: { name: string; count: number }[]): Danger => ({ dimension: "minecraft:overworld", position: { x: 0, y: 64, z: 0 }, at: at(9999), died: true, reach: 16, threats });
   // The longest names the game gives a hostile, with the largest count a clause shows, in each of the six forms.
   const worst: Danger[][] = [
     [hurt([{ name: "wither skeleton", count: 1 }])],
