@@ -399,7 +399,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   wantAsked(work, want, full);
   const run = tradeAsk(host, partner, want, [...offerBill(host), ...(isBot(host)(partner) ? wanted : open)], secondAskOf(work), offer);
   // A night or a hit stops the ask as it stops a step: the walk to the partner stands for it.
-  return routineStep(host, work, { activity: "trading", label: `trade with ${partner}`, input: { skill: "trade", partner }, running: { skill: "go_to_player", player: partner } }, run);
+  return routineStep(host, work, { activity: "trading", label: `talk with ${partner} to trade`, input: { skill: "trade", partner }, running: { skill: "go_to_player", player: partner } }, run);
 }
 
 /** What an objective asks for is wanted (the chat calls' lacks names the uncarried ones): up to its need's `full` count, else one. */

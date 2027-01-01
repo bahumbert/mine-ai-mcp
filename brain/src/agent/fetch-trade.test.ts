@@ -83,12 +83,12 @@ test("trade after the hint asks the named bot for the item with an offer, in pla
   assert.equal(walks(bot), 0);
   assert.match(JSON.stringify(bot.chat.requests[0]), /birch_log[^\n]*bread|bread[^\n]*birch_log/u);
   const next = await bot.call(3);
-  assert.ok(next.includes(`trade with Theo -> failed: ${NOBODY}`), next);
+  assert.ok(next.includes(`talk with Theo to trade -> failed: ${NOBODY}`), next);
   assert.ok(bot.logs.includes("trade: step taken birch_log"));
   assert.equal(collects(bot), 1, "the fetch ran once and fell short");
   const [row, ...more] = bot.asked();
   assert.deepEqual(more, [], "recorded once");
-  assert.deepEqual([row!.step, row!.input, row!.activity, row!.objective], ["trade with Theo", { skill: "trade", partner: "Theo" }, "trading", "get 3 birch_log"]);
+  assert.deepEqual([row!.step, row!.input, row!.activity, row!.objective], ["talk with Theo to trade", { skill: "trade", partner: "Theo" }, "trading", "get 3 birch_log"]);
   assert.ok(bot.failedSteps.earlier(await bot.runtime.status()).every((entry) => !entry.detail.includes("trading may get")), "the remembered fetch failure has no hint");
   assert.deepEqual(work.failing, { skill: "get_items", count: 1 });
   assert.equal(work.taken, 2, "one step of the objective's count");
@@ -103,7 +103,7 @@ test("an ask never said leaves the hint and offers the walk again; the next trad
   bot.chat.reply({ open: false }, OPENING);
   bot.next();
   const next = await bot.call(3);
-  assert.match(next, /trade with Theo -> failed: did not walk to Theo; send go_to_player again to walk to them\. [^\n"]*; get it yourself, or another way/u);
+  assert.match(next, /talk with Theo to trade -> failed: did not walk to Theo; send go_to_player again to walk to them\. [^\n"]*; get it yourself, or another way/u);
   assert.doesNotMatch(next, /asked Theo from where you stand/u);
   await clockUntil(clock, () => bot.asked().length === 2, 400_000);
 }));
@@ -120,7 +120,7 @@ test("an order that comes while the ask reads its status: nothing is said, and t
   bot.next();
   await sent(clock, bot, /a favour/u);
   assert.deepEqual(bot.asked(), []);
-  assert.ok(!bot.logs.includes("trading: trade with Theo"), "no talk was opened");
+  assert.ok(!bot.logs.includes("trading: talk with Theo to trade"), "no talk was opened");
   assert.equal(work.hint?.item, "birch_log");
 }));
 
@@ -130,7 +130,7 @@ const hintFor = (item: string) => ({ item, names: ["Theo"], step: BIRCH.step as 
 /** Reads again an ask to Theo recorded as `outcome`, with `hint` now open and these trades in the book. */
 function readAgain(outcome: "done" | "interrupted", hint: Work["hint"], trades: { tradeOfAskWith(partner: string): object | null }) {
   const work = newWork({ text: "get logs", requester: null, purpose: null });
-  const record = { step: "trade with Theo", skill: "trade" as const, outcome, detail: "as it was" };
+  const record = { step: "talk with Theo to trade", skill: "trade" as const, outcome, detail: "as it was" };
   work.steps.push(record);
   work.asked = { partner: "Theo", since: 0, sinceMonotonic: 0, record, hint: hintFor("birch_log") };
   work.hint = hint;
@@ -170,7 +170,7 @@ test("a refusal is said as one, and the walk after it runs", onClock(async (cloc
   bot.talks.heard("Theo", "no, sorry", [], "chat");
   bot.talks.end("out_of_range");
   const next = await bot.call(3);
-  assert.ok(next.includes(`trade with Theo -> failed: ${REFUSED}`), next);
+  assert.ok(next.includes(`talk with Theo to trade -> failed: ${REFUSED}`), next);
   const remembered = bot.failedSteps.earlier(await bot.runtime.status());
   assert.deepEqual(remembered.map(({ detail }) => detail), ["[NAVIGATION_FAILED] no way to the birch logs"], "the fetch's own failure, without the hint");
   await clockUntil(clock, () => walks(bot) > 0, 400_000);
@@ -183,7 +183,7 @@ test("an ask left unanswered while a vote holds its partner's lines says that fa
   bot.talks.silentByVote = () => "Theo has not answered yet";
   bot.talks.end("out_of_range");
   const next = await bot.call(3);
-  assert.match(next, /trade with Theo -> failed: [^"\\]*Theo has not answered yet; get it yourself, or another way/u);
+  assert.match(next, /talk with Theo to trade -> failed: [^"\\]*Theo has not answered yet; get it yourself, or another way/u);
 }));
 
 test("with the vote open before the fetch falls short, the partner it holds is not named: another is, and nobody is waited for", onClock(async (clock, t) => {
@@ -262,7 +262,7 @@ test("a walk to the named bot right after the hint is the ask; the walk sent aga
   await bot.talking();
   assert.equal(walks(bot), 0);
   const next = await bot.call(3);
-  assert.ok(next.includes(`trade with Theo -> failed: ${ASKED_FROM_HERE}${NOBODY}`), next);
+  assert.ok(next.includes(`talk with Theo to trade -> failed: ${ASKED_FROM_HERE}${NOBODY}`), next);
   await clockUntil(clock, () => walks(bot) > 0, 400_000);
   assert.equal(bot.asked().length, 1);
 }));
@@ -300,7 +300,7 @@ test("a talk with that bot ten minutes before the ask, and a deal with it before
   bot.next();
   await bot.talking();
   const next = await bot.call(3);
-  assert.ok(next.includes(`trade with Theo -> failed: ${NOBODY}`), next);
+  assert.ok(next.includes(`talk with Theo to trade -> failed: ${NOBODY}`), next);
 }));
 
 test("an agreed trade: the hand-over runs first, the objective resumes on agreed and is not asked again", onClock(async (clock, t) => {
@@ -315,7 +315,7 @@ test("an agreed trade: the hand-over runs first, the objective resumes on agreed
   bot.runtime.snapshot = { ...bot.runtime.snapshot, inventory: [...bot.runtime.snapshot.inventory, { name: "birch_log", count: 3 }] };
   (bot.agent as unknown as { talks: { end(reason: string): void } }).talks.end("out_of_range");
   const resumed = await bot.call(3);
-  assert.match(resumed, /trade with Theo -> done: agreed with Theo: 2 bread for 3 birch_log/u);
+  assert.match(resumed, /talk with Theo to trade -> done: agreed with Theo: 2 bread for 3 birch_log/u);
   // The fetch that fell short before the hint is a failed step: the told carried answer is off, so this fetch walks
   // (the existing rule of `toldItems`, step-runner.ts: a failed step switches the told carried answer off; a cost, see wild-trade.md).
   await clockUntil(clock, () => collects(bot) > 1, 400_000);
@@ -323,7 +323,7 @@ test("an agreed trade: the hand-over runs first, the objective resumes on agreed
 }));
 
 // The end of an agreed trade is said as the hand-over says it (Task 9), after the reason.
-const NOTHING = /trade with Theo -> failed: agreed with Theo: 2 bread for 3 birch_log\. Theo is not where they said\. The trade is over \(cancelled\): nothing more to do for it\.(?!;)/u;
+const NOTHING = /talk with Theo to trade -> failed: agreed with Theo: 2 bread for 3 birch_log\. Theo is not where they said\. The trade is over \(cancelled\): nothing more to do for it\.(?!;)/u;
 
 /** The ask agreed with Theo to give first, so Ayla's hand-over is a wait; `end` cancels that trade as a hand-over does. */
 async function waitingFor(clock: FakeClock, t: Scope, ...answers: object[]) {
@@ -352,7 +352,7 @@ test("an agreed trade that comes to nothing after the objective resumed rewrites
   const after = bot.action.hold();
   held();
   await clockUntil(clock, () => collects(bot) > 0, 400_000);
-  await sent(clock, bot, /trade with Theo -> done: agreed with Theo/u);
+  await sent(clock, bot, /talk with Theo to trade -> done: agreed with Theo/u);
   await bot.end();
   bot.action.reply({ step: { skill: "get_items", items: [{ item: "birch_log", count: 6 }] } }, LATER);
   after();
@@ -366,7 +366,7 @@ test("a partner gone from the game before the ask: the words at once, no talk an
   bot.chat.requests.length = 0;
   bot.next();
   const next = await bot.call(3);
-  assert.ok(next.includes("trade with Theo -> failed: Theo is not in the game; get it yourself, or another way"), next);
+  assert.ok(next.includes("talk with Theo to trade -> failed: Theo is not in the game; get it yourself, or another way"), next);
   assert.deepEqual(bot.chat.requests, []);
 }));
 
@@ -407,7 +407,7 @@ for (const [name, come, answer, stays] of INTERRUPTS) {
     if (!stays) return assert.equal(bot.stack.includes(work), false);
     // The objective resumes once what came is over: a work call of its own reads the stopped ask.
     bot.action.reply({ done: "done with that" }, LATER);
-    await clockUntil(clock, () => bot.action.requests.some((turns) => /Objective \(your own goal\): "get 3 birch_log"[^]*trade with Theo -> interrupted: set aside/u.test(turns[1]!.content)), 60_000);
+    await clockUntil(clock, () => bot.action.requests.some((turns) => /Objective \(your own goal\): "get 3 birch_log"[^]*talk with Theo to trade -> interrupted: set aside/u.test(turns[1]!.content)), 60_000);
   }));
 
   test(`${name} during the ask of a trading objective ends it at once`, onClock(async (clock, t) => {
@@ -424,7 +424,7 @@ for (const [name, come, answer, stays] of INTERRUPTS) {
     assert.ok(clock.now() - started < 20_000);
     if (!stays) return assert.equal(bot.stack.includes(work), false);
     // It stays and asks again once what came is over.
-    await clockUntil(clock, () => bot.logs.filter((line) => line === "trading: trade with Theo").length === 2, 400_000);
+    await clockUntil(clock, () => bot.logs.filter((line) => line === "trading: talk with Theo to trade").length === 2, 400_000);
   }));
 
   test(`${name} during the ask to anyone after Theo's no: the no stands and the hint is used up`, onClock(async (clock, t) => {

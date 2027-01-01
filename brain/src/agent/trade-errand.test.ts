@@ -42,11 +42,12 @@ function sentToTheo(t: Parameters<typeof agentFor>[0], theoX = 3, persona: Parti
 }
 
 test("an order to offer Theo a swap makes no trade with its speaker: it is taken, and the terms are proposed to Theo", onClock(async (clock, t) => {
-  const { agent, chat, action, events, board, runtime } = sentToTheo(t);
+  const { agent, chat, action, events, board, runtime, logs } = sentToTheo(t);
   chat.reply(ORDER, ASKED, OPENING);
   await agent.handle(say("Steve", LINE));
   assert.deepEqual(takenObjectives(events), ["Steve: offer Theo 8 bread for 2 iron_ingot"]);
   await clockUntil(clock, () => heldTrade(agent) !== undefined);
+  assert.ok(logs.includes("trading: talk with Theo to trade"), logs.join("\n"));
   const trade = heldTrade(agent)!;
   assert.deepEqual([trade.partner, trade.state, trade.give, trade.get], ["Theo", "proposed", bread, iron]);
   await clockUntil(clock, () => board.offerFrom("Ayla", "Theo")?.id === trade.id);

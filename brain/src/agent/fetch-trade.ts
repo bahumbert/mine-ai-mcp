@@ -87,7 +87,7 @@ export async function fetchTradeStep(host: TradeWorkHost, work: Work, choice: { 
   const ask = { partner, hint, since: Date.now(), sinceMonotonic: monotonicNow() };
   // Said before an end with no deal only: a deal's hand-off walks by itself, and its words name the bot that agreed.
   const lead = walkAgain(`asked ${partner} from where you stand`);
-  const label = `trade with ${partner}`;
+  const label = `talk with ${partner} to trade`;
   const routine = { activity: "trading" as const, label, input: { skill: "trade", partner }, thought: choice.thought, running: hint.step, since: ask.since, sinceMonotonic: ask.sinceMonotonic };
   // After a no, anyone else is asked: the bot picked then, whose deal is this ask's too. This step's words say what to do next.
   let picked: string | null = null;

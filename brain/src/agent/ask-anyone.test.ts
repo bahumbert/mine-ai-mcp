@@ -215,7 +215,7 @@ test("with a house material to ask for, an offer of what Theo said it needs stil
   built.chat.reply(OPENING);
   const started = () => logs.filter((line) => line.startsWith("trading: ") || line.startsWith("trade: ask anyone"));
   await clockUntil(clock, () => started().length > 0, 60_000);
-  assert.deepEqual([started()[0], board.askFrom("Ayla")], ["trading: trade with Theo", undefined]);
+  assert.deepEqual([started()[0], board.askFrom("Ayla")], ["trading: talk with Theo to trade", undefined]);
 }));
 
 test("no acquaintance, a named bot, a named player or the chat mod: one partner is asked, as before", onClock(async (clock, t) => {
@@ -236,6 +236,6 @@ test("no acquaintance, a named bot, a named player or the chat mod: one partner 
     bot.chat.reply({ ...OPENING, to: [partner] });
     const started = () => logs.filter((line) => line.startsWith("trading: "));
     await clockUntil(clock, () => started().length > 0, 60_000);
-    assert.deepEqual([started()[0], bot.lines(), bot.posted()], [`trading: trade with ${partner}`, [], undefined], name);
+    assert.deepEqual([started()[0], bot.lines(), bot.posted()], [`trading: talk with ${partner} to trade`, [], undefined], name);
   }
 }));
