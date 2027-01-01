@@ -4,6 +4,7 @@ import type { LastDeath } from "../last-death.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import { homePlace, oneLine } from "../condition.ts";
+import { nightFull } from "../night-words.ts";
 import type { KnownPlace } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
@@ -137,7 +138,7 @@ export function bedtimeEligible(snapshot: BotSnapshot, persona: Persona, sleepRu
 
 /** The time-to-day fact belongs to the snapshot the model will actually read. */
 export function bedtimeCause(snapshot: BotSnapshot): string {
-  return `Beds work now (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min)`;
+  return `Beds work now ${nightFull(minutesToDay(snapshot.clock!.timeOfDay!), snapshot.clock)}`;
 }
 
 /** Unknown footing cannot authorize stopping a step at a safe place. */
@@ -187,7 +188,8 @@ export function coordinates(at: Position): string {
  */
 export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boolean, homes: readonly KnownPlace[], arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position }): string {
   const cause = death.cause === null || oneLine(death.cause) === "" ? "" : JSON.stringify(cut(oneLine(death.cause), 120));
-  const prefix = night ? `It is night (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min). ` : "";
+  const hour = snapshot.clock?.timeOfDay;
+  const prefix = night ? `It is night${hour === undefined ? "" : ` (day comes in ${minutesToDay(hour).toFixed(1)} min)`}. ` : "";
   const age = death.worldTicksAgo === null ? `${Number(death.minutesAgo.toFixed(1))} min` : `${(death.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min`;
   const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";
   const places = deathPlaces(snapshot);
@@ -479,7 +481,7 @@ export class SituationWatch {
     if (!this.canRaiseNight(snapshot)) return;
     const exit = snapshot.coverExit;
     if (exit != null && !exit.reached && this.#exitNights.get(exit.plannedAt) === this.#nightKey) {
-      this.raiseOrHoldNight(snapshot, `Your route goes out under the open sky at ${coordinates(exit.at)}; you are at ${coordinates(snapshot.position)} (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
+      this.raiseOrHoldNight(snapshot, `Your route goes out under the open sky at ${coordinates(exit.at)}; you are at ${coordinates(snapshot.position)} ${nightFull(this.minutesToDay()!, snapshot.clock)}`);
       return;
     }
     const key = coverKey(snapshot, this.#nightKey);
@@ -491,7 +493,7 @@ export class SituationWatch {
     if (newest !== null && !sameCoverKey(key, coverKey(newest.snapshot, this.#nightKey))) return;
     this.#cover = covered ? { key, readAt } : null;
     if (newest !== null || !this.canRaiseNight(snapshot) || covered) return;
-    this.raiseOrHoldNight(snapshot, `Night has just fallen (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
+    this.raiseOrHoldNight(snapshot, `Night has just fallen ${nightFull(this.minutesToDay()!, snapshot.clock)}`);
   }
 
   /** Set handled before notifying the host, so reentrant observations cannot duplicate a night. */

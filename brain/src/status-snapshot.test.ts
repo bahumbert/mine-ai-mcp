@@ -30,6 +30,12 @@ test("parseStatus keeps a kept place's caveDepth, and a place without one stays 
   assert.deepEqual(parseStatus(statusReply({ sightings })).sightings, sightings);
 });
 
+test("parseStatus keeps the sleepers needed and the last nights of the clock; an older runtime sends neither", () => {
+  const clock = { phase: "night", minutesUntilChange: 9.1, timeOfDay: 12_542, sleeping: false, raining: false, sleepersNeeded: 2, lastNightsMinutes: [9.1, 1.4] };
+  assert.deepEqual(parseStatus(statusReply({ clock })).clock, { phase: "night", minutesUntilChange: 9.1, timeOfDay: 12_542, sleeping: false, sleepersNeeded: 2, lastNightsMinutes: [9.1, 1.4] });
+  assert.equal(parseStatus(statusReply({ clock: { phase: "night", minutesUntilChange: 9.1 } })).clock?.sleepersNeeded, undefined);
+});
+
 test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });

@@ -75,6 +75,10 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
     readonly sleeping?: boolean;
     /** True only while the bot's own bed take-back runs; unset otherwise and when an older runtime does not send it. */
     readonly takingBackBed?: boolean;
+    /** Players the server needs asleep to end the night (`view_status` `clock.sleepersNeeded`); unset until one is heard, and after a join or leave. */
+    readonly sleepersNeeded?: number;
+    /** Lengths in minutes of the last nights this connection saw whole, newest first (`clock.lastNightsMinutes`); unset until one is seen. */
+    readonly lastNightsMinutes?: readonly number[];
   };
   /** The vehicle she rides (a boat, a minecart...); null when on foot; unset when an older runtime does not send it. */
   readonly vehicle?: { readonly name: string } | null;

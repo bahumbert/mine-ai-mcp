@@ -9,7 +9,7 @@ import { SKILL_NAMES } from "../actions.ts";
 import { situationEventPart } from "../prompt-parts-event.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
-import { SituationWatch, inOverworld, lowHealthAt, minutesToDay, nightFor, restsOnLand, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
+import { SituationWatch, bedtimeCause, deathCause, inOverworld, lowHealthAt, minutesToDay, nightFor, restsOnLand, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { situationView } from "./situation-options.ts";
 
 const base = new FakeRuntime().snapshot;
@@ -207,7 +207,7 @@ test("a dusk point at 12100", async () => {
   const f = fixture(100 / 1189);
   await f.watch.observe(snapshot());
   await f.watch.observe(snapshot(12_150));
-  assert.equal(f.raised[0]?.info.cause, "Night has just fallen (day comes in 9.4 min)");
+  assert.equal(f.raised[0]?.info.cause, "Night has just fallen (day comes in 9.4 min) if nobody sleeps; enough sleeping players end it sooner");
   f.state.busy = ["night"];
   await f.watch.observe(snapshot(12_300));
   assert.deepEqual(f.ended, []);
@@ -354,7 +354,7 @@ test("a cover report on an unhandled night raises; the same coverExit seen twice
   const f = fixture();
   f.state.covered = true;
   await f.watch.observe(snapshot(13_858, { position: { x: 3.1, y: 64, z: 2.5 }, coverExit: exit }));
-  assert.equal(f.raised[0]?.info.cause, "Your route goes out under the open sky at 10 70 -4; you are at 3 64 2 (day comes in 8.0 min)");
+  assert.equal(f.raised[0]?.info.cause, "Your route goes out under the open sky at 10 70 -4; you are at 3 64 2 (day comes in 8.0 min) if nobody sleeps; enough sleeping players end it sooner");
   await f.watch.observe(snapshot(14_000, { coverExit: exit }));
   assert.equal(f.raised.length, 1);
 });
@@ -504,11 +504,35 @@ test("unknown latest game age does not assign a game-time span to mixed-age deat
   assert.doesNotMatch(f.raised[0]!.info.cause, /in the last .* game minutes/u);
 });
 
-test("a night respawn starts with it is night; a night death counts at night", async () => {
+test("a night that has fallen tells the sleepers needed and the last nights", async () => {
+  const f = fixture(100 / 1189);
+  const facts = { sleepersNeeded: 2, lastNightsMinutes: [1.4, 9.3] };
+  await f.watch.observe(snapshot());
+  await f.watch.observe(snapshot(12_150, { clock: { ...snapshot(12_150).clock!, ...facts } }));
+  assert.equal(f.raised[0]?.info.cause, "Night has just fallen (day comes in 9.4 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 1.4, 9.3 min");
+});
+
+test("a route out and a bedtime cause tell the sleepers needed and the last nights", async () => {
   const f = fixture();
   f.state.covered = true;
-  await f.watch.observe(snapshot(14_000));
-  await f.watch.observe(snapshot(14_000, { lastDeath: death }));
+  const facts = { sleepersNeeded: 2, lastNightsMinutes: [9.1] };
+  await f.watch.observe(snapshot(13_858, { clock: { ...snapshot(13_858).clock!, ...facts }, position: { x: 3.1, y: 64, z: 2.5 }, coverExit: exit }));
+  assert.equal(f.raised[0]?.info.cause, "Your route goes out under the open sky at 10 70 -4; you are at 3 64 2 (day comes in 8.0 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 9.1 min");
+  assert.equal(bedtimeCause(snapshot(12_542, { clock: { ...snapshot(12_542).clock!, ...facts } })), "Beds work now (day comes in 9.1 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 9.1 min");
+});
+
+test("a night death with no known hour says it is night, without minutes", () => {
+  const atNight = snapshot(14_000);
+  const noHour = { ...atNight, clock: { ...atNight.clock!, timeOfDay: undefined } };
+  assert.equal(deathCause(death, noHour, true, []), "It is night. You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
+});
+
+test("a night death keeps the minutes to day, whatever the sleepers and last nights; a night respawn counts at night", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  const facts = { sleepersNeeded: 2, lastNightsMinutes: [1.4, 9.3] };
+  await f.watch.observe(snapshot(14_000, { clock: { ...snapshot(14_000).clock!, ...facts } }));
+  await f.watch.observe(snapshot(14_000, { lastDeath: death, clock: { ...snapshot(14_000).clock!, ...facts } }));
   assert.equal(f.raised[0]?.info.cause, "It is night (day comes in 7.9 min). You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
   assert.deepEqual(f.watch.deaths(), { total: 1, atNight: 1 });
 });
