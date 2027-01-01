@@ -94,7 +94,7 @@ test("a hung small home with no sign carried and no wood near: the sign hint nam
   memory.setHome(smallHome(true));
   const { needs } = await caringFor(source, snapshot, 1);
   const sign = needs.find((need) => need.kind === "home_sign");
-  assert.match(sign?.text ?? "", /your small home has no sign, so nobody else knows it is yours: get_items oak_sign, then /u);
+  assert.match(sign?.text ?? "", /your small home has no sign, so nobody else knows it is yours: craft_item makes a oak_sign from what you carry, get_items fetches what is short, then/u);
 });
 
 // Spec 2026-12-24-small-homes D2: "has a door" is a fact of the home record; a loaded cell of the world corrects the record, an unloaded one keeps it.
@@ -113,7 +113,7 @@ test("a loaded door cell decides whether the small home's door hint shows, an un
     memory.setHome(smallHome(hung));
     const { needs } = await caringFor(source, snapshot, 1);
     const text = needs.find((need) => need.kind === "home_door")?.text;
-    assert.equal(text?.startsWith("your small home has no door: get_items oak_door, then ") ?? false, shown, `hung ${hung}, cell ${cell}: ${text ?? "no hint"}`);
+    assert.equal(text?.startsWith("your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then") ?? false, shown, `hung ${hung}, cell ${cell}: ${text ?? "no hint"}`);
     assert.equal(text !== undefined, shown, `hung ${hung}, cell ${cell}`);
   }
 });
@@ -164,7 +164,7 @@ test("a hung small home with no sign and no planks, one wood's logs near: the si
   const sticks = [{ name: "stick", count: 1 }];
   runtime.snapshot = { ...runtime.snapshot, inventory: sticks };
   const { needs } = await caringFor(source, { ...snapshot, inventory: sticks }, 1);
-  assert.match(needs.find((need) => need.kind === "home_sign")?.text ?? "", /get_items oak_sign, then /u);
+  assert.match(needs.find((need) => need.kind === "home_sign")?.text ?? "", /craft_item makes a oak_sign from what you carry, get_items fetches what is short, then/u);
 });
 
 // Spec 2026-12-24-small-homes D2: the sign hint shows only once the door hangs, and not when the claimed sign already stands.
@@ -183,7 +183,7 @@ test("a claimed sign that stands in the world gives no sign hint; one that does 
   missing.runtime.world.set(DOOR_KEY, "oak_door");
   missing.memory.setHome(smallHome(true, true));
   const missingNeeds = (await caringFor(missing.source, missing.snapshot, 1)).needs;
-  assert.match(missingNeeds.find((need) => need.kind === "home_sign")?.text ?? "", /your small home has no sign, so nobody else knows it is yours: get_items oak_sign, then /u);
+  assert.match(missingNeeds.find((need) => need.kind === "home_sign")?.text ?? "", /your small home has no sign, so nobody else knows it is yours: craft_item makes a oak_sign from what you carry, get_items fetches what is short, then/u);
 });
 
 // Review 2026-12-24 level6-fixes s5 S5: the build takes a block for a ground it cannot keep, so the hint's 25 were refused there.
@@ -538,7 +538,7 @@ test("a doorway read that fails leaves the night ending out and keeps the door l
   scene.runtime.cellsAt = (cells) => cells[1]?.y === 65 ? Promise.reject(new Error("[READ_FAILED] no answer")) : cellsAt(cells);
   const { needs } = await caringFor(scene.source, scene.runtime.snapshot, 1);
   const text = needs.find((need) => need.kind === "home_door")?.text ?? "";
-  assert.match(text, /^your small home has no door: get_items oak_door, then /u);
+  assert.match(text, /^your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then/u);
   assert.equal(text.includes("tonight"), false, text);
   assert.ok(scene.logs.some((line) => line.includes("[READ_FAILED]")), scene.logs.join(" | "));
 });
@@ -590,7 +590,7 @@ test("the only door and sign carried are owed to a trade: the home's lines say t
     memory.setHome(smallHome(hung));
     runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: item, count: 1 }] };
     const { needs } = await caringFor({ ...source, owed: () => owedToTom(item, 1) }, { ...snapshot, inventory: [{ name: item, count: 1 }] }, 1);
-    assert.match(needs.find((need) => need.kind === kind)?.text ?? "", new RegExp(`: get_items ${item}, then `, "u"), kind);
+    assert.match(needs.find((need) => need.kind === kind)?.text ?? "", new RegExp(`: craft_item makes a ${item} from what you carry, get_items fetches what is short, then `, "u"), kind);
   }
 });
 
@@ -607,7 +607,7 @@ test("after the move, with the respawn point still a bed in the small home, the 
   const carrying = { ...snapshot, respawn, bedItem: "white_bed", inventory: [{ name: "red_bed", count: 1, families: ["bed"] }] };
   const line = async (owed: number) => (await caringFor({ ...source, owed: () => (owed === 0 ? [] : owedToTom("red_bed", owed)) }, carrying, 1)).needs.find((need) => need.kind === "home_bed")?.text ?? "";
   assert.match(await line(0), /: you carry a bed, \{"skill":"sleep","home":true\}$/u);
-  assert.match(await line(1), /: \{"skill":"get_items","items":\[\{"item":"white_bed","count":1\}\]\}, then /u);
+  assert.match(await line(1), /: craft_item makes a white_bed from what you carry, get_items fetches what is short \(\{"skill":"get_items","items":\[\{"item":"white_bed","count":1\}\]\}\), then /u);
 });
 
 test("the small home's line and a temporary house's shortfall count only the blocks no trade is owed", async () => {

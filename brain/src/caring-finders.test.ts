@@ -20,6 +20,8 @@ import { GameFacts } from "./agent/game-facts.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 import type { HomeSite } from "./building/site-survey.ts";
+import { stepSchema } from "./actions.ts";
+import { runStep } from "./skills.ts";
 
 test("the weapon and first-tool families are named once, in the order the finders read them", () => {
   assert.deepEqual(WEAPON_FAMILIES, ["sword", "axe"]);
@@ -33,10 +35,10 @@ test("a bed left in the small home after the move: a home need at 0.45 that alwa
   const moved = (item: string | null, carried = false) => ({ ...facts(), ownHome: true, oldBed: { at: { x: 0, y: 64, z: 2 }, kind: "medieval-medium", item, carried } });
   const fact = "your bed is still in your small home at 0 64 2, so you still respawn there";
   const sleep = `{"skill":"sleep","home":true}`;
-  assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: {"skill":"get_items","items":[{"item":"white_bed","count":1}]}, then ${sleep}` }]);
+  assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: craft_item makes a white_bed from what you carry, get_items fetches what is short ({"skill":"get_items","items":[{"item":"white_bed","count":1}]}), then ${sleep}` }]);
   // With one carried there is nothing to fetch, known item or not.
   for (const item of ["white_bed", null]) assert.deepEqual(need(moved(item, true), "home_bed").map((entry) => entry.text), [`${fact}: you carry a bed, ${sleep}`], String(item));
-  assert.deepEqual(need(moved(null), "home_bed").map((entry) => entry.text), [`${fact}: get a bed of any colour with get_items, then ${sleep}`]);
+  assert.deepEqual(need(moved(null), "home_bed").map((entry) => entry.text), [`${fact}: get a bed of any colour with craft_item from what you carry, or get_items for what is short, then ${sleep}`]);
   assert.deepEqual(need(facts(), "home_bed"), []);
 });
 
@@ -91,13 +93,13 @@ test("a tool upgrade is said ready from what is carried, or its missing items na
   // No home: only a ready upgrade that needs no crafting table is worth a hint.
   assert.deepEqual(need(carrying({ ready: false, table: false, missing: [] }), "tool_upgrade"), []);
   assert.deepEqual(need(carrying({ ready: true, table: true, missing: [] }), "tool_upgrade"), []);
-  assert.deepEqual(need(carrying({ ready: true, table: false, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.4, basic: false, item: "stone_pickaxe", text: "a stone_pickaxe (from cobblestone, stick) would improve your wooden_pickaxe; ready from what you carry: get_items stone_pickaxe makes it" }]);
+  assert.deepEqual(need(carrying({ ready: true, table: false, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.4, basic: false, item: "stone_pickaxe", text: "a stone_pickaxe (from cobblestone, stick) would improve your wooden_pickaxe; ready from what you carry: craft_item stone_pickaxe makes it" }]);
   // With a home, on the unknown row: missing items are named, a ready upgrade that needs a table says so.
   const stone = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12, tier: "unknown" as const };
   const homed = (extra: object) => ({ ...facts({ ...snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...stone, ...extra } }), ownHome: true });
   assert.deepEqual(need(homed({ ready: false, table: false, missing: [{ item: "iron_ingot", count: 3 }] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; missing: 3 iron_ingot" }]);
   assert.equal(need(homed({ ready: false, table: true, missing: [] }), "tool_upgrade")[0]?.text, "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe");
-  assert.deepEqual(need(homed({ ready: true, table: true, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; ready from what you carry: get_items iron_pickaxe makes it (needs a crafting table)" }]);
+  assert.deepEqual(need(homed({ ready: true, table: true, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; ready from what you carry: craft_item iron_pickaxe makes it (needs a crafting table: with none near and no spare wood, get_items crafting_table first)" }]);
 });
 
 test("bare hands favour the home and bed pair and defer tools until an own home", () => {
@@ -105,8 +107,150 @@ test("bare hands favour the home and bed pair and defer tools until an own home"
   assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.77], ["food", 0.35], ["home", 0.75], ["bed", 0.75]]);
   // Both fire at 0.75: the home line comes first (finder order, the home-text trial of plan 2026-12-13-l6fix-home-texts).
   assert.ok(kinds.indexOf("home") < kinds.indexOf("bed"), `order: ${kinds.join(", ")}`);
-  assert.deepEqual(need({ ...facts(), ownHome: true }, "tools")[0], { kind: "tools", urgency: 0.5, basic: true, text: "no pickaxe, no axe: stone and logs break slowly by hand; get_items makes them" });
+  assert.deepEqual(need({ ...facts(), ownHome: true }, "tools")[0], { kind: "tools", urgency: 0.5, basic: true, text: "no pickaxe, no axe: stone and logs break slowly by hand; craft_item makes a missing tool from what you carry, get_items fetches what is short" });
   assert.equal(need({ ...facts(snapshotWith([{ name: "kit", count: 1, families: ["pickaxe", "axe"] }])), ownHome: true }, "tools").length, 0);
+});
+
+// The weapon hint names two steps: the one it names makes a sword from what is carried, spending it, collecting nothing.
+test("a bag ready for a sword: the weapon hint names craft_item, and that step makes the sword from the carried planks and stick, collecting nothing", async () => {
+  const bag = snapshotWith([{ name: "oak_planks", count: 2 }, { name: "stick", count: 1 }, { name: "crafting_table", count: 1 }]);
+  const hint = need(facts(bag), "weapon")[0]?.text ?? "";
+  assert.equal(hint, WEAPON_TEXT);
+  const skill = /; (craft_item|get_items) /u.exec(hint)?.[1];
+  assert.equal(skill, "craft_item", hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill, item: "wooden_sword", count: 1 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "wooden_sword")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "oak_planks")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "stick")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
+});
+
+// Guard, not a red proof: a bag short of every material, holding only a table. The step is read from the hint's "for what is short" part.
+test("an empty bag but a table: the step the weapon hint names for what is short makes the wooden sword, collecting the logs it lacks", async () => {
+  const hint = need(facts(snapshotWith([{ name: "crafting_table", count: 1 }])), "weapon")[0]?.text ?? "";
+  const shortStep = /, (craft_item|get_items) fetches what is short/u.exec(hint)?.[1];
+  assert.equal(shortStep, "get_items", hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = {
+    oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] },
+    stick: { makes: 4, needs: [{ item: "oak_planks", count: 2 }] },
+    wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] },
+  };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }] };
+  const result = await runGearStep(runtime, JSON.stringify({ skill: shortStep, items: [{ item: "wooden_sword", count: 1 }] }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "wooden_sword")?.count, 1);
+  assert.ok(runtime.submitted.filter((call) => call.tool === "collect_block").length > 0, "logs collected");
+});
+
+// The tools hint names two steps: the one it names makes the tool from what is carried, spending it, collecting nothing.
+test("the step the tools hint names makes the pickaxe from the carried planks and sticks, collecting nothing", async () => {
+  const hint = need({ ...facts(), ownHome: true }, "tools")[0]?.text ?? "";
+  const skill = /; (craft_item|get_items) /u.exec(hint)?.[1];
+  assert.equal(skill, "craft_item", hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { wooden_pickaxe: { makes: 1, needs: [{ item: "oak_planks", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_planks", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }] };
+  const result = await runGearStep(runtime, JSON.stringify({ skill, item: "wooden_pickaxe", count: 1 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "wooden_pickaxe")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "oak_planks")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
+});
+
+// The tool upgrade's ready clause names craft_item: that step makes the iron pickaxe from the carried ingots and sticks, spending them, collecting nothing.
+test("a ready tool upgrade: the hint names craft_item, and that step makes the iron pickaxe from the carried ingots and sticks, collecting nothing", async () => {
+  const bag = snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "iron_ingot", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }]);
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12, tier: "unknown" as const, ready: true, table: true, missing: [] };
+  const hint = need({ ...facts({ ...bag, toolUpgrade }), ownHome: true }, "tool_upgrade")[0]?.text ?? "";
+  const skill = /ready from what you carry: (craft_item|get_items) /u.exec(hint)?.[1];
+  assert.equal(skill, "craft_item", hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { iron_pickaxe: { makes: 1, needs: [{ item: "iron_ingot", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No iron_ore within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill, item: "iron_pickaxe", count: 1 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "iron_pickaxe")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "iron_ingot")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "stick")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
+});
+
+test("a ready tool upgrade with no table carried: the hint names get_items crafting_table first, not craft_item alone", () => {
+  const bag = snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "iron_ingot", count: 3 }, { name: "stick", count: 2 }]);
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12, tier: "unknown" as const, ready: true, table: true, missing: [] };
+  const hint = need({ ...facts({ ...bag, toolUpgrade }), ownHome: true }, "tool_upgrade")[0]?.text ?? "";
+  assert.match(hint, /get_items crafting_table first/u, hint);
+});
+
+// The bow the bag can make: its craft_item step makes it from the carried string and stick, spending them, collecting nothing.
+test("a bag ready for a bow: the ranged hint names craft_item for the bow, and that step makes it from the carried string and stick, collecting nothing", async () => {
+  const combat = { melee: null, bow: null, arrows: 0, shield: null };
+  const ranged = { bow: { item: "bow", ingredients: ["string", "stick"], droppedBy: [] }, arrow: null, arrows: 0 };
+  const bag = snapshotWith([{ name: "string", count: 3 }, { name: "stick", count: 3 }]);
+  const hint = need({ ...facts({ ...bag, combat }), prefersRanged: true, ranged }, "ranged")[0]?.text ?? "";
+  assert.ok(hint.includes("craft_item makes bow from what you carry, get_items fetches what is short"), hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { bow: { makes: 1, needs: [{ item: "string", count: 3 }, { item: "stick", count: 3 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No tripwire_hook within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill: "craft_item", item: "bow", count: 1 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "bow")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "string")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
+});
+
+// The short half of the ranged text: a bag without the feather gets no craft_item step; its get_items step fetches the feather and crafts nothing from the flint and stick.
+test("a short bag for arrows: the get_items half fetches the missing feather, and the carried flint and stick stay in the bag", async () => {
+  const combat = { melee: null, bow: "bow-item", arrows: 0, shield: null };
+  const ranged = { bow: null, arrow: { item: "arrow", ingredients: ["flint", "stick", "feather"], droppedBy: [] }, arrows: 0 };
+  const bag = snapshotWith([{ name: "flint", count: 1 }, { name: "stick", count: 1 }]);
+  const hint = need({ ...facts({ ...bag, combat }), prefersRanged: true, ranged }, "ranged")[0]?.text ?? "";
+  assert.ok(hint.includes("get_items fetches what is short (from flint, stick, feather)"), hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { arrow: { makes: 4, needs: [{ item: "flint", count: 1 }, { item: "stick", count: 1 }, { item: "feather", count: 1 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No gravel within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill: "get_items", items: [{ item: "arrow", count: 4 }] }));
+  assert.notEqual(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "arrow")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "flint")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "stick")?.count, 1);
+});
+
+// The ranged hint names craft_item for arrows the bag can make: that step makes them from the carried flint, stick and feather, spending them, collecting nothing.
+test("a bag ready for arrows: the ranged hint names craft_item for them, and that step makes arrows from the carried flint, stick and feather, collecting nothing", async () => {
+  const combat = { melee: null, bow: "bow-item", arrows: 0, shield: null };
+  const ranged = { bow: null, arrow: { item: "arrow", ingredients: ["flint", "stick", "feather"], droppedBy: [] }, arrows: 0 };
+  const bag = snapshotWith([{ name: "flint", count: 1 }, { name: "stick", count: 1 }, { name: "feather", count: 1 }]);
+  const hint = need({ ...facts({ ...bag, combat }), prefersRanged: true, ranged }, "ranged")[0]?.text ?? "";
+  assert.ok(hint.includes("craft_item makes arrow from what you carry"), hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { arrow: { makes: 4, needs: [{ item: "flint", count: 1 }, { item: "stick", count: 1 }, { item: "feather", count: 1 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No gravel within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill: "craft_item", item: "arrow", count: 4 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "arrow")?.count, 4);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "flint")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "stick")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "feather")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
 });
 
 test("weapon follows combat, danger and old family data", () => {
@@ -122,7 +266,7 @@ test("weapon follows combat, danger and old family data", () => {
   const mobs = [{ name: "mob", count: 1, distance: 4, hostile: true }];
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, mobs } }, "weapon")[0]?.urgency, 1);
   const partial = { ...base.snapshot, combat: armed, inventory: [{ name: "tool", count: 1, families: ["pickaxe"] }] };
-  assert.equal(need({ ...base, ownHome: true, snapshot: partial }, "tools")[0]?.text, "no axe: stone and logs break slowly by hand; get_items makes them");
+  assert.equal(need({ ...base, ownHome: true, snapshot: partial }, "tools")[0]?.text, "no axe: stone and logs break slowly by hand; craft_item makes a missing tool from what you carry, get_items fetches what is short");
   assert.equal(need(facts(snapshotWith([{ name: "old", count: 1 }])), "weapon").length, 1);
 });
 
@@ -131,12 +275,12 @@ test("ranged needs distinguish missing bow, low arrows and sufficient arrows", (
   const combat = { melee: null, bow: null, arrows: 0, shield: null };
   const ranged = { bow: { item: "bow-item", ingredients: ["wood", "string"] }, arrow: { item: "arrow-item", ingredients: ["flint", "stick"], droppedBy: ["skeleton"] }, arrows: 0 };
   const archer = { ...base, prefersRanged: true, ranged, snapshot: { ...base.snapshot, combat } };
-  assert.deepEqual(need(archer, "ranged")[0], { kind: "ranged", urgency: 0.77, basic: true, text: "no bow: your stance prefers ranged; get_items bow-item (from wood, string); arrows (you carry 0) from flint, stick, or dropped by skeleton" });
+  assert.deepEqual(need(archer, "ranged")[0], { kind: "ranged", urgency: 0.77, basic: true, text: "no bow: your stance prefers ranged; craft_item makes bow-item from what you carry, get_items fetches what is short (from wood, string); arrows (you carry 0) from flint, stick, or dropped by skeleton" });
   // With a melee weapon the missing bow waits behind the home, as before: she is not bare-handed.
   const blade = { ...archer, snapshot: { ...archer.snapshot, combat: { ...combat, melee: "stone_sword" } } };
   assert.equal(need(blade, "ranged")[0]?.urgency, 0.7);
   const low = { ...archer, snapshot: { ...archer.snapshot, combat: { ...combat, bow: "bow-item", arrows: 15 } } };
-  assert.deepEqual(need(low, "ranged")[0], { kind: "ranged", urgency: 0.5, basic: false, text: "your bow-item has 15 arrows; get_items arrow-item (from flint, stick), or dropped by skeleton" });
+  assert.deepEqual(need(low, "ranged")[0], { kind: "ranged", urgency: 0.5, basic: false, text: "your bow-item has 15 arrows; craft_item makes arrow-item from what you carry, get_items fetches what is short (from flint, stick), or dropped by skeleton" });
   assert.equal(need({ ...low, snapshot: { ...low.snapshot, combat: { ...low.snapshot.combat, arrows: 16 } } }, "ranged").length, 0);
   assert.equal(need({ ...archer, ranged: null }, "ranged")[0]?.text, "no bow: your stance prefers ranged; arrows (you carry 0)");
   assert.equal(need({ ...archer, snapshot: { ...archer.snapshot, clock: { phase: "night", minutesUntilChange: 5 } } }, "ranged")[0]?.urgency, 0.9);
@@ -583,7 +727,7 @@ test("the no-house hint: a small home's blocks, the fetch when short, then its s
 
 test("a small home's door line says what tonight takes: the shut-in step, or the blocks still missing (spec D2a)", () => {
   const line = (tonightShort?: number | null) => need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null, tonightShort } }, "home_door")[0]?.text;
-  const day = `your small home has no door: get_items oak_door, then ${STEP()}`;
+  const day = `your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then ${STEP()}`;
   assert.equal(line(), day);
   assert.equal(line(null), day);
   assert.equal(line(0), `${day}; tonight {"skill":"dig_shelter","home":true} closes it`);
@@ -593,9 +737,9 @@ test("a small home's door line says what tonight takes: the shut-in step, or the
 
 test("the small home's door and sign hints name the item to get, then its step (spec D2 table)", () => {
   const door = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: { x: 1, y: 64, z: 2 }, door: "oak_door", sign: null } }, "home_door");
-  assert.deepEqual(door, [{ kind: "home_door", urgency: 0.75, basic: false, text: `your small home has no door: get_items oak_door, then ${STEP({ x: 1, y: 64, z: 2 })}` }]);
+  assert.deepEqual(door, [{ kind: "home_door", urgency: 0.75, basic: false, text: `your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then ${STEP({ x: 1, y: 64, z: 2 })}` }]);
   const sign = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } }, "home_sign");
-  assert.deepEqual(sign, [{ kind: "home_sign", urgency: 0.65, basic: false, text: `your small home has no sign, so nobody else knows it is yours: get_items oak_sign, then ${STEP()}` }]);
+  assert.deepEqual(sign, [{ kind: "home_sign", urgency: 0.65, basic: false, text: `your small home has no sign, so nobody else knows it is yours: craft_item makes a oak_sign from what you carry, get_items fetches what is short, then ${STEP()}` }]);
   // A finished small home (door hung, sign hung) and a normal house of her own: no house hint.
   assert.deepEqual(need({ ...facts(), ownHome: true, smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: null } }, "home_door"), []);
   assert.deepEqual(need({ ...facts(), ownHome: true }, "home"), []);
@@ -725,7 +869,7 @@ test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 3 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
-  assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
+  assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; craft_item makes it" });
   // Spec D2: an armour piece before a home shows at the show threshold (the torso entry is armour).
   for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
 });
@@ -762,9 +906,17 @@ test("the cap still holds: the armour hint before a home is not shown beside two
 test("the hand entry is left out of gear_craftable while the weapon need is found", () => {
   const base = facts();
   const gearCraftable = [{ slot: "hand" as const, item: "iron_sword", table: false }, { slot: "torso" as const, item: "iron_chestplate", table: false }];
-  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate; get_items makes them");
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate; craft_item makes it");
   const armed = { ...base.snapshot, combat: { melee: "stone_sword", bow: null, arrows: 0, shield: null } };
-  assert.equal(need({ ...base, snapshot: { ...armed, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_sword, iron_chestplate; get_items makes them");
+  assert.equal(need({ ...base, snapshot: { ...armed, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_sword, iron_chestplate; craft_item makes one");
+});
+
+// The weapon hint names no item (no shovel can be called a weapon): it has the tools hint's form, craft_item for what is carried, get_items for what is short.
+const WEAPON_TEXT = "no weapon: your fight reflex fights bare-handed; craft_item makes a sword or an axe from what you carry, get_items fetches what is short";
+test("the weapon need names the same two steps whatever the hand holds: a ready hand craft is no reason to name an item", () => {
+  const base = facts();
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [{ slot: "hand", item: "wooden_sword", table: false }] } }, "weapon")[0]?.text, WEAPON_TEXT);
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [{ slot: "hand", item: "iron_shovel", table: false }] } }, "weapon")[0]?.text, WEAPON_TEXT);
 });
 
 test("gear_craftable keeps all six craftable entries, not only four", () => {
@@ -777,7 +929,7 @@ test("gear_craftable keeps all six craftable entries, not only four", () => {
     { slot: "off-hand", item: "iron_shovel", table: false },
     { slot: "head", item: "diamond_helmet", table: true },
   ] as const;
-  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); get_items makes them");
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); craft_item makes one");
 });
 
 type ArmourNext = NonNullable<BotSnapshot["armourNext"]>;
@@ -794,8 +946,62 @@ test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at 
 
 test("craftable gear and the smelted piece share one line; the table words sit on the piece", () => {
   const craft = [{ slot: "torso" as const, item: "iron_chestplate", table: false }];
-  assert.equal(gearText(homedWith(pieceOf(), craft)), "you can craft better gear from what you carry: iron_chestplate, or once your 4 raw_iron are smelted: iron_boots; get_items makes them");
+  assert.equal(gearText(homedWith(pieceOf(), craft)), "you can craft better gear from what you carry: iron_chestplate; craft_item makes it. get_items smelts 4 raw_iron for iron_boots");
   assert.equal(gearText(homedWith(pieceOf({ table: true }))), "you can craft better gear once your 4 raw_iron are smelted: iron_boots (needs a crafting table); get_items smelts and makes it");
+});
+
+/** A bare bot holding `inventory`, no iron near it: iron boots take four carried ingots, and an ingot is smelted from raw iron. */
+function gearStepRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { iron_boots: { makes: 1, needs: [{ item: "iron_ingot", count: 4 }] }, iron_helmet: { makes: 1, needs: [{ item: "iron_ingot", count: 5 }] } };
+  runtime.smelting = { iron_ingot: ["raw_iron"] };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No iron_ore within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory };
+  return runtime;
+}
+
+/** Runs the step the hint names, written as the hint writes it, on the fake's bag. */
+async function runGearStep(runtime: FakeRuntime, written: string) {
+  runtime.blockTags = { air: ["air"], ...runtime.blockTags };
+  return runStep(stepSchema.parse(JSON.parse(written)), { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal });
+}
+
+const GEAR_STEP_CASES: { readonly label: string; readonly hint: () => string | undefined; readonly inventory: BotSnapshot["inventory"]; readonly spent: string }[] = [
+  { label: "a piece ready from the bag", hint: () => gearText(homedWith(undefined, [{ slot: "feet", item: "iron_boots", table: false }])), inventory: [{ name: "iron_ingot", count: 4 }, { name: "crafting_table", count: 1 }], spent: "iron_ingot" },
+  { label: "a piece to smelt first", hint: () => gearText(homedWith(pieceOf())), inventory: [{ name: "raw_iron", count: 4 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }, { name: "crafting_table", count: 1 }], spent: "raw_iron" },
+];
+// The step is read from the hint's own text, so the test fails on a hint that names the wrong step.
+for (const gearCase of GEAR_STEP_CASES) {
+  test(`the step the gear hint names makes the boots from ${gearCase.label}, spending the carried ${gearCase.spent}, collecting nothing`, async () => {
+    const skill = /; (craft_item|get_items) /u.exec(gearCase.hint() ?? "")?.[1];
+    assert.ok(skill !== undefined, gearCase.hint() ?? "no gear hint");
+    const step = skill === "craft_item" ? { skill, item: "iron_boots", count: 1 } : { skill, items: [{ item: "iron_boots", count: 1 }] };
+    const runtime = gearStepRuntime(gearCase.inventory);
+    const result = await runGearStep(runtime, JSON.stringify(step));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "iron_boots")?.count, 1);
+    assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === gearCase.spent)?.count ?? 0, 0, `${gearCase.spent} spent`);
+    assert.equal(runtime.submitted.filter((call) => call.tool === "smelt_item").length, gearCase.spent === "raw_iron" ? 1 : 0);
+    assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
+  });
+}
+
+test("two pieces ready from one bag: the step the hint names makes the first, and the second is no longer ready", async () => {
+  const hint = gearText(homedWith(undefined, [{ slot: "feet", item: "iron_boots", table: false }, { slot: "head", item: "iron_helmet", table: false }]));
+  assert.equal(hint, "you can craft better gear from what you carry: iron_boots, iron_helmet; craft_item makes one");
+  const runtime = gearStepRuntime([{ name: "iron_ingot", count: 8 }, { name: "crafting_table", count: 1 }]);
+  assert.equal((await runtime.craftingNeeds([{ item: "iron_helmet", count: 1 }])).status, "ready", "the helmet is ready before the boots are made");
+  const first = await runGearStep(runtime, JSON.stringify({ skill: "craft_item", item: "iron_boots", count: 1 }));
+  assert.equal(first.status, "done", JSON.stringify(first));
+  // The fake crafts whatever the bag holds, so the second piece is read from the planner: 4 of the 8 ingots went to the boots, the helmet needs 5.
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "iron_ingot")?.count, 4);
+  const helmet = await runtime.craftingNeeds([{ item: "iron_helmet", count: 1 }]);
+  assert.notEqual(helmet.status, "ready", JSON.stringify(helmet));
+});
+
+test("the joined form with two pieces ready from the bag says makes one, and names the smelt for its own part", () => {
+  assert.equal(gearText(homedWith(pieceOf(), [{ slot: "torso", item: "iron_chestplate", table: false }, { slot: "head", item: "iron_helmet", table: false }])), "you can craft better gear from what you carry: iron_chestplate, iron_helmet; craft_item makes one. get_items smelts 4 raw_iron for iron_boots");
 });
 
 test("two smelt entries are joined with and", () => {
@@ -808,7 +1014,7 @@ test("no smelted part with a short ingredient, no smelt entry, no smelt field, n
   assert.equal(need(homedWith(pieceOf({ smelt: undefined })), "gear_craftable").length, 0, "older runtime");
   assert.equal(need(homedWith(undefined), "gear_craftable").length, 0, "no armourNext");
   assert.equal(need(homedWith([]), "gear_craftable").length, 0, "empty armourNext");
-  assert.equal(gearText(homedWith(pieceOf(), [{ slot: "feet", item: "iron_boots", table: false }])), "you can craft better gear from what you carry: iron_boots; get_items makes them", "same slot");
+  assert.equal(gearText(homedWith(pieceOf(), [{ slot: "feet", item: "iron_boots", table: false }])), "you can craft better gear from what you carry: iron_boots; craft_item makes it", "same slot");
 });
 
 const CHEST_HEAD = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
@@ -816,8 +1022,27 @@ const chestFacts = (craft: ChestFacts["craft"], item = "chest"): ChestFacts => (
 const homed = (extra: Partial<CaringFacts> = {}): CaringFacts => ({ ...facts(), ownHome: true, chest: chestFacts({ status: "ready" }), ...extra });
 
 test("the chest need's ready text names the fact's item (the missing and other texts: caring.test.ts)", () => {
-  assert.deepEqual(need(homed(), "chest"), [{ kind: "chest", urgency: 0.7, basic: false, text: `${CHEST_HEAD}; get_items chest makes one from what you carry` }]);
-  assert.equal(need(homed({ chest: chestFacts({ status: "ready" }, "barrel") }), "chest")[0]?.text, `${CHEST_HEAD}; get_items barrel makes one from what you carry`, "the item is the fact's, never a name in the finder");
+  assert.deepEqual(need(homed(), "chest"), [{ kind: "chest", urgency: 0.7, basic: false, text: `${CHEST_HEAD}; craft_item makes a chest from what you carry, get_items fetches what is short` }]);
+  assert.equal(need(homed({ chest: chestFacts({ status: "ready" }, "barrel") }), "chest")[0]?.text, `${CHEST_HEAD}; craft_item makes a barrel from what you carry, get_items fetches what is short`, "the item is the fact's, never a name in the finder");
+});
+
+// The step the chest hint names makes the chest from the carried planks, spending them and collecting nothing.
+test("a bag ready for a chest: the chest hint names craft_item, and that step makes the chest from the carried planks, collecting nothing", async () => {
+  const bag = { ...homed().snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "crafting_table", count: 1 }] };
+  const hint = need(homed({ snapshot: bag }), "chest")[0]?.text ?? "";
+  assert.equal(hint, `${CHEST_HEAD}; craft_item makes a chest from what you carry, get_items fetches what is short`);
+  const skill = /; (craft_item|get_items) /u.exec(hint)?.[1];
+  assert.equal(skill, "craft_item", hint);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { chest: { makes: 1, needs: [{ item: "oak_planks", count: 8 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: bag.inventory };
+  const result = await runGearStep(runtime, JSON.stringify({ skill, item: "chest", count: 1 }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "chest")?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "oak_planks")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
 });
 
 test("the chest need fires only with an own home, no chest at home and no container carried", () => {

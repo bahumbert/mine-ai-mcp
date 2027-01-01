@@ -11,7 +11,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { bedToStand } from "./store-bed.ts";
 import type { WarehouseNote } from "../village/places-note.ts";
 import { tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
-import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, sparedEntries, walkToDoor, type Ledger, type Placement } from "./store-deposit.ts";
+import { chestStepWords, depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, sparedEntries, walkToDoor, type Ledger, type Placement } from "./store-deposit.ts";
 
 const NO_WAREHOUSE = "you know no shared warehouse: leave \"to\" out to store at home";
 const NO_WAREHOUSE_NO_HOME = "you know no shared warehouse, and you have no home: build your own house or set_home first";
@@ -66,7 +66,7 @@ export async function storeShared(context: SkillContext, step: Extract<Step, { s
   const none = placement.at === null && placement.error === null && !ledger.interrupted && listItems(remainingOf(ledger)) !== "";
   if (listItems(remainingOf(ledger)) === "") context.foundRoom?.(true);
   else if (none || placement.noFreeCell === true) context.foundRoom?.(false);
-  const full = `no chest in the shared warehouse took them and you carry none to spare (${ledger.lastError ?? "no chest stands there"})${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}`;
+  const full = `no chest in the shared warehouse took them and you carry none to spare (${ledger.lastError ?? "no chest stands there"})${chestStepWords(before.chestItem)}`;
   // Never the placement's `noFreeCell` in the result: the agent keeps that one for the home.
   return describeOutcome(ledger, none ? { at: null, error: full } : { at: placement.at, error: placement.error }, kept, "the shared warehouse");
 }

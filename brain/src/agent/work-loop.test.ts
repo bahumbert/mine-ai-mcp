@@ -505,9 +505,9 @@ for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old r
     assert.deepEqual(drops.filter((item) => item === "arrow"), scenario === "archer" || scenario === "low arrows" || scenario === "arrow only" ? ["arrow"] : []);
     const ranged = input?.opportunities.find((item) => item.text.includes("stance prefers ranged"));
     assert.equal(Boolean(ranged), scenario === "archer" || scenario === "old runtime" || scenario === "arrow only");
-    if (scenario === "archer") assert.match(ranged!.text, /get_items bow \(from stick\).*arrows.*from flint.*skeleton/u);
-    if (scenario === "low arrows") assert.ok(input?.opportunities.some((item) => /your bow has 15 arrows; get_items arrow.*flint.*skeleton/u.test(item.text)));
-    if (scenario === "old runtime" || scenario === "arrow only") assert.doesNotMatch(ranged!.text, /get_items (?:null|undefined)/u);
+    if (scenario === "archer") assert.match(ranged!.text, /craft_item makes bow from what you carry, get_items fetches what is short \(from stick\).*arrows.*from flint.*skeleton/u);
+    if (scenario === "low arrows") assert.ok(input?.opportunities.some((item) => /your bow has 15 arrows; craft_item makes arrow from what you carry, get_items fetches what is short \(from flint.*skeleton/u.test(item.text)));
+    if (scenario === "old runtime" || scenario === "arrow only") assert.doesNotMatch(ranged!.text, /(?:craft_item makes|get_items) (?:null|undefined)/u);
   });
 }
 

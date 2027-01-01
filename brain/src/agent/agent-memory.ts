@@ -292,7 +292,7 @@ export class AgentMemory {
   private async craftClause(runtime: BotRuntime, item: string, need: number): Promise<string> {
     try {
       const craft = await runtime.craftingNeeds([{ item, count: need }]);
-      if (craft.status === "ready") return `get_items ${item} makes ${need} from what you carry`;
+      if (craft.status === "ready") return `craft_item ${item} makes ${need} from what you carry`;
       if (craft.status === "missing_materials" && craft.missing.length > 0) return `{"skill":"get_items","items":[{"item":"${item}","count":${need}}]} gets the ${craft.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")} and makes them`;
     } catch (error) {
       this.options.log(`could not work out what a ${item} takes: ${String(error)}`);
