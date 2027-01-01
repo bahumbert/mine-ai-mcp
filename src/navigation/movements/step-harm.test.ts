@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LAVA_SPREAD_ESCAPE_COST } from "../orchestration/escape-policy.js";
 import type { PolicyDecision } from "./policy.js";
 import { type BodyHarm, lavaPrice, priceLavaStep, refusesRisk } from "./step-harm.js";
 
@@ -12,12 +11,12 @@ function body(overrides: Partial<BodyHarm> = {}): BodyHarm {
 }
 
 test("a lava stretch costs 100 ticks a point below the cap", () => {
-  assert.equal(lavaPrice(3), 300);
+  assert.equal(lavaPrice(0.5), 50);
 });
 
-test("a lava stretch costs the escape's lava price at the cap and beyond it", () => {
-  assert.equal(lavaPrice(4), LAVA_SPREAD_ESCAPE_COST, "4 points is the cap exactly");
-  assert.equal(lavaPrice(19), LAVA_SPREAD_ESCAPE_COST, "the burn of 19 points is capped");
+test("a lava stretch costs 100 ticks at the cap and beyond it", () => {
+  assert.equal(lavaPrice(1), 100, "1 point is the cap exactly");
+  assert.equal(lavaPrice(19), 100, "the burn of 19 points is capped");
 });
 
 test("a fall that could miss is refused when its damage reaches the margin", () => {

@@ -49,6 +49,8 @@ export const DEFAULT_CONTINUATION_SEARCH_LIMITS = Object.freeze({
 export type NavigationResult =
   | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
       readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition;
+      /** Steps completed beside lava at rest; absent when none. */
+      readonly besideLavaSteps?: number;
       /** The doorways the arrival left open that a later run can still shut, each with why; absent when none. */
       readonly openDoorways?: string;
       /** Set when the walk stepped on beyond a doorway it had opened (`steppedOut` of the run's evidence); `openDoorways` says whether the close is still owed. */
@@ -59,6 +61,8 @@ export type NavigationResult =
       readonly elapsedMs: number;
       /** The farmland block the route came down on as its last resort; absent when none. */
       readonly farmlandLanding?: BlockPosition;
+      /** Steps completed beside lava at rest, including those before a later failure; absent when none. */
+      readonly besideLavaSteps?: number;
       /** The relaxed rules (`dig_straight_down`, `dig_next_to_flowing_water`) this route's digs used in an escape; absent when none. */
       readonly escapeRelaxed?: readonly string[];
       /** Confirmed hurting landings, including those before a later failure. */
@@ -205,7 +209,7 @@ function doorwayText(passages: readonly UnrestoredPassage[]): string {
 function completedResult(
   outcome: NavigationOutcome,
   elapsedMs: number,
-  escapeEvidence: Pick<NavigationOutcome["evidence"], "escapeRelaxed" | "hurtingDrops" | "farmlandLanding">,
+  escapeEvidence: Pick<NavigationOutcome["evidence"], "escapeRelaxed" | "hurtingDrops" | "farmlandLanding" | "besideLavaSteps">,
 ): NavigationResult {
   // A doorway whose cell another block took is never shut by a later run, so it is not one the arrival leaves to shut.
   const openDoorways = doorwayText(outcome.evidence.unrestoredPassages.filter((passage) => !passage.gone));
@@ -268,6 +272,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(outcome.evidence.escapeRelaxed?.length && { escapeRelaxed: outcome.evidence.escapeRelaxed }),
     ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
     ...(outcome.evidence.farmlandLanding && { farmlandLanding: outcome.evidence.farmlandLanding }),
+    ...(outcome.evidence.besideLavaSteps && { besideLavaSteps: outcome.evidence.besideLavaSteps }),
   };
   if (outcome.kind === "completed") return completedResult(outcome, elapsedMs, escapeEvidence);
   const failedBreak = failedBreakOf(outcome);

@@ -604,7 +604,7 @@ export class MovementCandidates implements GeneratedMovements {
     return {
       id: `${blockLabel(from)}>${blockLabel(to)}:${kind}:${state.overlay.identity}`,
       kind,
-      ...(this.#hurtingDrops[row] && { hurtingDrop: this.#hurtingDrops[row] }),
+      ...(this.#hurtingDrops[row] && { hurtingDrop: this.#hurtingDrops[row] }), ...(context.policy.besideLava?.(to) && { besideLava: true as const }),
       from,
       to,
       validArrivals: dx !== 0 || dz !== 0 ? arrivals(context, to, dx, dz) : [to],

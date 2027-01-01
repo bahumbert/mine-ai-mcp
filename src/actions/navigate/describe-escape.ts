@@ -14,6 +14,11 @@ export function describeEscape(relaxed: readonly string[], drops: NavigationResu
   return lines.join("\n");
 }
 
+/** The line of a walk that went beside lava at rest. */
+export function describeBesideLava({ steps, damage }: NonNullable<NavigationEvidence["besideLava"]>): string {
+  return `- Passed beside lava (${steps} steps): about ${damage} health if touched.`;
+}
+
 /**
  * The action line of a held walk's drop: the same request with `accept_fall_damage` takes it, when the drop may be taken;
  * otherwise why not (fatal, or the danger line). The block carried comes last, as the facts line.

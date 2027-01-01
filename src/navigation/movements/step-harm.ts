@@ -1,14 +1,19 @@
 /**
  * One weighing of the harm a step may do to the body (spec `2027-01-01-p5-routes`, "One weighing"): health is priced at one
- * rate, read against the body's own danger line. A lava stretch is priced once, capped at the escape's lava price; a fall that
+ * rate, read against the body's own danger line. A lava stretch is priced once, capped at `LAVA_PRICE_CAP_TICKS`; a fall that
  * could miss is refused once its damage reaches the margin unless the caller accepted it.
  */
 import type { FallRule } from "../../world/fall-damage.js";
-import { LAVA_SPREAD_ESCAPE_COST } from "../orchestration/escape-policy.js";
 import type { PolicyDecision } from "./policy.js";
 
 /** Ticks of route a point of health is worth (today's rate of a hurting drop). */
 export const HARM_TICKS_PER_HP = 100;
+
+/**
+ * The most a lava stretch costs, about 25 blocks of walked detour: the spec's fallback for search time. At 400 and 200 a goal
+ * beside lava and the ledge rows of `nav-harm-bench` got no complete route within the search limits (2027-01-01).
+ */
+export const LAVA_PRICE_CAP_TICKS = 100;
 
 /** The body as a step's harm reads it: its fall rule, its margin over the danger line, one lava touch with its burn, health, and what the caller accepted. */
 export interface BodyHarm {
@@ -24,9 +29,9 @@ export interface BodyHarm {
 /** The kinds of step whose possible harm is weighed. */
 export type HarmKind = "fall" | "lava";
 
-/** The ticks a stretch of lava at rest costs: its harm at one rate, capped at the escape's price of lava about to flow. */
+/** The ticks a stretch of lava at rest costs: its harm at one rate, capped at `LAVA_PRICE_CAP_TICKS`. */
 export function lavaPrice(lavaDamage: number): number {
-  return Math.min(HARM_TICKS_PER_HP * lavaDamage, LAVA_SPREAD_ESCAPE_COST);
+  return Math.min(HARM_TICKS_PER_HP * lavaDamage, LAVA_PRICE_CAP_TICKS);
 }
 
 /**

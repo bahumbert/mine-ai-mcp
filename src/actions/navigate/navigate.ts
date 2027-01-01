@@ -30,7 +30,7 @@ import { destinationGoal } from "./destination-goal.js";
 import { observeNavigateProgress } from "./navigate-progress.js";
 import { walksAnyHeight } from "./open-floor.js";
 import { protectedTargetRefusal, stoppedWords } from "./target-words.js";
-import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
+import { recordingRouteTraces, routeTracesOf } from "./lava-steps.js";
 import { consentedDropOf, dropOptions } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
@@ -204,7 +204,7 @@ function startLeg(
   const leg: NavigateLeg = {
     bot,
     request,
-    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(recordingHeldRoutes(dependencies.navigate, lifetime), lifetime) },
+    dependencies: { ...dependencies, navigate: recordingRouteTraces(recordingHeldRoutes(dependencies.navigate, lifetime), lifetime) },
     lifetime,
     crossings: options.crossings ?? 0,
     climbed: options.climbed ?? false,
@@ -228,7 +228,7 @@ function startLeg(
 /** The evidence of the leg as it stands, measured against its resolved destination once there is one. */
 function legEvidence(leg: NavigateLeg): NavigationEvidence {
   const request = leg.destination ? { ...leg.request, ...leg.destination } : leg.request;
-  const evidence = { ...farmlandLandingsOf(leg.lifetime), ...consentedDropOf(leg.lifetime), ...navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
+  const evidence = { ...routeTracesOf(leg.lifetime), ...consentedDropOf(leg.lifetime), ...navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
     scaffoldBefore: leg.scaffoldInventoryBefore, bucketBefore: leg.bucketBefore,
     digs: digCounterOf(leg.bot, leg.lifetime).facts(),
   }) };

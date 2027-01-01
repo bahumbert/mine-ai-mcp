@@ -1,4 +1,6 @@
 // The burn a body's feet cell gives it: lava and fire blocks light it, water puts it out (`fake-bot-burn.ts` counts it).
+// A server tick in lava costs `LAVA_HIT_DAMAGE` before the burn: measured on the real 1.21.4 server by contract check `lava-touch-damage`.
+import { LAVA_HIT_DAMAGE } from "../../survival/perception/burn.js";
 import { tagsOf } from "../../world/block-tags.js";
 import type { FakeBurn } from "./fake-bot-burn.js";
 import type { FakeBot } from "./fake-bot.js";
@@ -19,8 +21,6 @@ export const BURN_AFTER_FIRE_BLOCK_TICKS = 175;
  * the measured 20. A soul fire block is taken the same (its 40-tick contact lit, shorter ones were not run).
  */
 export const FIRE_BLOCK_LIGHTS_AFTER_TICKS = 20;
-/** Health one server tick in lava costs the body, before its burn: contract check `lava-touch-damage`, measured on the real 1.21.4 server (2027-01-01): 4 (`burn.ts` `LAVA_HIT_DAMAGE`). */
-export const LAVA_HIT_DAMAGE = 4;
 
 /** Mirror the source-cell transitions measured by water-extinguishes-burning and the contacts measured by fire-block-burn. */
 export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn, hurtLava: (amount: number) => void): void {

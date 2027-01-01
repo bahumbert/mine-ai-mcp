@@ -6,8 +6,9 @@
 import type { MovementKind } from "../movements/movement.js";
 import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
 import { type BodyHarm, lavaPrice, priceLavaStep } from "../movements/step-harm.js";
-import { BURN_AFTER_LAVA_TICKS, BURN_TICKS_PER_HP, LAVA_HIT_DAMAGE } from "../../survival/perception/burn.js";
-import type { BlockPosition, WorldView } from "../world/world.js";
+import { LAVA_TOUCH_DAMAGE } from "../../survival/perception/burn.js";
+import { type BlockPosition, blockKey, type WorldView } from "../world/world.js";
+import { relaxedForEscape } from "./escape-policy.js";
 import type { FailedEdges } from "./failed-edges.js";
 
 const FAILED_EDGE_STEP: PolicyDecision = { kind: "prohibited", reason: "this move failed twice at this place a short while ago" };
@@ -18,7 +19,7 @@ export type LavaStepPrice = (from: BlockPosition, to: BlockPosition, decision: P
 
 /**
  * The body's harm for one search, or null where the weighing is off. `weighed` is false for a request that opted out of dark costs,
- * an escape, and a run with relaxed rules. The one lava touch is a hit plus its burn: 4 plus 300 ticks of burn at 20 ticks a health.
+ * an escape, and a run with relaxed rules. One lava touch is `LAVA_TOUCH_DAMAGE`.
  */
 export function bodyHarmOf(policy: MovementPolicy, weighed: boolean): BodyHarm | null {
   if (!weighed) return null;
@@ -27,16 +28,68 @@ export function bodyHarmOf(policy: MovementPolicy, weighed: boolean): BodyHarm |
   return {
     rule: now.rule,
     margin: now.health - now.criticalHealth,
-    lavaDamage: LAVA_HIT_DAMAGE + BURN_AFTER_LAVA_TICKS / BURN_TICKS_PER_HP,
+    lavaDamage: LAVA_TOUCH_DAMAGE,
     accepted: 0,
   };
 }
 
 /**
- * The lava price of a step into a stretch beside lava, or null where no harm is weighed or the policy cannot say what touches lava.
- * The touch reading is kept per cell for this one search.
+ * A price that only steers never makes a goal unreachable (spec `2027-01-01-p5-routes`): a search that paid it and found no route
+ * is answered by one more without it, once a feet cell of one run. The stretch beside lava is still walked and marked there.
  */
-export function lavaStepPriceOf(policy: MovementPolicy, harm: BodyHarm | null, world: WorldView): LavaStepPrice | null {
+export class LavaPriceWaiver {
+  #charges = 0;
+  /** `owed`: the next search pays no price; `running`: the search under way pays none and has not answered yet. */
+  #state: "none" | "owed" | "running" = "none";
+  readonly #tried = new Set<number>();
+
+  /** Taken as a search starts. The returned reading says whether any step has been priced since. */
+  searchStarts(): () => boolean {
+    if (this.#state === "owed") this.#state = "running";
+    const before = this.#charges;
+    return () => this.#charges > before;
+  }
+
+  /** The search under way answered: the one unpriced search is used up. One thrown away (a knock, a changed world) leaves it owed. */
+  answered(): void {
+    if (this.#state === "running") this.#state = "none";
+  }
+
+  /** Whether the unpriced search has not answered yet: part of its identity. */
+  get owed(): boolean {
+    return this.#state !== "none";
+  }
+
+  /** Whether the search under way pays no price. */
+  get waived(): boolean {
+    return this.#state === "running";
+  }
+
+  charge(): void {
+    this.#charges += 1;
+  }
+
+  /** Whether the failed search from `feet` is owed one more without the price, once a feet cell of the run. */
+  openFor(paid: boolean, feet: BlockPosition): boolean {
+    const key = blockKey(feet);
+    if (!paid || this.#state !== "none" || this.#tried.has(key)) return false;
+    this.#tried.add(key);
+    this.#state = "owed";
+    return true;
+  }
+}
+
+/** What one search reads about lava: the price of a step into a stretch beside it, and whether a cell is beside it. */
+export interface LavaReading {
+  readonly price: LavaStepPrice;
+  readonly touches: (cell: BlockPosition) => boolean;
+}
+
+/**
+ * The lava reading of one search, or null where no harm is weighed or the policy cannot say what touches lava.
+ * The touch reading is kept per cell for this one search; a waived price leaves every decision as it was.
+ */
+export function lavaReadingOf(policy: MovementPolicy, harm: BodyHarm | null, world: WorldView, waiver: LavaPriceWaiver): LavaReading | null {
   const touchesLava = policy.touchesLava;
   if (!harm || !touchesLava) return null;
   const touching = new Map<string, boolean>();
@@ -49,8 +102,40 @@ export function lavaStepPriceOf(policy: MovementPolicy, harm: BodyHarm | null, w
     }
     return answer;
   };
-  const price = lavaPrice(harm.lavaDamage);
-  return (from, to, decision) => priceLavaStep(decision, touches(from), touches(to), price);
+  const full = lavaPrice(harm.lavaDamage);
+  const price: LavaStepPrice = (from, to, decision) => {
+    if (waiver.waived) return decision;
+    const priced = priceLavaStep(decision, touches(from), touches(to), full);
+    if (priced !== decision) waiver.charge();
+    return priced;
+  };
+  return { price, touches };
+}
+
+/** What a run adds to its request's policy for one search. */
+export interface SearchPolicyParts {
+  /** The run set its own rules aside to leave a pocket. */
+  readonly relaxed: boolean;
+  /** The request guards a supported walk: no digging, placing, doors, sprinting or swimming. */
+  readonly guarded: boolean;
+  /** This search may land on farmland. */
+  readonly opensFarmland: boolean;
+  readonly hurtingDrop: MovementPolicy["hurtingDrop"];
+  readonly failedEdges: FailedEdges | undefined;
+  readonly lava: LavaReading | null;
+}
+
+/** The request's policy as one search reads it, with the escape's relaxations applied on top. */
+export function searchPolicyOf(policy: MovementPolicy, parts: SearchPolicyParts): MovementPolicy {
+  const { guarded, failedEdges, lava } = parts;
+  return Object.freeze<MovementPolicy>({
+    ...(parts.relaxed ? relaxedForEscape(policy) : policy),
+    ...(parts.opensFarmland && { noLandingOn: new Set<number>() }),
+    hurtingDrop: parts.hurtingDrop,
+    ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
+    ...(lava && { besideLava: lava.touches }),
+    ...((guarded || failedEdges || lava) && { decideMovement: searchDecideMovement(policy, guarded, failedEdges, lava?.price ?? null) }),
+  });
 }
 
 /**

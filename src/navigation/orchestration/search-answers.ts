@@ -14,6 +14,8 @@ export type SearchCalculation =
       readonly kind: "calculation_failed";
       readonly failure: NavigationCalculationFailure;
       readonly observation: NavigationObservation;
+      /** The search paid the lava price on some step, so one more without it may answer. */
+      readonly paidLava?: boolean;
     };
 export type SearchInterruption =
   | { readonly kind: "stale" }

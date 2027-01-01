@@ -620,8 +620,10 @@ test("a step-up carries its sprint only into a walk, sprint or step-up the same 
       carries: false,
     },
     { name: "last step", next: undefined, carries: false },
+    { name: "walk beside lava", next: { ...movementStep("walk", at(1, 64, 0), at(2, 64, 0)), besideLava: true }, carries: false },
   ];
   for (const { name, next, carries } of cases) assert.equal(carriesSprintToNext(stepUp, next), carries, `carry before ${name}`);
+  assert.equal(carriesSprintToNext({ ...stepUp, besideLava: true }, cases[0]!.next), false, "a step-up onto a cell beside lava carries nothing");
   assert.equal(carriesSprintToNext(movementStep("walk", at(0, 63, 0), at(1, 63, 0)), cases[0]!.next), false, "a walk carries nothing");
 });
 

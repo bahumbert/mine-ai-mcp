@@ -73,6 +73,8 @@ export interface NavigationEvidence {
   readonly escapeRelaxed?: readonly string[];
   /** The farmland block this run came down on as its last resort; absent when it came down on none. */
   readonly farmlandLanding?: BlockPosition;
+  /** Steps completed onto a cell beside lava at rest. */
+  readonly besideLavaSteps?: number;
   readonly searches: number;
   readonly searchSlices: number;
   readonly plans: number;

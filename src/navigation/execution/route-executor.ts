@@ -78,9 +78,9 @@ function canHandoffToInteraction(step: PlannedStep, next: PlannedStep | undefine
   );
 }
 
-/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first. */
+/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first, away from lava. */
 export function carriesSprintToNext(step: PlannedStep, next: PlannedStep | undefined): boolean {
-  if (step.kind !== "step_up" || !next || next.hurtingDrop) return false;
+  if (step.kind !== "step_up" || step.besideLava || !next || next.hurtingDrop || next.besideLava) return false;
   if (next.kind !== "walk" && next.kind !== "sprint" && next.kind !== "step_up") return false;
   if (next.operations.some((operation) => operation.kind !== "move")) return false;
   const [dx, dz] = [step.to.x - step.from.x, step.to.z - step.from.z];

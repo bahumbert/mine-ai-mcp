@@ -129,6 +129,8 @@ export interface CostBreakdown {
 
 export interface PlannedStep {
   readonly hurtingDrop?: { readonly blocks: number; readonly damage: number };
+  /** The body touches lava at rest on the step's destination, and the search weighs that: the step is walked, never sprinted. */
+  readonly besideLava?: true;
   readonly id: string;
   readonly kind: MovementKind;
   readonly from: BlockPosition;

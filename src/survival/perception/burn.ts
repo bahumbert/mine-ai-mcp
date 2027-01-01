@@ -17,6 +17,8 @@ export const BURN_TICKS_PER_HP = 20;
  * one lava tick then out: the loss less the `on_fire` hurts, 1 health each, equals 4; the check passed on the real server).
  */
 export const LAVA_HIT_DAMAGE = 4;
+/** Health one touch of lava is taken to cost: the hit and the whole burn that follows it. */
+export const LAVA_TOUCH_DAMAGE = LAVA_HIT_DAMAGE + BURN_AFTER_LAVA_TICKS / BURN_TICKS_PER_HP;
 
 /** What each contact kind owes: the burning ticks after its last contact (a soul fire block is read as fire, `body.ts`). */
 const BURN_AFTER_CONTACT: Readonly<Record<"lava" | "fire", number>> = { lava: BURN_AFTER_LAVA_TICKS, fire: BURN_AFTER_FIRE_TICKS };

@@ -212,6 +212,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .string()
     .optional()
     .describe("Doorways or gates the walk opened and could not shut yet, each with why; absent when none."),
+  besideLava: z
+    .strictObject({ steps: z.number().int().positive(), damage: z.number().positive() })
+    .optional()
+    .describe("Steps walked beside lava; damage: health one touch costs. Absent when none."),
   farmlandLandings: z
     .array(positionSchema)
     .optional()

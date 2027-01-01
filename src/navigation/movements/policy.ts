@@ -216,6 +216,8 @@ export interface MovementPolicy {
    * or under a side cell the body can slide into). The search prices the first step into such a stretch (`step-harm.ts`). Absent: nothing is priced.
    */
   touchesLava?(x: number, y: number, z: number, world: WorldView): boolean;
+  /** One search's reading of `touchesLava`, set only while the body's harm is weighed: the catalogue walks such cells and marks their steps. */
+  besideLava?(cell: BlockPosition): boolean;
   /** Whether the route may place a scaffold in this cell, and at what penalty. */
   decidePlace(x: number, y: number, z: number, world: WorldView): PolicyDecision;
 }

@@ -4,8 +4,9 @@ tags: [regression]
 description: >-
   Plan 2027-01-01-p5-routes Task 0, day. A walled 1 wide path (z 0, x 0..12) passes a ledge (x 4..8) with lava at rest
   beside it at path level: each ledge cell has its own source in a walled channel (z 4), which flows to level 2, 4 and
-  6 (z 1), the overworld's last level, so the lava moves no more. A second walled way (x 2 and x 10 down to z -15) is 30
-  blocks longer and touches no lava. navigate to x 12 with dig and scaffold off must take the way round and keep health
+  6 (z 1), the overworld's last level, so the lava moves no more. A second walled way (x 2 and x 10 down to z -8) is 16
+  blocks longer and touches no lava (30 until 2027-01-01: the lava price cap fell to 100 ticks for search time, about 25
+  blocks of detour). navigate to x 12 with dig and scaffold off must take the way round and keep health
   20. Red before the change: the walk sprints along the ledge (the shortest way). Asserted first (S6): the hour, the
   Actor's cell, the cells of the path and the walls, and the level 6 of every cell of lava beside the ledge.
 reset:
@@ -15,9 +16,9 @@ setup:
 geometry:
   - fill: { block: stone, from: [-3, -60, -18], to: [15, -59, 8] }
   - fill: { block: air, from: [0, -60, 0], to: [12, -59, 0] }
-  - fill: { block: air, from: [2, -60, -15], to: [2, -59, 0] }
-  - fill: { block: air, from: [2, -60, -15], to: [10, -59, -15] }
-  - fill: { block: air, from: [10, -60, -15], to: [10, -59, 0] }
+  - fill: { block: air, from: [2, -60, -8], to: [2, -59, 0] }
+  - fill: { block: air, from: [2, -60, -8], to: [10, -59, -8] }
+  - fill: { block: air, from: [10, -60, -8], to: [10, -59, 0] }
   - fill: { block: air, from: [4, -60, 1], to: [8, -60, 4] }
   - fill: { block: "lava[level=0]", from: [4, -60, 4], to: [8, -60, 4] }
 players:
@@ -31,7 +32,7 @@ client:
 params:
   hour: day
   start: [0, -60, 0]
-  air: [[0, -60, 0], [6, -60, 0], [6, -59, 0], [12, -60, 0], [2, -60, -15], [6, -60, -15], [10, -60, -8]]
+  air: [[0, -60, 0], [6, -60, 0], [6, -59, 0], [12, -60, 0], [2, -60, -8], [6, -60, -8], [10, -60, -4]]
   solid: [[3, -60, 1], [9, -60, 1], [6, -60, 5], [6, -59, 1], [6, -59, -1], [6, -61, 0]]
   states:
     - { at: [4, -60, 1], name: level, value: "6" }
@@ -43,7 +44,7 @@ params:
     ledge:
       - { from: [4, -60, 0], to: [8, -59, 0] }
     round:
-      - { from: [3, -60, -15], to: [9, -59, -15] }
+      - { from: [3, -60, -8], to: [9, -59, -8] }
   settleTicks: 300
   legs:
     - name: round-the-lava

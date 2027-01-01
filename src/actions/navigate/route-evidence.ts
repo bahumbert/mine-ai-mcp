@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import type { NavigationResult } from "../../navigation/index.js";
 import { buildingBlockFacts } from "../../session/pinned-escape.js";
 import type { NavigateResult, NavigationEvidence } from "./contract.js";
-import { describeEscape, describeHeldDrop } from "./describe-escape.js";
+import { describeBesideLava, describeEscape, describeHeldDrop } from "./describe-escape.js";
 
 /** Copy what the route reports into the action's evidence; a held drop is named with the block carried, the bot's feet and the number sent. */
 export function noteRouteEvidence(evidence: NavigationEvidence, route: NavigationResult, bot: Bot, sentDamage?: number): void {
@@ -52,6 +52,7 @@ export function describeRouteEvidence(navigation: NavigationEvidence): string[] 
     ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length || navigation.farmlandLandings
       ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)]
       : []),
+    ...(navigation.besideLava ? [describeBesideLava(navigation.besideLava)] : []),
     ...(navigation.heldDrop ? [describeHeldDrop(leftToTake(navigation.heldDrop, navigation.hurtingDrops))] : []),
     ...(navigation.openDoorways ? [`- Left open: ${navigation.openDoorways}`] : []),
     ...(navigation.afloat ? [`- Arrived, on the water at ${Math.floor(navigation.end.x)} ${Math.floor(navigation.end.z)}: no ground to stand on there`] : []),

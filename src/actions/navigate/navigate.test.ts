@@ -1018,6 +1018,18 @@ test("keep_items: the fallback scaffold skips a kept item and bridges with the n
   assert.match(text, /dirt: 10 → 10/);
 });
 
+test("the scaffold retry's result still names the lava the first route passed", async () => {
+  const { bot } = flatGroundBot(64, { carried: { stone: 80 } });
+  let attempts = 0;
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+    if (++attempts === 1) return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true, besideLavaSteps: 5 };
+    bot.entity.position.set(5.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1 };
+  }));
+  const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
+  assert.match(formatNavigateResult(output.result as never), /Passed beside lava \(5 steps\)/);
+});
+
 test("keep_items: with every carried block kept there is no fallback and the route stops", async () => {
   const { output, movementOptions, attempts } = await noPathThenReplan({ dirt: 10, oak_planks: 5 }, ["dirt", "oak_planks"], () => undefined);
   assert.equal(attempts, 1);

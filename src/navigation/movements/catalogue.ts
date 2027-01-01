@@ -45,12 +45,12 @@ import {
   type LoadedBlock,
   type PlayerState,
   type WorldView,
-  SPRINT_FOOD_MINIMUM,
   UNLOADED,
   activationGroupAt,
   packKey,
 } from "../world/world.js";
 import type { PlanningState, RefusedDrop } from "./movement.js";
+import { canSprint, sprintLookaheadClear, traversesBesideLava } from "./sprint-admission.js";
 import type { DigContext, MovementPolicy, ScaffoldSelection } from "./policy.js";
 
 import type { DarkStepPrice, StepField } from "../step-field.js";
@@ -123,41 +123,9 @@ const DIAGONALS = [
   { x: -1, z: -1 },
 ] as const;
 
-/**
- * Sprinting is a physical capability, not a preference.
- *
- * Minecraft refuses to sprint at or below six food. A sprint edge priced at
- * four ticks per block then executes at walking speed, and a three-block
- * sprint_jump becomes uncrossable: the bot jumps short, falls, fails the
- * movement, replans, and repeats until no-progress ends the run. The catalogue
- * already offers walking alternatives, so refusing to generate the edge is
- * enough.
- */
-function canSprint(context: MovementGenerationContext): boolean {
-  return context.policy.allowSprinting && context.player.food >= SPRINT_FOOD_MINIMUM;
-}
-
 /** The cell as this expansion's overlay shows it. */
 function look(context: MovementGenerationContext, x: number, y: number, z: number): BlockObservation {
   return context.cells.look(x, y, z);
-}
-
-/** Baritone sprints a traverse only when one more body-length is safe. */
-function sprintLookaheadClear(
-  context: MovementGenerationContext,
-  x: number,
-  y: number,
-  z: number,
-  dx: number,
-  dz: number,
-): boolean {
-  const intoX = x + dx;
-  const intoZ = z + dz;
-  for (let dy = 0; dy <= 1; dy += 1) {
-    if (look(context, intoX, y + dy, intoZ).kind === "unloaded") return false;
-    if (context.cells.stepPenalty(intoX, y + dy, intoZ, context.policy) === null) return false;
-  }
-  return true;
 }
 
 /** The cell as this expansion sees it, prepared once for a movement's feet and shared by every movement that needs it: its handle, or `NO_CELL`. */
@@ -431,7 +399,7 @@ function traverse(context: MovementGenerationContext, a: Approach, out: Movement
   if (hangsOnClimbable(a.below, a.target) && hangsOnClimbable(context.support, context.feetCell)) return true;
   const kind = isWater(a.target)
     ? "swim"
-    : canSprint(context) && !hangingEntry && sprintLookaheadClear(context, a.x, a.y, a.z, a.dx, a.dz)
+    : canSprint(context) && !hangingEntry && sprintLookaheadClear(context, a, a.dx, a.dz) && !traversesBesideLava(context, a, a.dx, a.dz)
       ? "sprint"
       : "walk";
   out.open(kind, a.x, a.y, a.z).cell(a.feet).cell(a.head).tickScale(a.tickScale).offer();

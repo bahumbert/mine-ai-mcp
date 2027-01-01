@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { type FakeHarness, createFakeBot } from "./fake-bot.js";
-import { BURN_AFTER_FIRE_BLOCK_TICKS, BURN_AFTER_LAVA_TICKS, FIRE_BLOCK_LIGHTS_AFTER_TICKS, LAVA_HIT_DAMAGE } from "./fake-bot-fire.js";
+import { BURN_AFTER_FIRE_BLOCK_TICKS, BURN_AFTER_LAVA_TICKS, FIRE_BLOCK_LIGHTS_AFTER_TICKS } from "./fake-bot-fire.js";
+import { LAVA_HIT_DAMAGE } from "../../survival/perception/burn.js";
 import type { FakeCell } from "./fake-world.js";
 
 const TICK_MS = 50;

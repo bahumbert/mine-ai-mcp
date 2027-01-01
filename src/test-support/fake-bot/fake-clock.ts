@@ -35,6 +35,11 @@ export interface FakeClock extends StallClock {
    */
   advance(ms: number, stepMs?: number): Promise<void>;
   /**
+   * Move `now()` (and the installed `performance.now`) on by `ms` at once, running nothing: the time a synchronous stretch of
+   * code under test takes, such as one search slice. Timers that became due fire at the next `advance`.
+   */
+  spend(ms: number): void;
+  /**
    * Move time on in `stepMs` slices until `promise` settles, then return its value or rethrow its error; reject naming
    * `maxMs` when it is still pending after that much clock. For code under test that waits on this clock while it runs.
    * A clock retired by the test-start cleanup (its test ended with this call still running) never settles it.
@@ -368,6 +373,7 @@ export function createFakeClock(options: FakeClockOptions): FakeClock {
     every: (tick, ms) => schedule({ due: now() + ms, fire: tick, periodMs: Math.max(1, ms) }),
     after: (ms, fire) => schedule({ due: now() + ms, fire }),
     sleep: (ms, signal) => sleepOnClock(clock, ms, signal),
+    spend: (ms) => { if (!(ms >= 0)) throw new RangeError(`spend(${ms}): ms >= 0`); elapsed += ms; },
     advance: (ms, stepMs = 50) => pump.track(async () => {
       if (!(ms >= 0) || !(stepMs > 0)) throw new RangeError(`advance(${ms}, ${stepMs}): ms >= 0 and stepMs > 0`);
       if (pump.isRetired()) return parked<void>();
