@@ -20,7 +20,7 @@ const THEIRS = "the small europe home for newcomer at x=0 y=64 z=2";
 const FINISHED = `${THEIRS} is already finished: nothing was built`;
 const DOOR_ITEM = { name: "oak_door", count: 1 };
 const SIGN = { name: "oak_sign", count: 1, families: ["sign"] };
-const DIRT = { name: "dirt", count: 25 };
+const DIRT = { name: "dirt", count: 26 };
 
 type Bag = Parameters<typeof site>[0];
 
@@ -31,7 +31,7 @@ const signLines = (runtime: FakeRuntime) => runtime.submitted.filter((call) => c
 /** The boxes protected so far: one more would be a second house. */
 const boxes = (runtime: FakeRuntime) => runtime.areas.length;
 
-/** A small home built for newcomer from 25 dirt and what else the bag holds, then 25 dirt carried again. */
+/** A small home built for newcomer from 26 dirt and what else the bag holds, then 26 dirt carried again. */
 async function builtForNewcomer(...extra: Bag) {
   const runtime = site([DIRT, ...extra]);
   runtime.placesSigns();

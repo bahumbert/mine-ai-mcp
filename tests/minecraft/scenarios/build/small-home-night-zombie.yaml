@@ -25,7 +25,7 @@ players:
       - { item: iron_shovel, count: 1 }
       - { item: iron_hoe, count: 1 }
       - { item: iron_axe, count: 1 }
-      - { item: dirt, count: 12 }
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
 

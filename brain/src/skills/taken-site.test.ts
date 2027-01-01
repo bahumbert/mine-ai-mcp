@@ -47,7 +47,7 @@ const unfinishedStarter = (part: number, prepared: boolean): UnfinishedHouse => 
 });
 
 test("walls standing at the step's spot: refused with the exact text, nothing dug or built, no region or note left", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const { context } = agent(runtime);
   const result = await runStep(AT_DOOR, context);
@@ -61,7 +61,7 @@ test("walls standing at the step's spot: refused with the exact text, nothing du
 });
 
 test("the next best known spot is named, and a build at the spot the text names is done", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   // One survey row: chunk 0,0 with its ground at y 64 on flat ground, the door at x 8 z 5 (`siteFromRow`).
   runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[0, 0, 64, 0, 0, 0, 5, 6]] : []);
@@ -87,7 +87,7 @@ for (const [name, placed, extra] of [
   ["a move to a partner online", {}, { villageMove: movePending(true) }],
 ] as const) {
   test(`a taken site of ${name} names "beside" or "side" and no far spot`, async () => {
-    const runtime = site([{ name: "dirt", count: 25 }]);
+    const runtime = site([{ name: "dirt", count: 26 }]);
     standWalls(runtime, starter);
     runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[0, 0, 64, 0, 0, 0, 5, 6]] : []);
     const { context } = agent(runtime);
@@ -99,7 +99,7 @@ for (const [name, placed, extra] of [
 }
 
 test("a taken site with a move to a partner away still names the next best known spot", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[0, 0, 64, 0, 0, 0, 5, 6]] : []);
   const { context } = agent(runtime);
@@ -109,7 +109,7 @@ test("a taken site with a move to a partner away still names the next best known
 });
 
 test("walls that come into the world on the walk to the spot: the same refusal, after the walk", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   runtime.succeedEffects.navigate = () => standWalls(runtime, starter);
   const { context } = agent(runtime);
   const result = await runStep(AT_DOOR, context);
@@ -120,7 +120,7 @@ test("walls that come into the world on the walk to the spot: the same refusal, 
 });
 
 test("a resumed house not yet levelled, with another house standing there: refused in the resumed form, the note gone", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const { context } = agent(runtime);
   context.building!.unfinished = unfinishedStarter(0, false);
@@ -132,7 +132,7 @@ test("a resumed house not yet levelled, with another house standing there: refus
 });
 
 test("a resumed house levelled with no part built (part 0) and another house standing there: refused the same way", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const { context } = agent(runtime);
   context.building!.unfinished = unfinishedStarter(0, true);
@@ -157,7 +157,7 @@ test("a resumed house of no starter, not levelled yet, with a house standing the
 });
 
 test("a resumed house with parts standing on its own walls (part 2, levelled) is resumed as before, not refused", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const { context } = agent(runtime);
   context.building!.unfinished = unfinishedStarter(2, true);
@@ -175,7 +175,7 @@ test("batch 0 of every starter's plan holds no wall cell at the door's two heigh
 });
 
 test("a build for another player with a house standing there is not refused for it", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const { context } = agent(runtime);
   const result = await runStep(stepSchema.parse({ skill: "build", structure: "house", template: "small-home-europe", for: "Tom", x: 0, y: 64, z: 2 }), context);
@@ -183,7 +183,7 @@ test("a build for another player with a house standing there is not refused for 
 });
 
 test("takenSiteRefusal: null with no read for a wall of another player, a non-house, or the door of a house of hers", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   let reads = 0;
   const blocksIn = runtime.blocksIn.bind(runtime);
@@ -208,7 +208,7 @@ test("takenSiteRefusal: null with no read for a wall of another player, a non-ho
 });
 
 test("cancelled during the read: stopped, given back and not given up, so the note is kept and no region is left", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   // The cancel comes from the read of the walls itself: the earlier reads of the build are not this one.
   const controller = new AbortController();
@@ -223,7 +223,7 @@ test("cancelled during the read: stopped, given back and not given up, so the no
 });
 
 test("a cancel during the read of the walls: stopped, the note kept, no region left, and the next build refuses the kept house", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   const controller = new AbortController();
   const blocksIn = runtime.blocksIn.bind(runtime);
@@ -239,7 +239,7 @@ test("a cancel during the read of the walls: stopped, the note kept, no region l
 });
 
 test("BodyDown from the next-spot read: rejects, and nothing is held", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   runtime.queryBotData = async (sql) => { if (sql.includes("ORDER BY")) throw new BodyDown(null, new Error("body lost")); return []; };
   const { context } = agent(runtime);
@@ -252,7 +252,7 @@ test("BodyDown from the next-spot read: rejects, and nothing is held", async () 
 });
 
 test("a next-spot read that throws: the same refusal, with build somewhere else", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   standWalls(runtime, starter);
   runtime.queryBotData = async (sql) => { if (sql.includes("ORDER BY")) throw new Error("bot data busy"); return []; };
   const { context } = agent(runtime);

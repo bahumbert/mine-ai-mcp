@@ -139,12 +139,12 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "tithe-barn": "59be0656adae54c3117c5959bcf102f6cba6e4228ad2203977f575526b52fdd0",
 };
 
-/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-31 where "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5) joined the shorter temporary-house sentence (plan 2026-12-26-l7-body-tools Task 5; before them the small-home sentence after the walls clause and the list form out, plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16). */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2027-01-01 where the small home takes 26 full blocks, not 25 (plan 2027-01-01-small-home-door-roof Task 2; before it re-taken 2026-12-31 where "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5) joined the shorter temporary-house sentence (plan 2026-12-26-l7-body-tools Task 5; before them the small-home sentence after the walls clause and the list form out, plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16)). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "cfc85fe0a3e88fba60487d5370782688cc22165e9f9df81fb7438be24f7f6121",
-  "east-asia": "482fc0de685be7abecb4df4c604f532cf0355cd40e1cefac49a3ef39a969e298",
-  "europe": "e4b059e421783c228ce033a55a1221ae9f7f772b828bf880dc8ab6de70f1c492",
-  "north-america": "0504bb98542e39d9a91f5051133694cc676654b8f0bff5cda6c7a56374734104",
+  "africa": "b2589cd31b25fc0a91a634ebe1a845b5ddfdc52beeb5828e0fac2ef9b960a428",
+  "east-asia": "282ea68aeb0b4b1c38a571b14ea81ae90a44e5f04abe3a5f64a7458ad7eea618",
+  "europe": "18656d3da31bc6831a86c5e49c9a5d10c5614d6cbc201c67d9fcb61b3cb38782",
+  "north-america": "09fd72e350cfb7b462c2428d9cd56ad81b4689969fa611505917e3e2f50f8cc2",
 };
 
 /** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-31 with the same two sentences (before them with the list form out, plan 2026-12-24-small-homes Task 5; before it, at 608ad01f: the house text the walls clause leaves as it was). */

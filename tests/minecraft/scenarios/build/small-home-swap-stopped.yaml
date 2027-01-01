@@ -31,14 +31,14 @@ players:
     op: true
     pos: [0.5, -60, 0.5]
     inventory:
-      # The first item is held. The 26 full blocks the house is built from: 12 dirt, 8 cobblestone, 6 netherrack.
+      # The first item is held. The 27 full blocks the house is built from (26 cells, one spare): 13 dirt, 8 cobblestone, 6 netherrack.
       - { item: iron_shovel, count: 1 }
       # The site's levelling carries the tool of every kind of block it digs (`toolsMissing`, `level-zone.ts`): a hoe for the
       # tree's leaves and an axe for its trunk. Without one it fetches a wooden one; the only logs of the scene stand in the
       # bot's own plot, which collecting refuses.
       - { item: iron_hoe, count: 1 }
       - { item: iron_axe, count: 1 }
-      - { item: dirt, count: 12 }
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
 

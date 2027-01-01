@@ -1,0 +1,53 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: small-home-old-door-roof
+tags: [acceptance]
+description: >-
+  The real Agent builds a small home (the build skill, template small-home-europe, asked by a scripted model) and hangs its
+  door and sign, as small-home-at-hand does. Then the home is made one built before the roof covered its door: the server
+  empties the cell over the door. The bot walks into its room carrying one dirt and sends the same build step. Witnesses: F the
+  server holds the dirt over the door and the door still stands; the answer says the roof over the door is closed now; the bot
+  walks out. Not proven: the model's own choice to build (it is scripted).
+
+# The arena is the one of small-home-at-hand.yaml: grass at y -61, the bot stands at y -60. Regions, plots and claims are in
+# temporary storage: each run starts with none.
+reset:
+  - "fill -16 -60 -8 16 -40 24 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-16, -61, -8], to: [16, -61, 24] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      # The first item is held. The 27 full blocks of the home (one spare): 13 dirt, 8 cobblestone, 6 netherrack. The tools of
+      # the site's levelling are carried as in small-home-at-hand.yaml.
+      - { item: iron_shovel, count: 1 }
+      - { item: iron_hoe, count: 1 }
+      - { item: iron_axe, count: 1 }
+      - { item: dirt, count: 13 }
+      - { item: cobblestone, count: 8 }
+      - { item: netherrack, count: 6 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/small-home.ts, --without-runtime]
+
+params:
+  template: small-home-europe
+  door: { x: 0, y: -60, z: 6 }
+  facing: north
+  old_door: true
+
+# The timeout is in game seconds: the at-hand scene's 190, plus the third build (560 ticks), the command waits (3 of 200 at
+# most) and the walks in and out, 2000 ticks more in all. Measured (6 runs, 1 January 2027, 20 and 10 tps), longest of each in
+# server ticks: first build 200, second build 60, roof closed and walk out 220.
+goal:
+  kind: all
+  timeout: 290
+  goals:
+    - { kind: completion, who: Actor }

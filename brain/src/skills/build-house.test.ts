@@ -1473,11 +1473,11 @@ test("the starter step is not added when an own home already stands (her tempora
   const homeRecord: HomeRecord = { name: "your home", door: { x: 40, y: 64, z: 40 }, facing: "north", dimension: "overworld", min: { x: 38, y: 63, z: 38 }, max: { x: 42, y: 68, z: 42 }, house: TEMPORARY_HOUSE.house! };
   const withRecord = failedDetail(await runStep(OWN_SMALL, contextFor(dirtRuntime(30), { style: "medieval", ...AYLA, home: () => homeRecord })));
   assert.equal(withRecord, plain);
-  // 24 dirt is one block short of the starter's 25: the step would only be refused again; 25 covers it.
-  const short = failedDetail(await runStep(OWN_SMALL, contextFor(dirtRuntime(24), { style: "medieval", ...AYLA })));
+  // 25 dirt is one block short of the starter's 26: the step would only be refused again; 26 covers it.
+  const short = failedDetail(await runStep(OWN_SMALL, contextFor(dirtRuntime(25), { style: "medieval", ...AYLA })));
   assert.equal(short, plain);
-  const exact = failedDetail(await runStep(OWN_SMALL, contextFor(dirtRuntime(25), { style: "medieval", ...AYLA })));
-  assert.ok(exact.includes(STARTER_LEAD), `25 dirt covers the starter: ${exact}`);
+  const exact = failedDetail(await runStep(OWN_SMALL, contextFor(dirtRuntime(26), { style: "medieval", ...AYLA })));
+  assert.ok(exact.includes(STARTER_LEAD), `26 dirt covers the starter: ${exact}`);
 });
 
 test("a refusal of a wall never offers the starter step: a wall is no house", async () => {

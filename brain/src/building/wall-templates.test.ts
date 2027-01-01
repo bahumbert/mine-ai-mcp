@@ -112,16 +112,18 @@ interface ExtraCell {
 /** A warehouse file: a 3 by 3 hall whose door is at column 6, row 6, so a cell 6 from the door still fits the layers. */
 function hallFile(extra: Record<string, unknown> = {}, cell?: ExtraCell): Record<string, unknown> {
   const door = 6;
-  const layer = (y: number) => Array.from({ length: 13 }, (_, z) => Array.from({ length: 13 }, (_, x) => {
+  const cellLayer = (y: number) => Array.from({ length: 13 }, (_, z) => Array.from({ length: 13 }, (_, x) => {
     if (cell !== undefined && y === (cell.char === "F" ? 0 : 1) && x === door + cell.dx && z === door + cell.dz) return cell.char;
     if (x < door - 1 || x > door + 1 || z < door || z > door + 2) return ".";
     if (y === 0) return "F";
     return x === door && z === door ? "D" : x === door && z === door + 1 ? "_" : "W";
   }).join(""));
+  // The front wall goes on above: beside the door's upper half, then over the door.
+  const front = (row: string) => Array.from({ length: 13 }, (_, z) => (z === door ? `${".".repeat(door - 1)}${row}${".".repeat(13 - door - 2)}` : ".".repeat(13)));
   return {
     id: "test-hall", family: "test-land", name: "test hall", description: "A hall with a door.", warehouse: true,
     palette: { foundation: "cobblestone", wall: "oak_planks", door: "oak_door" }, key: WALL_KEY,
-    sign: { x: door - 1, y: 1, z: door - 1, facing: "north" }, layers: [layer(0), layer(1)], ...extra,
+    sign: { x: door - 1, y: 1, z: door - 1, facing: "north" }, layers: [cellLayer(0), cellLayer(1), front("W.W"), front("WWW")], ...extra,
   };
 }
 

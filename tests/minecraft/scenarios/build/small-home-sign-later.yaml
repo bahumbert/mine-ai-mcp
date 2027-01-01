@@ -22,9 +22,9 @@ players:
     op: true
     pos: [0.5, -60, 0.5]
     inventory:
-      # The first item is held. The 26 full blocks the house is built from.
+      # The first item is held. The 27 full blocks the house is built from (one spare).
       - { item: iron_shovel, count: 1 }
-      - { item: dirt, count: 12 }
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
 

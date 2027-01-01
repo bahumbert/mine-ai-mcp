@@ -16,8 +16,8 @@ import type { HomeSite } from "../building/site-survey.ts";
 import type { Work } from "./work.ts";
 
 const SMALL_TEMPLATE = "small-home-europe";
-/** The full blocks the starter takes where the fake reads the ground under the door (25 cells, plus the ground, which is not kept). */
-const FULL = 26;
+/** The full blocks the starter takes where the fake reads the ground under the door (26 cells, plus the ground, which is not kept). */
+const FULL = 27;
 const STEP = (at?: Position) => JSON.stringify({ skill: "build", template: SMALL_TEMPLATE, own: true, ...at });
 const COVERED = `you carry the ${FULL} full blocks a small home takes (${FULL} usable, any kind): `;
 const HERE: Position = { x: 0, y: 70, z: 0 };
@@ -131,11 +131,11 @@ test("workHouseWords: 8 dirt is short: no words and no runtime read; a covered b
   assert.ok(coveredReads() > 0, "control: a covered bag reads the runtime");
 });
 
-test("workHouseWords: a trade owing 20 of 30 dirt leaves 10 carried, short; owing 4 leaves 26, covered", async () => {
+test("workHouseWords: a trade owing 20 of 30 dirt leaves 10 carried, short; owing 3 leaves 27, covered", async () => {
   const owing = (count: number) => () => [{ item: "dirt", count, partner: "Ayla", tradeId: "t1" }];
   const bag = snapshotOf([{ name: "dirt", count: 30 }]);
   assert.equal(await workHouseWords(sourceFor(new FakeRuntime(), () => undefined, owing(20)), bag, ownWork(), BUILD), undefined);
-  assert.equal(await workHouseWords(sourceFor(new FakeRuntime(), () => undefined, owing(4)), bag, ownWork(), BUILD), `${COVERED}${STEP()} builds it where you stand`);
+  assert.equal(await workHouseWords(sourceFor(new FakeRuntime(), () => undefined, owing(3)), bag, ownWork(), BUILD), `${COVERED}${STEP()} builds it where you stand`);
 });
 
 test("workHouseWords: a survey read that throws gives the words with no site", async () => {

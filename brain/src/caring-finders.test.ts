@@ -419,7 +419,7 @@ test("home urgency stays high after basics and carried bed suppresses bed", () =
   assert.equal(need({ ...base, ownHome: true }, "home").length, 0);
   const noBed = { ...snapshot, inventory: snapshot.inventory.map((stack) => ({ ...stack, families: ["sword", "pickaxe", "axe"] })) };
   assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.75);
-  assert.equal(need({ ...base, starter: starter(3) }, "home")[0]?.text, `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 3: fetch 22 more (soil or stone), then ${STEP()}`);
+  assert.equal(need({ ...base, starter: starter(3) }, "home")[0]?.text, `${HOME_HEAD}: a small home takes 26 full blocks of any kind, you carry 3: fetch 23 more (soil or stone), then ${STEP()}`);
 });
 
 // What the home line says is dug first (N5, T10): the count and the layers of the dig, and liquid filled first.
@@ -430,15 +430,15 @@ test("the home line says what is dug before a home where the bot stands", () => 
   // With a site named the same clause follows the step that names it: the clause is conditional on no x y z.
   const at = { x: 120, y: 70, z: -44 };
   assert.equal(home({ ...starter(31, at), dig: { blocks: 180, layers: 18, liquid: true } }), `${enoughLine(31, STEP(at))}${digged}`);
-  assert.equal(home({ ...starter(18), dig: { blocks: 4, layers: 2, liquid: false } }), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 18: fetch 7 more (soil or stone), then ${STEP()}; with no x y z it is built where you stand: 4 blocks are dug first over 2 layers`);
+  assert.equal(home({ ...starter(18), dig: { blocks: 4, layers: 2, liquid: false } }), `${HOME_HEAD}: a small home takes 26 full blocks of any kind, you carry 18: fetch 8 more (soil or stone), then ${STEP()}; with no x y z it is built where you stand: 4 blocks are dug first over 2 layers`);
   // No blocks dug, no dig read, or a dig with no liquid: the line stays as it was, or says no liquid.
   assert.equal(home({ ...starter(31), dig: { blocks: 0, layers: 0, liquid: false } }), enoughLine(31, STEP()));
   assert.equal(home({ ...starter(31), dig: null }), enoughLine(31, STEP()));
 });
 
 const HOME_HEAD = "you have no house of your own yet";
-/** The home line of a bot that carries the small home's 25 full blocks. */
-const enoughLine = (carried: number, step: string) => `${HOME_HEAD}, and you carry the 25 full blocks a small home takes (${carried} usable): ${step} builds it, for safe nights on land of your own`;
+/** The home line of a bot that carries the small home's 26 full blocks. */
+const enoughLine = (carried: number, step: string) => `${HOME_HEAD}, and you carry the 26 full blocks a small home takes (${carried} usable): ${step} builds it, for safe nights on land of your own`;
 
 test("the home hint names the best known sites after the small home's step, and the step carries the first one's coordinates", () => {
   const sites: HomeSite[] = [
@@ -476,7 +476,7 @@ test("caringFor gives the home hint the small home's full blocks and the blocks 
   assert.equal(withDoor, enoughLine(140, STEP()), String(withDoor));
   // A falling block is no full block for a house: none carried, so the fetch is named.
   const falling = await homeHint([{ name: "sand", count: 200 }]);
-  assert.equal(falling, `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 0: fetch 25 more (soil or stone), then ${STEP()}`, String(falling));
+  assert.equal(falling, `${HOME_HEAD}: a small home takes 26 full blocks of any kind, you carry 0: fetch 26 more (soil or stone), then ${STEP()}`, String(falling));
 });
 
 /** The words when the old chests are known to hold things: `named` of them. */
@@ -713,16 +713,16 @@ test("planks are not said not seen near while the logs that make them are carrie
 // Small home hints (spec 2026-12-24-small-homes D2, D5): the four states, the urgencies and the weights.
 const SMALL_TEMPLATE = "small-home-europe";
 const STEP = (at?: { readonly x: number; readonly y: number; readonly z: number }) => JSON.stringify({ skill: "build", template: SMALL_TEMPLATE, own: true, ...at });
-const starter = (carried: number, at: { readonly x: number; readonly y: number; readonly z: number } | null = null) => ({ template: SMALL_TEMPLATE, blocks: 25, carried, at });
+const starter = (carried: number, at: { readonly x: number; readonly y: number; readonly z: number } | null = null) => ({ template: SMALL_TEMPLATE, blocks: 26, carried, at });
 const night = (snapshot = snapshotWith([])): BotSnapshot => ({ ...snapshot, clock: { phase: "night", minutesUntilChange: null } } as BotSnapshot);
 
 test("the no-house hint: a small home's blocks, the fetch when short, then its step (spec D2 table)", () => {
   const text = (carried: number) => need({ ...facts(), starter: starter(carried) }, "home")[0]?.text;
   assert.equal(text(31), enoughLine(31, STEP()));
-  assert.equal(text(18), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 18: fetch 7 more (soil or stone), then ${STEP()}`);
-  // The boundary of the fetch: 24 carried is one short (fetch 1 more), 25 is enough (the step only).
-  assert.equal(text(24), `${HOME_HEAD}: a small home takes 25 full blocks of any kind, you carry 24: fetch 1 more (soil or stone), then ${STEP()}`);
-  assert.equal(text(25), enoughLine(25, STEP()));
+  assert.equal(text(18), `${HOME_HEAD}: a small home takes 26 full blocks of any kind, you carry 18: fetch 8 more (soil or stone), then ${STEP()}`);
+  // The boundary of the fetch: 25 carried is one short (fetch 1 more), 26 is enough (the step only).
+  assert.equal(text(25), `${HOME_HEAD}: a small home takes 26 full blocks of any kind, you carry 25: fetch 1 more (soil or stone), then ${STEP()}`);
+  assert.equal(text(26), enoughLine(26, STEP()));
 });
 
 test("a small home's door line says what tonight takes: the shut-in step, or the blocks still missing (spec D2a)", () => {
@@ -833,7 +833,7 @@ test("the non-home needs shown are the same with and without the home, door and 
     const expected = shownOther(plain);
     assert.deepEqual(shownOther({ ...plain, smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null } }), expected, `subset ${mask}: door`);
     assert.deepEqual(shownOther({ ...plain, smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } }), expected, `subset ${mask}: sign`);
-    const homeless = { ...facts(snapshot), starter: starter(25) };
+    const homeless = { ...facts(snapshot), starter: starter(26) };
     assert.ok(findCaringNeeds(homeless).some((entry) => entry.kind === "home"), `subset ${mask}: the home need fires`);
     assert.deepEqual(shownOther(homeless), shownWithNoHouseNeed(homeless), `subset ${mask}: home`);
   }

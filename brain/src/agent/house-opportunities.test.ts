@@ -186,7 +186,7 @@ test("a claimed sign that stands in the world gives no sign hint; one that does 
   assert.match(missingNeeds.find((need) => need.kind === "home_sign")?.text ?? "", /your small home has no sign, so nobody else knows it is yours: craft_item makes a oak_sign from what you carry, get_items fetches what is short, then/u);
 });
 
-// Review 2026-12-24 level6-fixes s5 S5: the build takes a block for a ground it cannot keep, so the hint's 25 were refused there.
+// Review 2026-12-24 level6-fixes s5 S5: the build takes a block for a ground it cannot keep, so a hint without it was refused there.
 test("the no-house hint counts a block for a ground that cannot be kept, at the site it names; a ground not loaded says nothing more", async () => {
   // Where the bot stands (no site surveyed) and at the first surveyed site: the ground under the door that the step would build.
   const spots = [
@@ -194,10 +194,10 @@ test("the no-house hint counts a block for a ground that cannot be kept, at the 
     { name: "at the surveyed site", rows: [[0, 0, 64, 0, 0, 0, 8, 8]], ground: "8,63,5" },
   ];
   const grounds = [
-    { block: "sand", blocks: 26 },
-    { block: "air", blocks: 26 },
-    { block: "grass_block", blocks: 25 },
-    { block: "unloaded", blocks: 25 },
+    { block: "sand", blocks: 27 },
+    { block: "air", blocks: 27 },
+    { block: "grass_block", blocks: 26 },
+    { block: "unloaded", blocks: 26 },
   ];
   for (const spot of spots) {
     for (const { block, blocks } of grounds) {
@@ -205,9 +205,9 @@ test("the no-house hint counts a block for a ground that cannot be kept, at the 
       runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? spot.rows : []);
       if (block === "unloaded") runtime.unloadedCells.add(spot.ground);
       else runtime.world.set(spot.ground, block);
-      const { needs } = await caringFor(source, { ...snapshot, inventory: [{ name: "dirt", count: 25 }] }, 1);
+      const { needs } = await caringFor(source, { ...snapshot, inventory: [{ name: "dirt", count: 26 }] }, 1);
       const text = needs.find((need) => need.kind === "home")?.text ?? "";
-      const said = blocks === 25 ? "and you carry the 25 full blocks a small home takes (25 usable)" : "a small home takes 26 full blocks of any kind, you carry 25: fetch 1 more";
+      const said = blocks === 26 ? "and you carry the 26 full blocks a small home takes (26 usable)" : "a small home takes 27 full blocks of any kind, you carry 26: fetch 1 more";
       assert.ok(text.includes(said), `${spot.name}, ${block}: ${text}`);
     }
   }
@@ -245,7 +245,7 @@ test("a mover with no house is told no surveyed site while the partner is online
     const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => ({ partner: "Bruno", door: null, partnerOnline }) };
     const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
     const text = needs.find((need) => need.kind === "home")?.text ?? "";
-    assert.match(text, /a small home takes|the 25 full blocks a small home takes/u, text);
+    assert.match(text, /a small home takes|the 26 full blocks a small home takes/u, text);
     assert.equal(/"x":/u.test(text), sited, `partner online ${partnerOnline}: ${text}`);
     assert.doesNotMatch(text, /where you stand/u, "no site is not the same as no room here");
   }
@@ -284,7 +284,7 @@ test("with a normal house unfinished and no own house, the line offers the small
   const site = { door: { x: 40, y: 64, z: 2 }, facing: "north" as const };
   memory.building.unfinished = { kind: "small medieval house", site, part: 1 };
   const { needs } = await caringFor(source, { ...snapshot, inventory: [{ name: "dirt", count: 30 }, { name: "crafting_table", count: 1 }] }, 1);
-  assert.match(needs.find((need) => need.kind === "home")?.text ?? "", /^you have no house of your own yet, and you carry the 25 full blocks a small home takes \(30 usable\): \{"skill":"build"/u);
+  assert.match(needs.find((need) => need.kind === "home")?.text ?? "", /^you have no house of your own yet, and you carry the 26 full blocks a small home takes \(30 usable\): \{"skill":"build"/u);
 });
 
 // Any other step than the one at its door would start a second home, the half-built one kept only as `previous`.
@@ -299,8 +299,8 @@ test("a half-built small home of its own gives only the step that finishes it; a
   const finish = `you have no house of your own yet: your small home is half built, finish it with {"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true}`;
   assert.equal(await hint((username) => username.toUpperCase(), "overworld"), finish);
   assert.equal(await hint(() => undefined, "minecraft:overworld"), finish);
-  assert.match(await hint(() => "SomeoneElse", "overworld"), /^you have no house of your own yet: a small home takes 25 /u);
-  assert.match(await hint((username) => username, "the_nether"), /^you have no house of your own yet: a small home takes 25 /u);
+  assert.match(await hint(() => "SomeoneElse", "overworld"), /^you have no house of your own yet: a small home takes 26 /u);
+  assert.match(await hint((username) => username, "the_nether"), /^you have no house of your own yet: a small home takes 26 /u);
 });
 
 // `get_items` of an item already carried is no next step.

@@ -2,7 +2,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { billOfMaterials, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
+import { billOfMaterials, describeMaterials, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
 import { carriedDoor } from "../building/materials.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, styleOrDefault, type HousePlan, type Site } from "../building/plan.ts";
@@ -337,6 +337,14 @@ function starterForAnother(context: SkillContext, asked: Template, door: Positio
   return template?.id === asked.id ? { place: { ...place, house }, template } : undefined;
 }
 
+/** What the model is told a standing home got from this call. A door that hung before the call and still stands is not what it got: the blocks placed are. */
+function gotByStandingHome(plan: HousePlan, hungBefore: boolean, { bill, onlyOverDoor }: Pick<SmallHomePlan, "bill" | "onlyOverDoor">): string {
+  const door = plan.cells.find((cell) => cell.role === "door");
+  if (door === undefined) return " now has no door";
+  if (!hungBefore || bill.some(({ item }) => item === door.block)) return " now has its door";
+  return onlyOverDoor ? ": the roof over its door is closed now" : `: ${describeMaterials(bill)} placed where it was open`;
+}
+
 /** The house's record as it stands now: the place it is kept under, the home when it is the home, and the claim it has. */
 export function rememberStanding(context: SkillContext, place: HousePlace, plan: HousePlan, house: HousePlace["house"]): void {
   context.remember?.({ name: place.name, detail: houseDetail(plan), ...(place.own === true && { own: true }), house });
@@ -373,8 +381,8 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const { plan } = home;
   // Unchanged (spec 2026-12-25-vg1-homes T9): nothing left to place, the door hung before this call and still planned, so the repeat says so.
   const unchanged = home.bill.length === 0 && house.hung === true && hangsDoor(plan);
-  // A door that hung before this call is not what it got: the step closed the roof over it (read before the build, which places it).
-  const closedRoof = home.onlyOverDoor && house.hung === true;
+  // Read before the build, which places the bill.
+  const got = gotByStandingHome(plan, house.hung === true, home);
   const what = `a ${template.kind}`;
   const spare = plan.cells.filter((cell) => isAir({ name: cell.block })).map(({ x, y, z }) => ({ x, y, z }));
   // The house was checked when it was first built: one pass sends each cell once (the block under a door with both of its calls), with no audit pass again.
@@ -396,6 +404,5 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: `${said} is already finished: nothing was built` };
   const marks = { ...askedForSign(plan, complete), ...wholeIfComplete(complete) };
   if (unchanged) return { status: "done", ...marks, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  const got = closedRoof ? ": the roof over its door is closed now" : ` now has ${hangsDoor(plan) ? "its door" : "no door"}`;
   return { status: "done", ...marks, detail: `${said}${got}${claimClause(claim, house.owner)}${complete}` };
 }

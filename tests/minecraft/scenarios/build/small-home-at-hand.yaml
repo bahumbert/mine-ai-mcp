@@ -4,7 +4,7 @@ name: small-home-at-hand
 tags: [acceptance]
 description: >-
   The real Agent builds a small home (the build skill, template small-home-europe, asked by a scripted model) on grass with
-  a two-high rise and a small tree inside its home plot, from the 26 full blocks it carries. Then, with a birch door and an
+  a two-high rise and a small tree inside its home plot, from the 27 full blocks it carries. Then, with a birch door and an
   oak sign it is given, the same step hangs both. Witnesses: B every wall and roof cell holds a carried full block; C the home
   plot is 9 x 9 on the door, rows door -4..+10; D the door and the sign stand; E after the bot walks 5 or more blocks away,
   the sign's claim is a structure claim over x and z door -4..+4, rows door -4..+10. The run also reports whether the carried
@@ -31,14 +31,14 @@ players:
     op: true
     pos: [0.5, -60, 0.5]
     inventory:
-      # The first item is held. The 26 full blocks the house is built from: 12 dirt, 8 cobblestone, 6 netherrack.
+      # The first item is held. The 27 full blocks the house is built from (26 cells, one spare): 13 dirt, 8 cobblestone, 6 netherrack.
       - { item: iron_shovel, count: 1 }
       # The site's levelling carries the tool of every kind of block it digs (`toolsMissing`, `level-zone.ts`): a hoe for the
       # tree's leaves and an axe for its trunk. Without one it fetches a wooden one; the only logs of the scene stand in the
       # bot's own plot, which collecting refuses.
       - { item: iron_hoe, count: 1 }
       - { item: iron_axe, count: 1 }
-      - { item: dirt, count: 12 }
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
 

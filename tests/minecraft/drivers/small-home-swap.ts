@@ -31,7 +31,7 @@ const IMPROVE_TICKS = 9400;
 const BED_ITEM = "white_bed";
 /** The palette's full block the walls and roof are swapped to (template small-home-europe). */
 const PALETTE_BLOCK = "oak_planks";
-/** The planks the bot carries for the swap: the house's 25 cells of walls and roof, with a margin. */
+/** The planks the bot carries for the swap: the house's 26 cells of walls and roof, with a margin. */
 const PLANK_COUNT = 48;
 /** The step's own words for the model: the same step each time. */
 const IMPROVE_STEP = { skill: "improve_house" } as const;
@@ -133,7 +133,7 @@ async function assertNotInside(bot: Bot, plan: HousePlan): Promise<string> {
  * Runs one improve_house step with the same words and returns its step event (its outcome and detail). `thenDone`: the scripted
  * model's answer after the step, which a stopped step never asks for (its `done` would stay queued and answer the next objective).
  * Each swap progress event (one per part of the plan) is reported as the scene's progress when it comes: the trial's stall rule
- * (520 game ticks without one) would otherwise end a swap of 25 parts, and a swap that stops advancing still ends it.
+ * (520 game ticks without one) would otherwise end a swap of 26 parts, and a swap that stops advancing still ends it.
  */
 async function improveOnce(scene: Scene, bot: Bot, text: string, signal: AbortSignal, log: Log, progress: (reason: string) => void, thenDone = true): Promise<StepEvent> {
   const before = skillSteps(scene.events, "improve_house").length;

@@ -4,7 +4,7 @@ name: bed-at-home
 tags: [acceptance]
 description: >-
   The real Agent builds a small home by day (the build skill, template small-home-europe, asked by a scripted model) on grass,
-  from the 26 full blocks it carries. Then, with one white bed in its bag, a scripted model asks for store_items of the bed.
+  from the 27 full blocks it carries. Then, with one white bed in its bag, a scripted model asks for store_items of the bed.
   Witnesses: S1 the store ends done and says the bed is out of the bag at the home; S2 a bed block stands in the room; S3 the
   bag holds no bed. Not proven: the model's own choice to store (it is scripted), and where the game puts the bed in the room.
 
@@ -27,8 +27,8 @@ players:
       - { item: iron_shovel, count: 1 }
       - { item: iron_hoe, count: 1 }
       - { item: iron_axe, count: 1 }
-      # The 26 full blocks of the home: 12 dirt, 8 cobblestone, 6 netherrack. Then the one bed the store is asked for.
-      - { item: dirt, count: 12 }
+      # The 27 full blocks of the home (one spare): 13 dirt, 8 cobblestone, 6 netherrack. Then the one bed the store is asked for.
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
       - { item: white_bed, count: 1 }
