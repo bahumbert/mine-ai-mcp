@@ -5,7 +5,8 @@ import { SKILL_NAMES } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import { FENCED } from "./pen-census-fixtures.test.ts";
-import { checkShelterOffer } from "./shelter-ground.ts";
+import { checkShelterOffer, coveredForNight } from "./shelter-ground.ts";
+import { centre, coveredStarter, homeRig, HOUSE, INNER } from "../shelter/home-shelter-fixtures.test.ts";
 import { HOME_SHELTER_FORM, SHELTER_FORM, situationView } from "./situation-options.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { caringFor, digAt, type OpportunitySource } from "./house-opportunities.ts";
@@ -494,6 +495,30 @@ for (const [name, night, offered, ending] of [
   assert.equal(await menuShutsIn(scene), offered);
   assert.equal(await doorLineEnding(scene), ending);
 });
+
+// A small home built before the roof covered its door (plan 2027-01-01-small-home-door-roof Task 1) has air over it: the
+// night menu, the door line and the cover check answer for it as for a home with that cell filled.
+for (const filled of [false, true]) {
+  const which = filled ? "filled" : "empty";
+  test(`the cell over the door ${which}: the night menu offers the shut-in, the door line says it closes the home, no wall is open`, async () => {
+    using _covered = coveredStarter();
+    // The standing home is built from the covered starter: the empty case opens the cell.
+    const night = { put: { "0,66,2": filled ? "oak_planks" : "air" } };
+    const view = await nightMenu(nightRig(night));
+    assert.ok(view.options.some(({ form }) => form === HOME_SHELTER_FORM), view.facts.join("; "));
+    assert.equal(view.facts.some((fact) => fact.startsWith("your small home: ")), false, view.facts.join("; "));
+    assert.equal(await doorLineEnding(nightRig(night)), CLOSES);
+  });
+
+  test(`the cell over the door ${which}: a bot shut in its home is covered for the night`, async () => {
+    using _covered = coveredStarter();
+    const r = homeRig();
+    for (const key of ["0,64,0", "0,65,0"]) r.runtime.world.set(key, "oak_planks");
+    if (filled) r.runtime.world.set("0,66,0", "oak_planks");
+    const places = [{ name: "home", detail: "", own: true, house: HOUSE }];
+    assert.equal(await coveredForNight(r.runtime, places, centre(INNER)), true);
+  });
+}
 
 test("the door line reads the doorway only at night, for a close small home with no door", async () => {
   for (const [name, night, reads] of [["by day", { day: true }, 0], ["far", { distance: 400 }, 0], ["a door hung", { hung: true, put: { [DOOR_KEY]: "oak_door", "0,65,2": "oak_door" } }, 0], ["close at night", {}, 1]] as const) {

@@ -13,7 +13,7 @@ import { FakeRuntime } from "../testing.ts";
 import { cellOf } from "./flow-basics.ts";
 import { homeLayout, homeShelterFlow } from "./home-shelter.ts";
 import { openDoorway } from "./home-doorway.ts";
-import { centre, cut, DOOR, HOME, holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, type HomeRig } from "./home-shelter-fixtures.test.ts";
+import { centre, coveredStarter, cut, DOOR, HOME, holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, type HomeRig } from "./home-shelter-fixtures.test.ts";
 import type { ShelterContext } from "./resume.ts";
 
 const PLAIN = /\{"skill":"dig_shelter"\}/u;
@@ -584,6 +584,37 @@ for (const tps of [20, 10]) {
     assert.equal(said(result), "the day came; I stayed behind my shut door; I slept till morning in my bed; resumes: 0");
     assert.equal(r.sleeps(), 1);
     assert.ok(clock.now() - started >= ((23_459 - 13_000) / tps) * 1_000, "the night lasts its ticks at this rate");
+    assert.deepEqual([r.places(), r.digs()], [[], []]);
+  });
+}
+
+// The roof cell over the door (plan 2027-01-01-small-home-door-roof Task 1): the room is closed without it, so a small home
+// built before it, that cell empty, is shut in and stayed in as one with the cell filled.
+const OVER_DOOR_KEY = "0,66,0";
+for (const filled of [false, true]) {
+  const which = filled ? "with the cell over its door filled" : "built before the cell over its door";
+  test(`a home ${which}: a doorless night shuts the doorway and ends done; that cell is no wall of the layout`, async () => {
+    const { clock, installed } = mocked(); using _installed = installed;
+    using covered = coveredStarter();
+    const r = homeRig();
+    if (filled) r.runtime.world.set(OVER_DOOR_KEY, "oak_planks");
+    const home = { ...HOME, template: covered.template };
+    assert.equal(homeLayout(home)!.walls.some((cell) => cellKey(cell) === OVER_DOOR_KEY), false);
+    r.dayAt(20);
+    const result = await run(clock, r, homeShelterFlow(r.context, home));
+    assert.equal(result.status, "done", said(result));
+    assert.deepEqual(r.places(), [LOWER_KEY, UPPER_KEY]);
+    assert.deepEqual(r.digs(), [UPPER_KEY, LOWER_KEY]);
+  });
+
+  test(`a hung home ${which}: the stay behind its door ends with the day, nothing dug or placed`, async () => {
+    const { clock, installed } = mocked(); using _installed = installed;
+    using covered = coveredStarter();
+    const r = hungRig();
+    if (filled) r.runtime.world.set(OVER_DOOR_KEY, "oak_planks");
+    r.dayAt(20);
+    const result = await run(clock, r, homeShelterFlow(r.context, { ...HUNG_HOME, template: covered.template }));
+    assert.equal(said(result), "the day came; I stayed behind my shut door; resumes: 0");
     assert.deepEqual([r.places(), r.digs()], [[], []]);
   });
 }

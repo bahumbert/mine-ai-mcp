@@ -21,6 +21,8 @@ export interface StarterFill {
   readonly usable: number;
   /** Per part but the floor: the most used block among its cells that differ from the palette, which marks the part temporary. */
   readonly summary: Partial<Record<BlockRole, string>>;
+  /** A home built before its roof covered its door, with no block for that cell: it is not short for it, and its plan leaves it out ({@link withoutOverDoor}). */
+  readonly overDoorLeftOut: boolean;
 }
 
 /** The runtime's kind of a block name, undefined when it is not known. */
@@ -69,6 +71,21 @@ function doorCellOf(cells: readonly WorldCell[]): WorldCell {
   return door;
 }
 
+/**
+ * The roof cell just above the doorway, on the door's column: the room is closed without it (the doorway's two cells are full,
+ * or the door hangs), and the small homes built before 2027-01-01 were planned without it.
+ */
+export function isOverDoor(cell: Position, door: Position): boolean {
+  return cell.x === door.x && cell.z === door.z && cell.y === door.y + 2;
+}
+
+/** `template` without the cell over its door: the plan of a home that leaves it open, so that no block is asked for it. */
+export function withoutOverDoor(template: Template): Template {
+  const { cells } = template.blueprint;
+  const door = cells.filter((cell) => cell.role === "door").sort((a, b) => a.y - b.y)[0]!;
+  return { ...template, blueprint: { ...template.blueprint, cells: cells.filter((cell) => !isOverDoor(cell, door)) } };
+}
+
 /** A floor cell not under the door: the ground under a wall of a standing home, which a carried block fills like any cell. */
 function isHoleGround(cell: WorldCell, door: WorldCell): boolean {
   return cell.role === "floor" && (cell.x !== door.x || cell.z !== door.z);
@@ -100,17 +117,20 @@ function summaryOf(replaced: readonly { readonly role: BlockRole; readonly name:
  * Fills a starter's cells. A standing qualifying block is kept (`world` null: none stands); every other cell above the
  * ground takes the next carried block. The ground keeps a standing qualifying block and takes nothing from the carried
  * counts. `cells` are the planned cells of the starter with the palette's blocks; `excluded` names the station and storage
- * items the fill never uses.
+ * items the fill never uses. `asBuilt`: a home on record as built, whose cell over the door takes a block after every other
+ * cell and is never short (one built before 2027-01-01 has air there); a home still being built needs it like any cell.
  */
-export function fillStarter(cells: readonly WorldCell[], world: BlockArea | null, carried: ReadonlyMap<string, number>, kindOf: KindOf, excluded: ReadonlySet<string>, last: ReadonlySet<string> = new Set()): StarterFill {
+export function fillStarter(cells: readonly WorldCell[], world: BlockArea | null, carried: ReadonlyMap<string, number>, kindOf: KindOf, excluded: ReadonlySet<string>, last: ReadonlySet<string> = new Set(), asBuilt = false): StarterFill {
   const door = doorCellOf(cells);
+  const optional = asBuilt ? cells.find((cell) => isOverDoor(cell, door)) : undefined;
+  const ordered = optional === undefined ? cells : [...cells.filter((cell) => cell !== optional), optional];
   const doorLevel = door.y;
   const remaining = new Map(fillOrder(carried, kindOf, excluded, last).map((name): [string, number] => [name, carried.get(name)!]));
   const usable = [...remaining.values()].reduce((sum, count) => sum + count, 0);
   const blocks = new Map<string, string>();
   const replaced: { role: BlockRole; name: string }[] = [];
   let short = 0;
-  for (const cell of cells) {
+  for (const cell of ordered) {
     if (cell.role === DIG_ROLE || cell.role === "door") continue;
     const key = areaKey(cell.x, cell.y, cell.z);
     const standing = world?.blocks.get(key);
@@ -127,14 +147,15 @@ export function fillStarter(cells: readonly WorldCell[], world: BlockArea | null
     }
     const name = kept ?? takeCarried(remaining);
     if (name === undefined) {
-      short += 1;
+      if (cell !== optional) short += 1;
       continue;
     }
     blocks.set(key, name);
     // The floor is never a temporary part: a block other than the palette's under it marks nothing.
     if (name !== cell.block && cell.role !== "floor") replaced.push({ role: cell.role as BlockRole, name });
   }
-  return { blocks, short, usable, summary: summaryOf(replaced) };
+  const overDoorLeftOut = optional !== undefined && !blocks.has(areaKey(optional.x, optional.y, optional.z));
+  return { blocks, short, usable, summary: summaryOf(replaced), overDoorLeftOut };
 }
 
 /**

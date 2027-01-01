@@ -6,6 +6,7 @@ import { planTemplate } from "../building/plan.ts";
 import { templateFor } from "../building/templates.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
+import { coveredStarter } from "../shelter/home-shelter-fixtures.test.ts";
 import { builds, farAway, repeatedStep, unloadedWhenFar } from "./skill-fixtures.test.ts";
 import { agent, DOOR, failed, NORMAL, refusePart, site } from "./small-home-fixtures.test.ts";
 import { builder, detailOf, fresh, refill } from "./unfinished-note-fixtures.test.ts";
@@ -103,6 +104,28 @@ test("the missing door, sign or both are added at its door, whether the step nam
     assert.equal(theirRecord(memory.places)?.house?.hung, true, name);
     assert.deepEqual(signLines(runtime), [...has, ...gets].includes(SIGN) ? ["newcomer"] : [], name);
     assert.equal(boxes(runtime), held, `${name}: no second house`);
+    assertNotTheBots(runtime, context);
+  }
+});
+
+// A small home built for another before the roof covered its door (plan 2027-01-01-small-home-door-roof Task 1): as the bot's own.
+test("a home for another built before the cell over its door: its door hangs with no block; a spare block fills the cell and, once the door hung before, is what is told", async () => {
+  using _covered = coveredStarter();
+  for (const { name, has, gets, told, over } of [
+    { name: "door, no block", has: [], gets: [DOOR_ITEM], told: `${THEIRS} now has its door`, over: "air" },
+    { name: "door and a block", has: [], gets: [DOOR_ITEM, { name: "dirt", count: 1 }], told: `${THEIRS} now has its door`, over: "dirt" },
+    { name: "door hung before, a block", has: [DOOR_ITEM], gets: [{ name: "dirt", count: 1 }], told: `${THEIRS}: the roof over its door is closed now`, over: "dirt" },
+  ]) {
+    const runtime = site([{ name: "dirt", count: 26 }, ...has]);
+    runtime.placesSigns();
+    const { context } = agent(runtime);
+    assert.equal((await runStep(FOR, context)).status, "done");
+    runtime.world.set("0,66,2", "air");
+    give(runtime, ...gets);
+    const done = await runStep(AT, fresh(context));
+    assert.equal(detailOf(done), `${told}; it has no sign yet: fetch a sign, then ${AGAIN} again`, name);
+    assert.equal(done.status, "done", name);
+    assert.equal(runtime.world.get("0,66,2"), over, name);
     assertNotTheBots(runtime, context);
   }
 });

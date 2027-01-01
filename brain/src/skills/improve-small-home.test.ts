@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorldCell } from "../building/blueprint.ts";
+import { temporaryHouseLack } from "../building/house-facts.ts";
+import { swapToday } from "../building/house-swap.ts";
 import { improvement } from "../building/materials.ts";
 import { planTemplate, type Materials } from "../building/plan.ts";
 import { templateFor, TEMPLATES } from "../building/templates.ts";
@@ -10,6 +12,7 @@ import type { Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_POLICY, FakeRuntime } from "../testing.ts";
 import { bodyDownError, builds, contextFor, farAway, standsAsTemporary, unloadedWhenFar } from "./skill-fixtures.test.ts";
+import { coveredStarter } from "../shelter/home-shelter-fixtures.test.ts";
 
 type House = NonNullable<KnownPlace["house"]>;
 
@@ -105,6 +108,23 @@ test("a starter home with every cell right is done at once: nothing is built, it
   assert.deepEqual(runtime.plotRequests.map((request) => [request.kind, request.small]), [["home", true]], "the home plot is asked again");
   assert.equal(runtime.areas.filter((area) => area.plot === undefined).length, 1, "the house's box is protected");
   assert.deepEqual(homes.at(-1)?.house.materials, {}, "no temporary part left in the record");
+});
+
+// A home built before the roof covered its door (plan 2027-01-01-small-home-door-roof Task 1) has air there: the swap of
+// its temporary roof takes that cell too, and its bill says so.
+test("a roof swap of a home built before the cell over its door bills that cell, and its line names the same number", async () => {
+  using covered = coveredStarter();
+  const { runtime, house } = standingHome({ roof: "cobblestone" });
+  const roof = planTemplate(covered.template, SITE).cells.filter((cell) => cell.role === "roof");
+  runtime.world.set("0,66,2", "air");
+  // The line of the home's facts names what the swap would take today: the same bill.
+  const line = temporaryHouseLack(house, [], await swapToday(runtime, { ...house, materials: { roof: "cobblestone" } }, "overworld"))!;
+  assert.deepEqual(line.bill, [{ item: "oak_planks", count: roof.length }]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  const short = await runStep({ skill: "improve_house", roles: ["roof"] }, contextOf(runtime, house).context);
+  assert.equal(short.status, "failed", JSON.stringify(short));
+  assert.deepEqual(short.status === "failed" ? short.bill : [], [{ item: "oak_planks", count: roof.length }]);
+  assert.match(short.status === "failed" ? short.detail : "", new RegExp(`^missing ${roof.length} oak_planks to improve`, "u"));
 });
 
 // Every shipped small home, its sign hung on a wall block (where the ground spot cannot hold it): that block stays, every

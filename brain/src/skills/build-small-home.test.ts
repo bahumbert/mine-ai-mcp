@@ -8,6 +8,7 @@ import { BodyDown } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { UNKNOWN_BOX_KIND } from "../testing-block-facts.ts";
+import { coveredStarter } from "../shelter/home-shelter-fixtures.test.ts";
 import { builds, farAway, refusedBuild, unloadedWhenFar } from "./skill-fixtures.test.ts";
 import { agent, AT_DOOR, builtHome, DOOR, failed, GROUND_UNDER_DOOR, NORMAL, OFFER, partlyBuilt, refusePart, site, STEP } from "./small-home-fixtures.test.ts";
 import { abortAtBuild, detailOf, fresh, noted } from "./unfinished-note-fixtures.test.ts";
@@ -818,4 +819,108 @@ test("a standing small home that takes its door with no sign carried is not whol
   const doorOnly = await runStep(AT_DOOR, context);
   assert.match(detailOf(doorOnly), /now has its door; it has no sign yet: /u);
   assert.equal(wholeOfDone(doorOnly), undefined);
+});
+
+// The roof cell over the door (plan 2027-01-01-small-home-door-roof Task 1): a home built before it is not short of it. It is
+// filled when a block is left over from every other open cell, and never asked for. Each test runs under `coveredStarter`.
+const OVER_DOOR = "0,66,2";
+/** A roof cell behind the one over the door. */
+const ROOF_HOLE = "0,66,3";
+const DOOR_ITEM = { name: "oak_door", count: 1 };
+const SIGN_ITEM = { name: "oak_sign", count: 1, families: ["sign"] };
+const HAS_NO_SIGN = `; it has no sign yet: fetch a sign, then ${REPEAT} again`;
+const ROOF_CLOSED = "your small home at x=0 y=64 z=2: the roof over its door is closed now";
+
+/** A small home standing at {@link DOOR}, built with `has` carried too; `filled` false: the cell over its door then emptied, as in a home built before the roof covered it. The bot then carries `bag`. */
+async function standingCovered(filled: boolean, bag: Parameters<typeof site>[0], has: Parameters<typeof site>[0] = []) {
+  const runtime = site([{ name: "dirt", count: 26 }, ...has]);
+  runtime.placesSigns();
+  const { context } = agent(runtime);
+  assert.equal((await runStep(STEP, context)).status, "done");
+  if (!filled) runtime.world.set(OVER_DOOR, "air");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: bag.map((stack) => ({ name: stack.name, count: stack.count, ...(stack.families !== undefined && { families: [...stack.families] }) })) };
+  return { runtime, context, sent: builds(runtime).length };
+}
+const sentSince = (runtime: FakeRuntime, from: number) => builds(runtime).slice(from).flatMap((call) => call.blocks);
+const atCell = (runtime: FakeRuntime, from: number, cell: string) => sentSince(runtime, from).filter((block) => `${block.x},${block.y},${block.z}` === cell);
+
+for (const filled of [false, true]) {
+  const which = filled ? "with the cell over its door filled" : "built before the cell over its door";
+  test(`a home ${which}, no block carried: its carried door hangs and no block is asked for`, async () => {
+    using _covered = coveredStarter();
+    const { runtime, context, sent } = await standingCovered(filled, [DOOR_ITEM]);
+    const done = await runStep(AT_DOOR, context);
+    assert.equal(detailOf(done), `your small home at x=0 y=64 z=2 now has its door${HAS_NO_SIGN}`);
+    assert.equal(done.status, "done");
+    assert.equal(runtime.world.get("0,64,2"), "oak_door");
+    assert.equal(runtime.world.get(OVER_DOOR), filled ? "dirt" : "air");
+    if (!filled) assert.deepEqual(atCell(runtime, sent, OVER_DOOR), [], "nothing is sent over the door");
+  });
+
+  test(`a home ${which}, no block carried: its sign is hung and claimed, and again it is said finished`, async () => {
+    using _covered = coveredStarter();
+    const { runtime, context } = await standingCovered(filled, [SIGN_ITEM], [DOOR_ITEM]);
+    const signed = await runStep(AT_DOOR, context);
+    assert.match(detailOf(signed), /claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u);
+    assert.equal(signed.status, "done");
+    assert.ok(context.home!()?.house.claim, "the claim is kept");
+    const again = await runStep(AT_DOOR, context);
+    assert.equal(detailOf(again), "your small home at x=0 y=64 z=2 is already finished: nothing was built");
+    assert.equal(runtime.world.get(OVER_DOOR), filled ? "dirt" : "air");
+  });
+}
+
+for (const { name, hole, over } of [
+  { name: "the cell is filled too", hole: false, over: "dirt" },
+  { name: "a hole in its roof takes the block, not the cell over the door", hole: true, over: "air" },
+]) test(`a home built before the cell over its door, one block carried: its door hangs and ${name}`, async () => {
+  using _covered = coveredStarter();
+  const { runtime, context, sent } = await standingCovered(false, [DOOR_ITEM, { name: "dirt", count: 1 }]);
+  if (hole) runtime.world.set(ROOF_HOLE, "air");
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(done.status, "done", detailOf(done));
+  assert.equal(runtime.world.get("0,64,2"), "oak_door");
+  assert.equal(runtime.world.get(OVER_DOOR), over);
+  assert.equal(runtime.world.get(ROOF_HOLE), "dirt");
+  if (hole) assert.deepEqual(atCell(runtime, sent, OVER_DOOR), []);
+});
+
+test("a home left half built with only the cell over its door open, no block carried: it is still one block short", async () => {
+  using covered = coveredStarter();
+  const runtime = site([{ name: "dirt", count: 26 }]);
+  refusePart(runtime, 3);
+  const { context } = agent(runtime);
+  assert.equal((await runStep(STEP, context)).status, "failed");
+  for (const cell of planTemplate(covered.template, { door: DOOR, facing: "north" }).cells) {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (cell.block !== "air" && cell.role !== "door" && cell.y >= DOOR.y && key !== OVER_DOOR) runtime.world.set(key, "dirt");
+  }
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [] };
+  assert.match(failed(await runStep(STEP, fresh(context))), /^missing 1 full block of any kind for the small home \(you carry 0\): /u);
+});
+
+test("a hung home with one wall block out, repaired with one block: nothing is said of the roof over its door", async () => {
+  using _covered = coveredStarter();
+  const { runtime, context } = await standingCovered(true, [{ name: "dirt", count: 1 }], [DOOR_ITEM]);
+  runtime.world.set("-1,64,2", "air");
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(runtime.world.get("-1,64,2"), "dirt");
+  assert.equal(detailOf(done), `your small home at x=0 y=64 z=2 now has its door${HAS_NO_SIGN}`);
+});
+
+test("a doorless home built before the cell over its door, no door carried, one block: told it has no door", async () => {
+  using _covered = coveredStarter();
+  const { runtime, context } = await standingCovered(false, [{ name: "dirt", count: 1 }]);
+  const done = await runStep(AT_DOOR, context);
+  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has no door; /u);
+  assert.equal(runtime.world.get(OVER_DOOR), "dirt");
+});
+
+test("a signed home built before the cell over its door, with one block: the answer says the roof over the door is closed now", async () => {
+  using _covered = coveredStarter();
+  const { runtime, context } = await standingCovered(false, [{ name: "dirt", count: 1 }], [DOOR_ITEM, SIGN_ITEM]);
+  const done = await runStep(AT_DOOR, context);
+  assert.match(detailOf(done), new RegExp(`^${ROOF_CLOSED}; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$`, "u"));
+  assert.equal(wholeOfDone(done), true);
+  assert.equal(runtime.world.get(OVER_DOOR), "dirt");
 });

@@ -4,6 +4,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import { DIG_ROLE, freeBedPairs, type Blueprint, type Facing } from "../building/blueprint.ts";
 import { planTemplate, siteAt } from "../building/plan.ts";
+import { isOverDoor } from "../building/small-home.ts";
 import { templateOfHouse, type Template } from "../building/templates.ts";
 import { hideHealsNothing } from "../skills/dig-shelter.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -77,7 +78,8 @@ export function homeLayout(home: HomeShelter): HomeLayout | null {
   const inner = room.find((cell) => cell.y === site.door.y && Math.abs(cell.x - site.door.x) + Math.abs(cell.z - site.door.z) === 1);
   if (doorway.length !== 2 || inner === undefined) return null;
   const outer = { x: 2 * site.door.x - inner.x, y: site.door.y, z: 2 * site.door.z - inner.z };
-  const walls = plan.cells.filter((cell) => cell.role !== DIG_ROLE).map(placeOf);
+  // Not the cell over the door: a home without it is closed all the same, and is not to be read as open.
+  const walls = plan.cells.filter((cell) => cell.role !== DIG_ROLE && !isOverDoor(cell, site.door)).map(placeOf);
   return { doorway: [doorway[0]!, doorway[1]!], room, inner, outer, walls, template: home.template.id, blueprint: home.template.blueprint, door: site.door, facing: site.facing };
 }
 
