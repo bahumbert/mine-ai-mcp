@@ -99,3 +99,15 @@ test("a creature spawned while a player is dead takes its own id, and the player
   assert.equal(otherPlayers.isTracked(playerId), true);
   assert.equal(otherPlayers.isTracked(creature.id), false);
 });
+
+test("a join tells the bot playerJoined and a leave playerLeft, each under the player's name (the night facts forget a count on either)", async () => {
+  const harness = createFakeBot();
+  const events: string[] = [];
+  harness.bot.on("playerJoined", (player) => void events.push(`joined ${player.username}`));
+  harness.bot.on("playerLeft", (player) => void events.push(`left ${player.username}`));
+  const player = harness.otherPlayers.join("Watched", harness.bot.entity.position.offset(2, 0, 0));
+  await harness.clock.advance(SLICE_MS);
+  player.leave();
+  await harness.clock.advance(SLICE_MS);
+  assert.deepEqual(events, ["joined Watched", "left Watched"]);
+});

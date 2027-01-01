@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-sleep-status-line
+tags:
+  - contract
+  - exclusive
+description: "An awake bot hears the sleep count line while another player lies down in a night bed. Contract check tests/minecraft/contract/checks/sleep-status-line.ts (measured at 20 and 10 tps; the fake sends the line from seatOtherPlayer); setup from setupCommands(fixture)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: sleep-status-line
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - gamerule doDaylightCycle true
+  - time set 14000
+# The template's tick command puts every player but Actor in spectator, whose bed use the server ignores: the sleeper is set to survival by its check.
+tick: []
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

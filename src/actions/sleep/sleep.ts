@@ -1,5 +1,6 @@
 import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { raceSignal } from "../../utils/index.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, type WorldAgeWait, waitForWorldAge } from "../../world/world-age.js";
@@ -180,12 +181,12 @@ function bedUseEvidence(bot: Bot, bed: AvailableBed): Pick<SleepEvidence, "place
   };
 }
 
-/** Observe the vanilla-sized hostile exclusion area around the selected bed. */
-function nearbySleepHostiles(bot: Bot, bed: WorldBlock): NearbySleepHostile[] {
+/** Observe the vanilla-sized hostile exclusion area around the bed at `bed`: who blocks sleeping in it. */
+export function nearbySleepHostiles(bot: Bot, bed: Vec3): NearbySleepHostile[] {
   return Object.values(bot.entities)
     .filter((entity) => {
       if (entity.type !== "hostile") return false;
-      const offset = entity.position.minus(bed.position);
+      const offset = entity.position.minus(bed);
       return (
         Math.abs(offset.x) <= HOSTILE_SLEEP_HORIZONTAL_RANGE &&
         Math.abs(offset.y) <= HOSTILE_SLEEP_VERTICAL_RANGE &&
@@ -194,7 +195,7 @@ function nearbySleepHostiles(bot: Bot, bed: WorldBlock): NearbySleepHostile[] {
     })
     .map((entity) => ({
       name: entity.name ?? entity.displayName ?? "hostile mob",
-      distance: entity.position.distanceTo(bed.position),
+      distance: entity.position.distanceTo(bed),
       position: {
         x: Math.floor(entity.position.x),
         y: Math.floor(entity.position.y),
@@ -205,7 +206,7 @@ function nearbySleepHostiles(bot: Bot, bed: WorldBlock): NearbySleepHostile[] {
 }
 
 function hostileSleepFailure(bot: Bot, bed: AvailableBed, timeOfDay: number): SleepResult | null {
-  const nearbyHostiles = nearbySleepHostiles(bot, bed.block);
+  const nearbyHostiles = nearbySleepHostiles(bot, bed.block.position);
   if (nearbyHostiles.length === 0) return null;
   const error = sleepOutcomes.hostilesNearby(nearbyHostiles);
   return {

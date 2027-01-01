@@ -39,5 +39,11 @@ export function nearbyLines(situation: LiveSituation): string[] {
             .join("; ")
         : "none"
     }`,
+    ...(nearby.exitThreats ? [`- Threats at the exit: ${reachList(nearby.exitThreats)}`] : []),
+    ...(nearby.bedBlockers ? [`- Hostiles blocking the bed: ${reachList(nearby.bedBlockers)}`] : []),
   ];
+}
+
+function reachList(mobs: readonly { name: string; distance: number }[]): string {
+  return mobs.length > 0 ? mobs.map((mob) => `${mob.name} ${mob.distance} blocks away`).join("; ") : "none";
 }

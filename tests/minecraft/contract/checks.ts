@@ -34,6 +34,7 @@ import { attributeKeys } from "./checks/attribute-keys.ts";
 import { heightmapInChunkPacket } from "./checks/heightmap-in-chunk-packet.ts";
 import { lightInCells } from "./checks/light-in-cells.ts";
 import { bedRefusedMonsterNear } from "./checks/bed-refused-monster-near.ts";
+import { sleepStatusLine, sleepStatusLineAlone } from "./checks/sleep-status-line.ts";
 import { bedSleepAndWake } from "./checks/bed-sleep-and-wake.ts";
 import { bedWakeAtDawn } from "./checks/bed-wake-at-dawn.ts";
 import { bedDayRespawn } from "./checks/bed-day-respawn.ts";
@@ -249,6 +250,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   bedWakePosition,
   bedWakePositionPocket,
   bedRefusedMonsterNear,
+  sleepStatusLine,
+  sleepStatusLineAlone,
   rainAndThunderState,
   clickWindowHotbarSwap,
   clickWindowShiftMove,

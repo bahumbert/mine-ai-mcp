@@ -209,6 +209,43 @@ test("the players option files a sleeper's pose and bed at the version's metadat
   assert.equal(bot.players.Carol!.entity, undefined);
 });
 
+/** The text of each action-bar line the client hears, as the client shows it. */
+function watchActionBarText(bot: FakeHarness["bot"]): string[] {
+  const texts: string[] = [];
+  bot.on("actionBar", (message) => void texts.push(message.toString()));
+  return texts;
+}
+
+/** A survival player joins beside the bed and lies down in it (the server's answer after the tick it is seen). */
+async function otherPlayerSleeps(h: FakeHarness, mode: "survival" | "spectator"): Promise<void> {
+  const player = h.otherPlayers.join("Alex", h.bot.entity.position.offset(1, 0, 2));
+  player.setGameMode(mode);
+  await h.clock.advance(DELIVERY_MS);
+  player.sleepInBed(BED_FOOT);
+  await h.clock.advance(DELIVERY_MS);
+}
+
+test("a survival player lying in the night bed makes the awake bot hear 1/2 players sleeping (sleep-status-line)", async () => {
+  const h = bedroom();
+  const texts = watchActionBarText(h.bot);
+  await otherPlayerSleeps(h, "survival");
+  assert.deepEqual(texts, ["1/2 players sleeping"]);
+});
+
+test("a spectator's bed use is ignored: the bot hears no count line", async () => {
+  const h = bedroom();
+  const texts = watchActionBarText(h.bot);
+  await otherPlayerSleeps(h, "spectator");
+  assert.deepEqual(texts, []);
+});
+
+test("by day a survival player's bed use sends no count line (the refusal of another player is unmeasured)", async () => {
+  const h = bedroom({ server: { timeOfDay: NOON } });
+  const texts = watchActionBarText(h.bot);
+  await otherPlayerSleeps(h, "survival");
+  assert.deepEqual(texts, []);
+});
+
 test("with a monster near Mineflayer refuses before any packet; the use sent anyway is refused by the server with the not-safe action bar", async () => {
   const h = bedroom({ entities: { 7: { name: "zombie", position: new Vec3(4.5, 64, 3.5) } } });
   const messages = watchActionBar(h.bot);

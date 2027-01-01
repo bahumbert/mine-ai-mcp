@@ -68,6 +68,9 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/bed-sleep-and-wake.yaml", /exclusive/u],
   ["contract/scenarios/bed-wake-at-dawn.yaml", /exclusive/u],
   ["contract/scenarios/bed-refused-monster-near.yaml", /exclusive/u],
+  // The sleep count line: a second sleeper in the night bed, or the bot alone in it (the night is the whole server's).
+  ["contract/scenarios/sleep-status-line.yaml", /exclusive/u],
+  ["contract/scenarios/sleep-status-line-alone.yaml", /exclusive/u],
   // A contract check that sleeps and wakes with the night on: the daylight cycle and the sleeping share are the whole server's.
   ["contract/scenarios/bed-wake-occupied.yaml", /exclusive/u],
   // The same night, slept to the dawn wake to read where it puts the sleeper.

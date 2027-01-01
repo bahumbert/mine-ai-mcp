@@ -30,7 +30,7 @@ import { type PlaceBlockWithOptions, attachFakePlacement } from "./fake-bot-plac
 import { attachFakeBlockUse, usedKindAt } from "./fake-bot-block-use.js";
 import { type FakeSignsOptions, attachFakeSigns } from "./fake-bot-signs.js";
 import { attachFakePlugins, offlineUuidOf } from "./fake-bot-plugins.js";
-import { type FakePlayerSpec, attachFakeSleep, playersOf } from "./fake-bot-sleep.js";
+import { type FakePlayerSpec, attachFakeSleep, playersOf, seatOtherPlayer } from "./fake-bot-sleep.js";
 import { attachFakeUse } from "./fake-bot-use.js";
 import { type FakeCombat, attachFakeCombat } from "./fake-bot-combat.js";
 import { attachFakeBoatDamage } from "./fake-bot-boat-damage.js";
@@ -292,7 +292,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const animals = installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs, takesClick });
-  const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities });
+  const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities, seatInBed: (entity, cell) => seatOtherPlayer(bot, world, server, entity, cell) });
   const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing, players: otherPlayers });
   attachFakeLavaFlow({ server, world });
   attachFakeFire(bot, server, combat.burn);

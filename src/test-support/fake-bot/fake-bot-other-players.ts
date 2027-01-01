@@ -42,6 +42,11 @@ export interface FakeOtherPlayer {
   /** The server moves the player; the bot hears of it (a spawn, or the entity destroyed) on the next tick. */
   moveTo(position: Vec3): void;
   setGameMode(mode: OtherPlayerGameMode): void;
+  /**
+   * The player lies down in the bed of `cell` (measured by `sleep-status-line`: a survival player only, as the server ignores a
+   * spectator's bed use). Its other answers are unmeasured (see `seatOtherPlayer`).
+   */
+  sleepInBed(cell: Vec3): void;
   /** The player's entity as the bot holds it; null while the server does not track the player to the bot. */
   entity(): Entity | null;
   /**
@@ -73,6 +78,8 @@ interface TrackedPlayer {
 interface OtherPlayerParts {
   readonly server: FakeServer;
   readonly entities: ServerEntities;
+  /** The server's answer to a player's bed use (`seatOtherPlayer` in `fake-bot-sleep.ts`). */
+  readonly seatInBed: (entity: Entity, cell: Vec3) => void;
 }
 
 /** The tab list entry Mineflayer files under `bot.players[name]`. */
@@ -160,6 +167,8 @@ function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number,
   const state: OtherPlayerState = { position: startPosition, mode: "survival", tracked: null, respawnId: null, respawnAt: null };
   const listed: ListedPlayer = { username: name, uuid: "", ping: 0, gamemode: 0, displayName: undefined, entity: undefined };
   Object.assign(bot.players, { [name]: listed });
+  // Mineflayer's `player_info` add announces a player this way (`entities.js`: `playerJoined`); the list entry above is its result.
+  bot.emit("playerJoined", listed as never);
   const ctx: OtherPlayerContext = { bot, parts, name, trackedBy, healthKey, listed };
   const change = (apply: () => void) => parts.server.answer(() => (apply(), follow(ctx, state)));
   const stopTicks = onServerTick(parts.server, () => {
@@ -171,6 +180,11 @@ function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number,
   return {
     moveTo: (to) => change(() => void (state.position = to)),
     setGameMode: (to) => change(() => void ((state.mode = to), (listed.gamemode = GAMEMODE_NUMBER[to]))),
+    sleepInBed: (cell) =>
+      parts.server.answer(() => {
+        const entity = state.tracked === null ? null : (bot.entities[state.tracked] ?? null);
+        if (entity !== null && state.mode === "survival") parts.seatInBed(entity, cell);
+      }),
     entity: () => (state.tracked === null ? null : (bot.entities[state.tracked] ?? null)),
     kill: () => parts.server.answer(() => killPlayer(ctx, state)),
     leave: () =>
@@ -179,6 +193,8 @@ function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number,
         state.respawnAt = null;
         untrack(ctx, state);
         delete bot.players[name];
+        // Mineflayer's `player_remove` reports a leave as `playerLeft` after the list entry is gone (`entities.js`).
+        bot.emit("playerLeft", listed as never);
       }),
   };
 }
