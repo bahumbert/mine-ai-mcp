@@ -95,10 +95,24 @@ function toolRefusal(outcome: ActOutcome): { readonly toolRefused?: true; readon
 }
 
 /**
+ * Runs `walk` with where it goes told to the no-gain watch, and cleared after: a walk gains no item, getting nearer is its
+ * progress (spec p5-orders D4). An input with no x and z says nothing.
+ */
+export async function headingFor<T>(context: Pick<GatherContext, "heading">, { x, z }: { readonly x?: unknown; readonly z?: unknown }, walk: () => Promise<T>): Promise<T> {
+  if (typeof x !== "number" || typeof z !== "number") return walk();
+  context.heading?.({ x, z });
+  try {
+    return await walk();
+  } finally {
+    context.heading?.(null);
+  }
+}
+
+/**
  * Runs one action; null when it succeeded. A tool the runtime says broke during it (`toolLost`, succeeded or not) is
  * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome. `makes`: the item a smelt or a filled bucket gives.
  */
-export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom" | "onCollectEvidence" | "takingOut">, tool: BringingTool | "navigate", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void, makes?: string): Promise<GatherResult | null> {
+export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom" | "onCollectEvidence" | "takingOut" | "heading">, tool:BringingTool | "navigate", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void, makes?: string): Promise<GatherResult | null> {
   if (context.signal.aborted) return { status: "stopped" };
   const knowledge = wear ?? context.wear;
   const worn = wornOutTool(knowledge, context.toolRemakes);
@@ -107,7 +121,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   const inventory = seal === undefined ? [] : (await context.runtime.status()).inventory;
   const retrying = seal !== undefined && seal.tools.some((item) => carried(inventory, item) > 0);
   const once = () => context.body.act(tool, input, rationale, { signal: context.signal });
-  const run = tool === "navigate" ? once : () => bringing(context, { tool, input, ...(makes !== undefined && { makes }) }, once);
+  const run = tool === "navigate" ? () => headingFor(context, input, once) : () => bringing(context, { tool, input, ...(makes !== undefined && { makes }) }, once);
   let outcome = await run();
   if (tool === "collect_block") context.onCollectEvidence?.(outcome.result);
   if (knowledge !== undefined) countLosses(knowledge, tool, input, outcome.result);

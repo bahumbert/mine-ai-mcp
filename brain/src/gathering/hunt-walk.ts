@@ -54,8 +54,7 @@ export interface HuntWalkContext {
   readonly runtime: BotRuntime;
   readonly signal: AbortSignal;
   readonly progress?: (fact: string) => void;
-  readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
-  /** Walks to `place` with `rationale`: null when it arrived, else the failure or the stop. */
+  /** Walks to `place` with `rationale` (a gathering `act`, which tells the no-gain watch the heading): null when it arrived, else the failure or the stop. */
   readonly walk: (place: { readonly x: number; readonly y: number; readonly z: number }, rationale: string) => Promise<GatherResult | null>;
 }
 
@@ -117,7 +116,7 @@ async function hop(context: HuntWalkContext, input: HuntWalkInput, attempt: () =
   const way = describeWay(turn.here.position, turn.place);
   context.progress?.(`walking ${way} to where a ${input.mob} was last seen, for ${input.purpose}`);
   state.moved = true;
-  const failure = await walkThere(context, input, turn.place, way);
+  const failure = await context.walk(turn.place, `Walk to where I last saw a ${input.mob}, ${way}, for ${input.purpose}.`);
   if (context.signal.aborted || failure?.status === "stopped") {
     state.result = { status: "stopped" };
     return false;
@@ -167,16 +166,6 @@ async function waterBetween(runtime: BotRuntime, here: Snapshot, place: Place): 
   if (carriesFamily(here.inventory, "boat")) return false;
   const water = await runtime.waterAlong(here.position, { x: place.x, y: here.position.y, z: place.z }, here.dimension).catch(() => null);
   return water !== null && water.share > MOSTLY_WATER;
-}
-
-/** Walks there (the heading shows the way while it goes); null when it arrived, else the failure or the stop. */
-async function walkThere(context: HuntWalkContext, input: HuntWalkInput, place: Place, way: string): Promise<GatherResult | null> {
-  context.heading?.({ x: place.x, z: place.z });
-  try {
-    return await context.walk(place, `Walk to where I last saw a ${input.mob}, ${way}, for ${input.purpose}.`);
-  } finally {
-    context.heading?.(null);
-  }
 }
 
 /**

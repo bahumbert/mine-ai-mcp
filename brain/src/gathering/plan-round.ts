@@ -60,6 +60,8 @@ export interface Round {
   /** A lost class to replace from carried materials; required when remaining blocks need its harvest capability. */
   readonly replacement: { readonly kind: string; readonly tool: string | null; readonly need: readonly ItemCount[]; readonly required: boolean; readonly candidate: string | null } | null;
   readonly craft: readonly ItemCount[];
+  /** What the crafts make on the way (planks and sticks of a tool), by the planner's recipes; not in {@link craft}. */
+  readonly intermediates: readonly string[];
   readonly smelt: readonly SmeltJob[];
   /** The source refusal of a smelted item that got no furnace job, none of its input being carried; absent: none. */
   readonly refused?: FailedGather | undefined;
@@ -185,9 +187,27 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     toolFirstKind,
     replacement,
     craft: [...tally.crafted].map(([item, count]) => ({ item, count })),
+    intermediates: tally.intermediates,
     smelt: [...tally.jobs.values()],
     refused: [...tally.refused.values()][0],
   };
+}
+
+/**
+ * Every item name a round's plan brings into the bag on the way to `wanted`: what the no-gain watch counts as progress
+ * (spec p5-orders D4). The table and the furnace only when the plan carries one.
+ */
+export function plannedItemNames(plan: Round, wanted: readonly ItemCount[]): string[] {
+  const { collect, hunt, craft, intermediates, smelt, toolFirst, replacement, tableFirst } = plan;
+  return [
+    ...[...collect.values()].flatMap(({ block, drop }) => drop === null ? [block] : [block, drop]),
+    ...hunt.keys(),
+    ...[...craft, ...wanted, ...replacement?.need ?? []].map(({ item }) => item),
+    ...intermediates,
+    ...smelt.flatMap(({ input, fuel, output, furnaceStands }) => [input, fuel, output, ...(furnaceStands === true ? [] : [FURNACE])]),
+    ...[toolFirst, replacement?.tool].filter((item) => item != null),
+    ...(tableFirst ? [TABLE.item] : []),
+  ];
 }
 
 /**
@@ -274,6 +294,7 @@ class RoundTally {
   leaves = new Map<string, CollectEntry>();
   recipeLeaves = new Map<string, Set<string>>();
   huntedLeaves = new Map<string, { mob: string; count: number }>();
+  intermediates: readonly string[] = [];
   readonly crafted = new Map<string, number>();
   readonly smelts = new Map<string, number>();
   readonly jobs = new Map<string, SmeltJob>();
@@ -398,6 +419,7 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
   tally.recipeLeaves = new Map();
   tally.huntedLeaves = new Map();
   tally.forItems = new Map();
+  tally.intermediates = [];
   if (batch.length === 0 && tools.length === 0) return null;
   const needs = await runtime.craftingNeeds(withTools(batch, tools, inventory), await nearbyWoods(runtime, knowledge), [...knowledge.avoid]);
   if (needs.status === "uncraftable" || needs.status === "planner_failed" || needs.status === "unknown") {
@@ -407,6 +429,7 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
   if (exhausted.length > 0) {
     return `current crafting plan still needs ${describeMaterials(exhausted)}; no usable alternative recipe was found: explore for its source, use another material, or choose another task`;
   }
+  tally.intermediates = (needs.recipes ?? []).map(({ result }) => result);
   const consumers = immediateConsumers(needs.recipes ?? [], tally.exactItems);
   const { hunt, covered } = await huntedIntermediates(needs, batch, inventory, runtime, knowledge);
   for (const [item, { mob, count }] of hunt) tally.huntedLeaves.set(item, { mob, count: (tally.huntedLeaves.get(item)?.count ?? 0) + count });

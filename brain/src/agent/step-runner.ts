@@ -444,6 +444,7 @@ export class StepRunner {
         phases.push({ activity, at: monotonicNow() });
       },
       heading: gain.heading,
+      wants: gain.wants,
       alive: gain.alive,
       follows: this.host.options.follows,
       // Kept on the objective: its next work call may offer to ask another to keep items (spec 2026-12-23-collab-s2a-chests D11).

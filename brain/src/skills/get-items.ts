@@ -5,7 +5,7 @@ import type { ActOutcome } from "../body.ts";
 import { plotBoxesIn } from "../chest-facts.ts";
 import { claimStock, stillLent } from "../gathering/claim-chests.ts";
 import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
-import { stalledRequest } from "../gathering/gather-action.ts";
+import { headingFor, stalledRequest } from "../gathering/gather-action.ts";
 import { takeAtStop } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
@@ -138,7 +138,7 @@ function toldOnly(shared: WarehouseNote, stock: readonly HeldStock[], names: rea
  */
 async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dimension: string): Promise<SkillResult | null> {
   const why = "Look in the village warehouse for what I need.";
-  const walk = await context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal });
+  const walk = await headingFor(context, shared.door, () => context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal }));
   if (context.signal.aborted) return { status: "stopped" };
   if (endsFetch(walk)) return endedLook(walk);
   if (walk.status !== "succeeded") return null;
@@ -214,7 +214,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
   const usedOwn = gathered.usedOwn !== undefined ? { usedOwn: gathered.usedOwn } : {};
   const kept = mergedKeep(walkKeep, { items: items.map(({ item }) => item), reserve: [], scaffold: [] });
-  const back = options.walksBack === false ? { kind: "near" as const } : await comeBack(context, start, taking.made > 0, kept, keep);
+  const back = options.walksBack === false ? { kind: "near" as const } : await comeBack(context, start, kept, keep);
   if (back.kind === "stopped") return await stillCarrying(context, targets) ? finish({ status: "done", detail: `${detail}; the walk back was stopped: go_to back to where the fetch began`, ...usedOwn }) : { status: "stopped" };
   if (back.kind === "dry") return finish({ status: "done", detail: `${detail}; stayed on dry land: where the fetch started is in water`, ...usedOwn });
   // The items are carried: that is the fetch done; the next step walks where it needs to (live 2026-10-10 run 10: a failed fetch looped the explore).
@@ -226,30 +226,25 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
 type Back = { readonly kind: "near" | "stopped" | "dry" } | { readonly kind: "failed"; readonly detail: string };
 
 /** Walks back to `start` when the fetch ended away from it ({@link awayFrom}); `kept` and `countsBefore` are the walk's keep. */
-async function comeBack(context: SkillContext, start: Position, afterChestStop: boolean, kept: WalkKeep, countsBefore: readonly ItemCount[]): Promise<Back> {
+async function comeBack(context: SkillContext, start: Position, kept: WalkKeep, countsBefore: readonly ItemCount[]): Promise<Back> {
   const here = (await context.runtime.status()).position;
   if (!awayFrom(start, here)) return { kind: "near" };
   const stayDry = await isWetSite(context.runtime, start) && !await isWetSite(context.runtime, here);
   if (context.signal.aborted) return { kind: "stopped" };
   if (stayDry) return { kind: "dry" };
-  const back = await walkBack(context, start, afterChestStop, kept, countsBefore);
+  const back = await walkBack(context, start, kept, countsBefore);
   if (back.status === "stopped") return { kind: "stopped" };
   return back.status === "failed" ? { kind: "failed", detail: back.detail } : { kind: "near" };
 }
 
 /**
- * The walk back to where the step began. After a chest stop the no-gain watch is told where it heads, as for the walk to
- * a chest (the leg can be up to twice the chest range and gains no item); after a gather alone it is not, as before.
+ * The walk back to where the step began. The no-gain watch is told where it heads (the leg gains no item: a gather can end
+ * far off, a chest leg is up to twice the chest range).
  * The fetched items are kept by name; one retry rule (`relaxedKeep`) when that leaves no way: what was carried before the fetch stays kept by count.
  */
-async function walkBack(context: SkillContext, start: Position, afterChestStop: boolean, kept: WalkKeep, countsBefore: readonly ItemCount[]): Promise<SkillResult> {
-  if (afterChestStop) context.heading?.({ x: start.x, z: start.z });
-  try {
-    const walk = (walkKept: WalkKeep) => once(context, "navigate", { ...navigateInput(start, GO_TO_RANGE), ...walkKeepInput(walkKept) }, "Come back to where I started fetching.", "back");
-    return await walkRelaxing(context, kept, countsBefore, walk, (result) => result.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
-  } finally {
-    if (afterChestStop) context.heading?.(null);
-  }
+async function walkBack(context: SkillContext, start: Position, kept: WalkKeep, countsBefore: readonly ItemCount[]): Promise<SkillResult> {
+  const walk = (walkKept: WalkKeep) => once(context, "navigate", { ...navigateInput(start, GO_TO_RANGE), ...walkKeepInput(walkKept) }, "Come back to where I started fetching.", "back");
+  return await headingFor(context, start, () => walkRelaxing(context, kept, countsBefore, walk, (result) => result.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]")));
 }
 
 /**
@@ -317,7 +312,6 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
   if (foods === null) return { status: "failed", detail: "could not read which items are food: ask for it again" };
   const tried = new Set<string>();
   let last: SkillResult | null = null;
-  let farWalk = false;
   while (tried.size < FOOD_SOURCE_TRIES) {
     const now = await context.runtime.status();
     if (units(foodsGained(start.inventory, now.inventory, foods)) >= asked) break;
@@ -326,7 +320,6 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
     const source = sources.find((candidate) => !tried.has(sourceKey(candidate)));
     if (source === undefined) break;
     tried.add(sourceKey(source));
-    farWalk ||= source.kind === "stored" || source.kind === "sighting";
     last = await fetchFrom(context, source, asked - units(foodsGained(start.inventory, now.inventory, foods)), options);
     if (last.status === "stopped") return last;
     if (last.status === "failed" && last.sourceFailure !== true) return withFoodLead(context, start, foods, asked, last);
@@ -337,7 +330,7 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
   const walkKeep = options.walkKeep ?? (options.means === true ? await houseScaffoldKeep(context) : NO_KEEP);
   const kept = mergedKeep(walkKeep, { items: foodsGained(start.inventory, (await context.runtime.status()).inventory, foods).map(({ item }) => item), reserve: [], scaffold: [] });
   const carriedBefore = [...new Set(start.inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(start.inventory, item) }));
-  const back = await comeBack(context, start.position, farWalk, kept, carriedBefore);
+  const back = await comeBack(context, start.position, kept, carriedBefore);
   const gained = foodsGained(start.inventory, (await context.runtime.status()).inventory, foods);
   if (reached && context.signal.aborted && units(gained) < asked) return { status: "stopped" };
   const walked = back.kind === "failed" ? `; could not walk back: ${back.detail}` : back.kind === "stopped" ? "; the walk back was stopped: go_to back to where the fetch began" : "";

@@ -1,10 +1,14 @@
-// Tests of the no-gain watch's sampling hooks (plan 2026-11-07-p4-02c T2; the stop itself is held by agent/work-loop.test.ts).
+// Tests of the no-gain watch: its sampling hooks (plan 2026-11-07-p4-02c T2) and what counts as progress for a step with
+// item targets (plan 2027-01-01-p5-orders Task 4), through the skills' own steps; the stop in the agent is held by
+// agent/work-loop.test.ts.
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.js";
 import { GAIN_SAMPLE_MS, watchGain } from "./gain-watch.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
+import { runStep } from "./skills.ts";
+import { contextFor, GLASS_RECIPES, HOUSE_RECIPES } from "./skills/skill-fixtures.test.ts";
 import { FakeRuntime, steppedClocks, until } from "./testing.ts";
 import { stackOf } from "./testing-foods.ts";
 
@@ -221,4 +225,161 @@ test("a step with an item target that moves 30 blocks and gains nothing still st
     await sample();
   }
   assert.match(watch.stalled() ?? "", /nothing gained in 5 minutes/u);
+});
+
+// What counts as progress for a step with item targets: the targets and what the step's work declares (spec p5-orders D4,
+// live cj7: a hunt for one carrot ran 19.5 minutes, each rotten flesh resetting the limit). Each step below runs through its
+// own skill under the real watch: an action poll is one 30 s sample, and `onPoll` is what changes in the world at it.
+/** Ten samples make the 5 minutes; a stall is seen at the sample after them, or one earlier by the order of that slice's timers. */
+const STALL_POLLS = { min: 9, max: 11 };
+
+/** Runs `step` through its skill under the watch on the fake clock. No timer is left when it ends (T6). */
+async function watchedStep(step: Step, runtime: FakeRuntime, onPoll: (tool: string, poll: number) => void = () => {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const controller = new AbortController();
+  const watch = watchGain(step, runtime.snapshot, controller, { runtime, log: () => {}, minutes: 5, sampleMs: GAIN_SAMPLE_MS });
+  const polls = new Map<string, number>();
+  const headings: ({ readonly x: number; readonly z: number } | null)[] = [];
+  const wait = runtime.wait.bind(runtime);
+  runtime.wait = async (actionId) => {
+    const tool = runtime.submitted.at(-1)!.tool;
+    const poll = (polls.get(tool) ?? 0) + 1;
+    polls.set(tool, poll);
+    onPoll(tool, poll);
+    return wait(actionId);
+  };
+  const context = contextFor(runtime, {
+    signal: controller.signal,
+    wants: watch.wants,
+    heading: (target) => {
+      headings.push(target);
+      watch.heading(target);
+    },
+  });
+  try {
+    const result = await clock.settle(runStep(step, context), 60 * 60_000, GAIN_SAMPLE_MS);
+    return { result, stalled: watch.stalled(), polls, headings };
+  } finally {
+    watch.stop();
+    assert.equal(clock.pendingGlobalTimers(), 0, "no timer of the watch or of the step is left");
+  }
+}
+
+const moveTo = (runtime: FakeRuntime, x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; };
+
+/** A bot at the origin whose actions change its bag, carrying these. */
+function gatherer(inventory: BotSnapshot["inventory"] = []): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory };
+  return runtime;
+}
+
+const CARROT: Step = { skill: "hunt", mob: "zombie", drop: "carrot", count: 1 };
+
+/** A zombie hunt for a carrot (the mob drops rotten flesh and carrots); at poll `carrotAt` one carrot comes. */
+function zombieHunt(carrotAt?: number) {
+  const runtime = gatherer();
+  runtime.whereabouts = { zombie: { mob: "zombie", hostile: true, loaded: 1, drops: [{ item: "rotten_flesh", chance: 1, food: 4 }, { item: "carrot", chance: 0.025, food: 3 }] } };
+  runtime.durations.collect_mob_drop = 100;
+  return watchedStep(CARROT, runtime, (_tool, poll) => {
+    if (poll % 2 === 0) runtime.addItem("rotten_flesh", 1);
+    if (poll === carrotAt) runtime.addItem("carrot", 1);
+  });
+}
+
+for (const [name, carrotAt, text] of [
+  ["a hunt for a carrot that gains only rotten flesh stalls at 5 minutes", undefined, /nothing gained in 5 minutes: 0 of 1 carrot so far/u],
+  ["the carrot rising at minute 4 stalls 5 minutes after it: the target resets the limit", 8, /nothing gained in 5 minutes/u],
+] as const) test(name, async () => {
+  const { result, stalled, polls } = await zombieHunt(carrotAt);
+  assert.match(stalled ?? "", text);
+  assert.equal(result.status, "stopped");
+  const polled = polls.get("collect_mob_drop")!;
+  const since = carrotAt ?? 0;
+  assert.ok(polled >= since + STALL_POLLS.min && polled <= since + STALL_POLLS.max, `stopped after ${polled} samples`);
+});
+
+test("a hunt for a cooked porkchop with a raw porkchop every 2 minutes is not stopped: the raw drop is declared", async () => {
+  const runtime = gatherer([stackOf("furnace", 1), stackOf("coal", 8)]);
+  runtime.whereabouts = { pig: { mob: "pig", hostile: false, loaded: 3, drops: [{ item: "porkchop", chance: 1, food: 3 }] } };
+  runtime.smelting = { cooked_porkchop: ["porkchop"] };
+  runtime.notDropped = new Set(["cooked_porkchop"]);
+  runtime.durations.collect_mob_drop = 24;
+  const { result, stalled, polls } = await watchedStep({ skill: "hunt", mob: "pig", drop: "cooked_porkchop", count: 3 }, runtime, (tool, poll) => {
+    if (tool === "collect_mob_drop" && poll % 4 === 0) runtime.addItem("porkchop", 1);
+  });
+  assert.equal(stalled, null);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(polls.get("collect_mob_drop")! > STALL_POLLS.max, "the hunt ran past the limit");
+});
+
+test("a declared input resets the limit, a later declaration keeps the earlier ones, an undeclared item does not", async () => {
+  using hunter = clockedWatch({ skill: "get_items", items: [{ item: "cooked_porkchop", count: 5 }] }, {});
+  const { watch, show, sample } = hunter;
+  watch.wants(["porkchop"]);
+  watch.wants(["oak_log"]);
+  await sample(8);
+  show({ inventory: [stackOf("porkchop", 1)] });
+  await sample(8);
+  assert.equal(watch.stalled(), null, "4 minutes after the porkchop");
+  show({ inventory: [stackOf("porkchop", 1), stackOf("oak_log", 1)] });
+  await sample(8);
+  assert.equal(watch.stalled(), null, "4 minutes after the log");
+  show({ inventory: [stackOf("porkchop", 1), stackOf("oak_log", 1), stackOf("dirt", 9)] });
+  await sample(3);
+  assert.match(watch.stalled() ?? "", /nothing gained in 5 minutes/u, "dirt is no declared input");
+});
+
+test("a get_items food counts a raw meat of the food family, not an avoided food", async () => {
+  using eater = clockedWatch({ skill: "get_items", items: [{ item: "food", count: 5 }] }, {});
+  const { watch, show, sample } = eater;
+  await sample(8);
+  show({ inventory: [stackOf("porkchop", 1)] });
+  await sample(8);
+  assert.equal(watch.stalled(), null, "4 minutes after the raw porkchop");
+  show({ inventory: [stackOf("porkchop", 1), stackOf("rotten_flesh", 3)] });
+  await sample(3);
+  assert.match(watch.stalled() ?? "", /nothing gained in 5 minutes/u, "rotten flesh is no food the automatic eaters choose");
+});
+
+// The gather ends 300 blocks from the start; the walk back (to it, or home to craft) gains nothing for over 5 minutes.
+for (const [name, inventory, item] of [
+  ["a 6-minute walk back after a gather, 20 blocks nearer each sample, is not stopped", [], "oak_log"],
+  ["a walk home to craft, 20 blocks nearer each sample, is not stopped", [stackOf("crafting_table", 1)], "oak_planks"],
+] as const) test(name, async () => {
+  const runtime = gatherer([...inventory]);
+  runtime.recipes = { oak_planks: HOUSE_RECIPES.oak_planks };
+  runtime.durations.collect_block = 1;
+  runtime.durations.navigate = 13;
+  const { result, stalled, polls, headings } = await watchedStep({ skill: "get_items", items: [{ item, count: 4 }] }, runtime, (tool) => {
+    if (tool === "collect_block") moveTo(runtime, 300);
+    if (tool === "navigate") moveTo(runtime, runtime.snapshot.position.x - 20);
+  });
+  assert.equal(stalled, null);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(polls.get("navigate")! > STALL_POLLS.max, "the walk ran past the limit");
+  assert.deepEqual(headings, [{ x: 0, z: 0 }, null], "told the start, then cleared");
+});
+
+// One long action whose input or intermediate rises at samples 8 and 16, never the asked item.
+const { oak_planks, stick, wooden_pickaxe, crafting_table } = HOUSE_RECIPES;
+for (const [name, tool, { carries, recipes, smelting, items }, rising] of [
+  ["a tool made first, its planks and sticks rising, is not stopped", "craft_item",
+    { carries: [stackOf("crafting_table", 1), stackOf("oak_log", 3)], recipes: { oak_planks, stick, wooden_pickaxe, crafting_table }, smelting: {}, items: [{ item: "cobblestone", count: 1 }] }, ["oak_planks", "stick"]],
+  ["a smelt whose output rises at each take is not stopped", "smelt_item",
+    { carries: [stackOf("crafting_table", 1), stackOf("furnace", 1), stackOf("coal", 8), stackOf("sand", 8)], recipes: { glass_pane: GLASS_RECIPES.glass_pane }, smelting: { glass: ["sand"] }, items: [{ item: "glass_pane", count: 16 }] }, ["glass", "glass"]],
+] as const) test(name, async () => {
+  const runtime = gatherer([...carries]);
+  runtime.recipes = recipes;
+  runtime.smelting = smelting;
+  runtime.durations[tool] = 20;
+  const { result, stalled, polls } = await watchedStep({ skill: "get_items", items: [...items] }, runtime, (sent, poll) => {
+    if (sent === tool && (poll === 8 || poll === 16)) runtime.addItem(rising[poll / 8 - 1]!, 1);
+  });
+  assert.equal(stalled, null);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(polls.get(tool)! > STALL_POLLS.max, "the action ran past the limit");
 });

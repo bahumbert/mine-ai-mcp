@@ -23,6 +23,8 @@ export interface GainWatch {
   readonly stalled: () => string | null;
   readonly heading: (target: { readonly x: number; readonly z: number } | null) => void;
   readonly alive: () => void;
+  /** Names the step's work needs on the way to its targets; added to those already told, never removed. */
+  readonly wants: (items: Iterable<string>) => void;
 }
 
 /** What the watch needs of its agent: the runtime it reads the inventory from, where it logs, and its limits. */
@@ -58,10 +60,32 @@ function totals(snapshot: BotSnapshot): Map<string, number> {
 const signature = (snapshot: BotSnapshot) => JSON.stringify([...totals(snapshot)].sort());
 
 /**
+ * Whether a rise of `name` is progress: any name for a step with no item target, else a target (`food`: a stack of the
+ * food family) or a name its work declared (`GainWatch.wants`). Junk is none (live cj7: a hunt for one carrot ran 19.5
+ * minutes, every rotten flesh resetting the limit).
+ */
+function countsAsGain(snapshot: BotSnapshot, targets: ReadonlySet<string>, wanted: ReadonlySet<string>): (name: string) => boolean {
+  if (targets.size === 0) return () => true;
+  const food = new Set(targets.has(FOOD) ? snapshot.inventory.filter(isFoodStack).map((stack) => stack.name) : []);
+  return (name) => targets.has(name) || wanted.has(name) || food.has(name);
+}
+
+/** Whether a sample raises a counting item above its best so far; `best` follows every item, counting or not. */
+function gainedAbove(best: Map<string, number>, snapshot: BotSnapshot, counts: (name: string) => boolean): boolean {
+  let gained = false;
+  for (const [item, have] of totals(snapshot)) {
+    if (have <= (best.get(item) ?? 0)) continue;
+    best.set(item, have);
+    if (counts(item)) gained = true;
+  }
+  return gained;
+}
+
+/**
  * A step is aborted when it shows no result and no progress for {@link NO_GAIN_MINUTES} minutes (live 2026-10-09:
  * single steps ran 10-22 minutes, a squid hunt gained nothing for 30; run 14: a step with no item target waited for
- * ever). A step out to obtain items (see `targetItems`) progresses when an item rises in the inventory or a fetch
- * gets nearer to the place it travels to; any other step, on any sign of life: an action ending, a phase or a
+ * ever). A step out to obtain items (see `targetItems`) progresses when a target or a declared input
+ * ({@link countsAsGain}) rises in the inventory or a fetch gets nearer to the place it travels to; any other step, on any sign of life: an action ending, a phase or a
  * progress fact from the skill, a changed inventory, or the bot moving {@link ALIVE_MOVE_BLOCKS} blocks from the last
  * place counted (not {@link NEARER_BLOCKS}, which is the fetch's nearing only) (a `sleep` step also: a sleeping bot
  * whose time of day changed between two samples). The deadline is checked on every tick by the
@@ -72,8 +96,10 @@ const signature = (snapshot: BotSnapshot) => JSON.stringify([...totals(snapshot)
 export function watchGain(step: Step, before: BotSnapshot, controller: AbortController, { runtime, log, minutes, sampleMs, onSnapshot = [] }: GainWatchDeps): GainWatch {
   const targets = targetItems(step);
   const start = new Map(targets.map(({ item }) => [item, carried(before, item)]));
-  // Any item rising above its best counts, not only the targets: a chain still gathering the logs for the planks for
-  // the stairs is progressing (live 2026-10-10 run 8: "get 48 dark_oak_stairs" was stopped with 20 logs gathered).
+  // Not only the targets count: a chain still gathering the logs for the planks for the stairs is progressing, so the
+  // gathering declares them (live 2026-10-10 run 8: "get 48 dark_oak_stairs" was stopped with 20 logs gathered).
+  const targetNames = new Set(targets.map(({ item }) => item));
+  const wanted = new Set<string>();
   const best = totals(before);
   let lastGainAt = performance.now();
   let stalled: string | null = null;
@@ -104,12 +130,7 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
       const now = performance.now();
       latest = snapshot;
       tellListeners(onSnapshot, snapshot, log);
-      for (const [item, have] of totals(snapshot)) {
-        if (have > (best.get(item) ?? 0)) {
-          best.set(item, have);
-          lastGainAt = now;
-        }
-      }
+      if (gainedAbove(best, snapshot, countsAsGain(snapshot, targetNames, wanted))) lastGainAt = now;
       if (target !== null) {
         const away = Math.hypot(snapshot.position.x - target.x, snapshot.position.z - target.z);
         if (nearest === null) nearest = away;
@@ -145,6 +166,9 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
     // A sign of life from the skill itself; a step out for items answers to its inventory and its way only.
     alive: () => {
       if (targets.length === 0) lastGainAt = performance.now();
+    },
+    wants: (items) => {
+      for (const item of items) wanted.add(item);
     },
   };
 }

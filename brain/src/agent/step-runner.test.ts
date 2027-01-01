@@ -238,7 +238,7 @@ test("a home whose asked-for sign hangs right after its build is recorded whole;
 test("a skill's context carries claims", async () => {
   const runtime = new FakeRuntime();
   const { runner, memory } = stepRunnerFor(runtime);
-  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {}, wants: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
   const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined);
   assert.deepEqual(context.claims, []);
@@ -251,7 +251,7 @@ test("a skill's context carries claims", async () => {
 
 test("a skill's context gives the wall step the board and the watch's own memo; with no village board it gives neither", async () => {
   const runtime = new FakeRuntime();
-  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {}, wants: () => {} };
   const contextOf = (villageBoard: VillageBoard | undefined) => {
     const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, ...(villageBoard !== undefined && { villageBoard }) };
     const body = new Body(runtime, () => {}, INSTANT_TYPING);

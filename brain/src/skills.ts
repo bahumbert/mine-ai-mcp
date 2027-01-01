@@ -166,6 +166,8 @@ export interface SkillContext {
   readonly progress?: (fact: string, how?: true | { readonly now?: boolean }) => void;
   /** Told where a fetch is travelling to (a place it saw the block), and null when it arrived or gave up: getting nearer counts as progress for the no-gain stop. */
   readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
+  /** Told the item names the step's work needs on the way to what it was asked: only those and its targets reset the no-gain stop. */
+  readonly wants?: (items: Iterable<string>) => void;
   /** Told that the step is alive without doing anything the brain can see (a follower holding beside a player who stands still): resets the silence limit. */
   readonly alive?: () => void;
   /** Told that the step's work is another activity from now on (the house's site preparation is terraforming). */
