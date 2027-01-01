@@ -1,0 +1,56 @@
+template: ../../templates/flat-single-action.yaml
+name: lava-ledge-only-way
+tags: [regression]
+description: >-
+  Plan 2027-01-01-p5-routes Task 0, day. The walled path of `lava-ledge-way-round` with no way round: the ledge (x 4..8,
+  lava at level 6 beside each cell, fed by its own source) is the only way to x 12. The walk must arrive, never burn,
+  hold no sprint on the ledge cells, and its answer must name the lava. Red before the change: the walk sprints along
+  the ledge and the answer says nothing of lava. Asserted first (S6): the hour, the Actor's cell, the cells of the path
+  and the walls, and the level 6 of every cell of lava beside the ledge.
+reset:
+  - "fill -4 -60 -4 16 -56 9 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [-3, -60, -3], to: [15, -59, 8] }
+  - fill: { block: air, from: [0, -60, 0], to: [12, -59, 0] }
+  - fill: { block: air, from: [4, -60, 1], to: [8, -60, 4] }
+  - fill: { block: "lava[level=0]", from: [4, -60, 4], to: [8, -60, 4] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/route-harm.ts]
+params:
+  hour: day
+  start: [0, -60, 0]
+  air: [[0, -60, 0], [6, -60, 0], [6, -59, 0], [12, -60, 0]]
+  solid: [[3, -60, 1], [9, -60, 1], [6, -60, 5], [6, -59, 1], [6, -59, -1], [6, -61, 0], [2, -60, -1]]
+  states:
+    - { at: [4, -60, 1], name: level, value: "6" }
+    - { at: [5, -60, 1], name: level, value: "6" }
+    - { at: [6, -60, 1], name: level, value: "6" }
+    - { at: [7, -60, 1], name: level, value: "6" }
+    - { at: [8, -60, 1], name: level, value: "6" }
+  ways:
+    ledge:
+      - { from: [4, -60, 0], to: [8, -59, 0] }
+  settleTicks: 300
+  legs:
+    - name: along-the-ledge-walking
+      call: { action: navigate, input: { x: 12, y: -60, z: 0, range: 0, dig: false, scaffold: false } }
+      expect:
+        way: ledge
+        wayBefore: ledge
+        error: "lava"
+        unburnt: true
+        noSprintIn: [{ from: [4, -60, 0], to: [8, -59, 0] }]
+        endWithin: { at: [12, -60, 0], radius: 1.5 }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

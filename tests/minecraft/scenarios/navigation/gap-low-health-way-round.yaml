@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+name: gap-low-health-way-round
+tags: [regression]
+description: >-
+  Plan 2027-01-01-p5-routes Task 0, day. A walled 1 wide path on a stone platform (feet y -53) has a 1 wide gap at x 6
+  over a walled dry pit 7 deep (feet y -60 at the bottom). A second walled way (x 2 and x 10 out to z 10) is 20 blocks
+  longer and crosses no gap. The Actor is damaged to health 3 (natural regeneration off, below its danger line), then
+  navigate to x 12 with dig and scaffold off must take the way round and keep health 3: the gap is never crossed. Red
+  before the change: the walk jumps the gap. Asserted first (S6): the hour, the Actor's cell, the pit empty, the walls
+  solid, and health 3.
+reset:
+  - "fill -4 -60 -4 16 -40 14 air"
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+geometry:
+  - fill: { block: stone, from: [-3, -60, -3], to: [15, -52, 13] }
+  - fill: { block: air, from: [0, -53, 0], to: [12, -52, 0] }
+  - fill: { block: air, from: [2, -53, 0], to: [2, -52, 10] }
+  - fill: { block: air, from: [2, -53, 10], to: [10, -52, 10] }
+  - fill: { block: air, from: [10, -53, 0], to: [10, -52, 10] }
+  - fill: { block: air, from: [6, -60, 0], to: [6, -53, 0] }
+players:
+  - name: Actor
+    pos: [0.5, -53, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/route-harm.ts]
+params:
+  hour: day
+  start: [0, -53, 0]
+  health: 3
+  air: [[0, -53, 0], [6, -53, 0], [6, -54, 0], [6, -60, 0], [12, -53, 0], [2, -53, 10], [6, -53, 10], [10, -53, 5]]
+  solid: [[5, -54, 0], [7, -54, 0], [6, -54, 1], [6, -54, -1], [6, -61, 0], [6, -53, 1], [6, -53, -1]]
+  ways:
+    gap:
+      - { from: [6, -60, 0], to: [6, -50, 0] }
+    round:
+      - { from: [3, -53, 10], to: [9, -52, 10] }
+  settleTicks: 300
+  legs:
+    - name: round-the-gap
+      call: { action: navigate, input: { x: 12, y: -53, z: 0, range: 0, dig: false, scaffold: false } }
+      expect: { way: round, wayBefore: gap, health: 3, endWithin: { at: [12, -53, 0], radius: 1.5 } }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

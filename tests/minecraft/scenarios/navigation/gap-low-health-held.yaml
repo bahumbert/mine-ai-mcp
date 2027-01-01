@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+name: gap-low-health-held
+tags: [regression]
+description: >-
+  Plan 2027-01-01-p5-routes Task 0, day. The walled path and 7 deep pit of `gap-low-health-way-round` with no way
+  round, the Actor damaged to health 3 (natural regeneration off). The first navigate to x 12 fails, naming a jump over
+  a fall, and the gap is not crossed. The second, with accept_fall_damage the number the first answer gave, jumps and
+  arrives with health 3. Red before the change: the first walk jumps the gap at once. Asserted first (S6): the hour, the
+  Actor's cell, the pit empty, the walls solid, and health 3.
+reset:
+  - "fill -4 -60 -4 16 -40 4 air"
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+geometry:
+  - fill: { block: stone, from: [-3, -60, -3], to: [15, -52, 3] }
+  - fill: { block: air, from: [0, -53, 0], to: [12, -52, 0] }
+  - fill: { block: air, from: [6, -60, 0], to: [6, -53, 0] }
+players:
+  - name: Actor
+    pos: [0.5, -53, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/route-harm.ts]
+params:
+  hour: day
+  start: [0, -53, 0]
+  health: 3
+  air: [[0, -53, 0], [6, -53, 0], [6, -54, 0], [6, -60, 0], [12, -53, 0]]
+  solid: [[5, -54, 0], [7, -54, 0], [6, -54, 1], [6, -54, -1], [6, -61, 0], [6, -53, 1], [6, -53, -1], [2, -53, 1]]
+  ways:
+    approach:
+      - { from: [0, -53, 0], to: [5, -50, 0] }
+    across:
+      - { from: [6, -60, 0], to: [12, -50, 0] }
+  settleTicks: 300
+  legs:
+    - name: held-at-the-gap
+      call: { action: navigate, input: { x: 12, y: -53, z: 0, range: 0, dig: false, scaffold: false } }
+      expect: { status: failed, error: "a jump over a fall", way: approach, wayBefore: "across+approach", health: 3 }
+    - name: jumps-once-accepted
+      acceptHeld: true
+      call: { action: navigate, input: { x: 12, y: -53, z: 0, range: 0, dig: false, scaffold: false } }
+      expect: { way: "across+approach", health: 3, endWithin: { at: [12, -53, 0], radius: 1.5 } }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

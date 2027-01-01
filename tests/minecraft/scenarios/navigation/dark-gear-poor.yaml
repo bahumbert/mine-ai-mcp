@@ -1,0 +1,61 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-gear-poor
+tags: [regression]
+description: >-
+  Plan 2027-01-01-p5-routes Task 0, day. The 64 cell tunnel of `dark-cost-day` (36 cells read sky 0 and block 0) with
+  an open way that costs about 508 ticks: a 1 wide corridor under the sky, out to z 29 and back, between walls two high
+  (walls, not a wide block, so the search stays small and its time limit cuts no route). The Actor carries no gear.
+  navigate from the west end to the east end (y -60 given, dig and scaffold off) must take the open way: a dark cell
+  costs a bot with no gear 12 ticks, so the tunnel comes to 564. Red before the change: every bot pays 8 a dark cell,
+  the tunnel comes to 420 and the walk takes it. Asserted first (S6): the hour, the Actor's cell, the tunnel and stone
+  cells, and that at least 30 tunnel cells read sky 0 and block 0.
+reset:
+  - "fill -8 -60 -8 72 -57 34 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [-5, -60, -4], to: [68, -59, 31] }
+  - fill: { block: stone, from: [0, -58, -2], to: [63, -57, 2] }
+  - fill: { block: air, from: [-3, -60, 0], to: [66, -59, 0] }
+  - fill: { block: air, from: [-3, -60, 0], to: [-3, -59, 29] }
+  - fill: { block: air, from: [-3, -60, 29], to: [66, -59, 29] }
+  - fill: { block: air, from: [66, -60, 0], to: [66, -59, 29] }
+players:
+  - name: Actor
+    pos: [-2.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/route-harm.ts]
+params:
+  hour: day
+  start: [-3, -60, 0]
+  air: [[0, -60, 0], [32, -60, 0], [32, -59, 0], [63, -60, 0], [66, -60, 0]]
+  solid: [[32, -58, 0], [32, -60, 1], [32, -60, -1], [32, -57, 0], [66, -61, 0]]
+  light:
+    - { at: [32, -60, 0], sky: 0, block: 0 }
+    - { at: [-3, -60, 0], sky: 15, block: 0 }
+    - { at: [30, -60, 29], sky: 15, block: 0 }
+  darkRun: { from: [0, -60, 0], to: [63, -60, 0], atLeast: 30, rule: day }
+  ways:
+    tunnel:
+      - { from: [20, -60, -1], to: [44, -59, 1] }
+    open:
+      - { from: [20, -60, 28], to: [44, -59, 30] }
+  # Ticks (tests/minecraft/drivers/nav-scene-model.ts: 4 a block, times 1.41 on a diagonal). Before: today's price, 4 more for each of the
+  # 36 dark cells. After (spec 2027-01-01-p5-routes "Dark"): 4 x (1 + weight) more, weight 1 with no gear.
+  costs:
+    open-with-no-gear:
+      before: { tunnel: 420, open: 508 }
+      after: { tunnel: 564, open: 508 }
+  settleTicks: 200
+  legs:
+    - name: open-with-no-gear
+      call: { action: navigate, input: { x: 66, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: open, wayBefore: tunnel, endWithin: { at: [66, -60, 0], radius: 2 } }
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion, who: Actor }
