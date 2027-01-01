@@ -3,10 +3,11 @@
 // (facts/relations-hand-off-2026-11.md "Hand-over hold").
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 
 /** World-age ticks the recipient must stay still for. The age moves in jumps of 20 with the server's time packets, so a stalled server never moves it. */
 export const RECIPIENT_STILL_TICKS = 10;
-/** The most (blocks, 3-D) the recipient may be from the window's first sample and still count as still: an idle player's position packets jitter. */
+/** The most (blocks: 3-D on land, across the plane over water) the recipient may be from the window's first sample and still count as still: an idle player's position packets jitter. */
 export const RECIPIENT_STILL_EPSILON = 0.1;
 /** The wall-clock bound of the whole approach and wait. */
 export const RECIPIENT_WAIT_MS = 10_000;
@@ -20,6 +21,52 @@ export interface StillWait {
   readonly epsilon: number;
   readonly maxWallMs: number;
   readonly signal?: AbortSignal;
+  /** Set by each wait: null, or when it ends `still` over water, the feet height the stance was judged at (the window's lowest). */
+  readonly standing?: StillStanding;
+}
+
+/** Where a still recipient stands: its feet height, null until a wait has ended still. */
+export interface StillStanding {
+  feetY: number | null;
+}
+
+/**
+ * Whether the feet cell or the one below the position holds water. A recipient over water bobs with the swell, so it is
+ * judged in the plane and at the bottom of its bob (`awaitStillRecipient`, `trackRecipientMoves`).
+ */
+export function overWater(bot: Bot, position: Vec3): boolean {
+  const feet = position.floored();
+  const isWater = (cell: Vec3): boolean => {
+    const block = bot.blockAt(cell);
+    return block !== null && observeMineflayerBlock(block).traits.liquid === "water";
+  };
+  return isWater(feet) || isWater(feet.offset(0, -1, 0));
+}
+
+/** The recipient's position at a standing feet height (`feetY`, null: where it is): the stance is judged there, not at the bob's peak. */
+export function atStandingHeight(position: Vec3, feetY: number | null): Vec3 {
+  return feetY === null ? position : position.offset(0, feetY - position.y, 0);
+}
+
+/**
+ * Where a recipient's stance is judged: over water, at the standing feet height the last still wait read (the bottom of
+ * its bob); on land, where it stands now. A recipient that left the water since then is judged where it is.
+ */
+export function standingFeet(bot: Bot, position: Vec3, standing: StillStanding): Vec3 {
+  return overWater(bot, position) ? atStandingHeight(position, standing.feetY) : position;
+}
+
+/**
+ * The feet a walk up judges before any still wait has read a standing height: over water the bob's height is the wait's to
+ * judge, so only the plane counts, at the giver's own height (a recipient at the peak is not walked away from). Otherwise `standingFeet`.
+ */
+export function unjudgedFeet(bot: Bot, position: Vec3, standing: StillStanding): Vec3 {
+  return overWater(bot, position) && standing.feetY === null ? atStandingHeight(position, bot.entity.position.y) : standingFeet(bot, position, standing);
+}
+
+/** How far the recipient moved from `from` to `to`: across the plane alone over water, where a bob is no move; in 3-D on land. */
+function movedBetween(from: Vec3, to: Vec3, over: boolean): number {
+  return over ? Math.hypot(to.x - from.x, to.z - from.z) : from.distanceTo(to);
 }
 
 /** `still`: moved no more than `epsilon` over `stillTicks` of world age; `away`: beyond `range`; `left`: not observed; `timeout`: the wall bound. */
@@ -35,7 +82,9 @@ export function awaitStillRecipient(bot: Bot, name: string, wait: StillWait): Pr
   const { signal } = wait;
   if (signal?.aborted) return Promise.reject(signal.reason);
   return new Promise<StillOutcome>((resolve, reject) => {
-    let window: { readonly position: Vec3; readonly age: number; ticks: number } | null = null;
+    // Written again by this wait: a wait that does not end still leaves no standing height behind.
+    if (wait.standing) wait.standing.feetY = null;
+    let window: { readonly position: Vec3; readonly age: number; ticks: number; lowestY: number } | null = null;
     const finish = (settle: () => void) => {
       clearTimeout(timer);
       bot.off("physicsTick", onTick);
@@ -44,16 +93,26 @@ export function awaitStillRecipient(bot: Bot, name: string, wait: StillWait): Pr
     };
     const onAbort = () => finish(() => reject(signal?.reason));
     const timer = setTimeout(() => finish(() => resolve("timeout")), wait.maxWallMs);
+    const inReachOf = (feet: Vec3): boolean =>
+      wait.inStance ? wait.inStance(bot.entity.position, feet) : bot.entity.position.distanceTo(feet) <= wait.range;
     const onTick = () => {
       const entity = bot.players[name]?.entity;
       if (!entity) return finish(() => resolve("left"));
-      const inReach = wait.inStance ? wait.inStance(bot.entity.position, entity.position) : bot.entity.position.distanceTo(entity.position) <= wait.range;
-      if (!inReach) return finish(() => resolve("away"));
+      const over = overWater(bot, entity.position);
+      // Over water the bob's height is not judged sample by sample (the bob passes the peak): only the plane is, and the
+      // height is judged once, at the window's lowest feet height, when the window completes.
+      if (!inReachOf(over ? atStandingHeight(entity.position, bot.entity.position.y) : entity.position)) return finish(() => resolve("away"));
       const age = bot.time.age;
       if (age === null || age === undefined) return; // no time packet yet: nothing counts as time passed
-      if (window === null || window.position.distanceTo(entity.position) > wait.epsilon) {
-        window = { position: entity.position.clone(), age, ticks: 0 };
-      } else if (++window.ticks >= wait.stillTicks && age - window.age >= wait.stillTicks) {
+      if (window === null || movedBetween(window.position, entity.position, over) > wait.epsilon) {
+        window = { position: entity.position.clone(), age, ticks: 0, lowestY: entity.position.y };
+        return;
+      }
+      window.lowestY = Math.min(window.lowestY, entity.position.y);
+      if (++window.ticks >= wait.stillTicks && age - window.age >= wait.stillTicks) {
+        const feetY = over ? window.lowestY : null;
+        if (!inReachOf(atStandingHeight(entity.position, feetY))) return finish(() => resolve("away"));
+        if (wait.standing) wait.standing.feetY = feetY;
         finish(() => resolve("still"));
       }
     };
@@ -77,7 +136,7 @@ export function trackRecipientMoves(bot: Bot, name: string, epsilon: number): { 
     const entity = bot.players[name]?.entity;
     if (!entity) return;
     if (origin === null) origin = entity.position.clone();
-    else if (origin.distanceTo(entity.position) > epsilon) {
+    else if (movedBetween(origin, entity.position, overWater(bot, entity.position)) > epsilon) {
       origin = entity.position.clone();
       lastMoveAt = performance.now();
     }

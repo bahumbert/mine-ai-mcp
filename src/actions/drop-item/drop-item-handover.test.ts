@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Entity } from "prismarine-entity";
+import { Vec3 } from "vec3";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { type FakeBot, type FakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
@@ -276,6 +277,53 @@ test("hand-over: the aim height makes the toss land at the recipient's feet, fro
   assert.ok(tossAimHeight(0.5) < tossAimHeight(1) && tossAimHeight(1) < tossAimHeight(2), "the farther they are, the higher the aim");
   assert.equal(tossAimHeight(6), PLAYER_EYE_HEIGHT, "beyond the toss reach the aim is level");
 });
+
+/**
+ * A giver on land at (0.5, 64, 0.5) and a recipient `Dev` over two blocks of water (cells 64 and 65), its feet bobbing between
+ * 64 and 65.9 every 50 ms; the first move goes to `firstAt`. `bobbing()` stops the bob.
+ */
+function overWaterHandOver(clock: FakeClock, firstAt: number, ticksPerSecond: number) {
+  const made = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+  const { harness } = made;
+  harness.world.setCell(new Vec3(2, 64, 0), "water");
+  harness.world.setCell(new Vec3(2, 65, 0), "water");
+  const recipient = harness.otherPlayers.join("Dev", new Vec3(2, firstAt, 0.5));
+  let next = 64;
+  const stopBob = clock.every(() => {
+    recipient.moveTo(new Vec3(2, next, 0.5));
+    next = next === 64 ? 65.9 : 64;
+  }, 50);
+  return { ...made, recipient, bobbing: stopBob };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  dropTest(`hand-over over water: a recipient bobbing between 64 and 65.9 is tossed to from the bottom of the bob, not refused for its peak (${ticksPerSecond} tps, F3, F4, F5)`, async ({ clock, run }) => {
+    const { bot, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.status, "succeeded", formatDropItemResult(result));
+    assert.equal(result.drop.recipient?.tossedCount, 3);
+  });
+
+  dropTest(`hand-over over water: the recipient steps onto land during the turn, so the old bottom of the bob is no stance: no toss at it (${ticksPerSecond} tps, F2, F5)`, async ({ clock, run }) => {
+    const { bot, harness, recipient, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    const look = bot.lookAt.bind(bot);
+    let turned = false;
+    bot.lookAt = (position, force) => {
+      if (!turned) {
+        // The turn to aim: the water goes, and the recipient stands on land one block higher, so its feet are no longer over water.
+        turned = true;
+        bobbing();
+        harness.world.setCell(new Vec3(2, 64, 0), "air");
+        harness.world.setCell(new Vec3(2, 65, 0), "air");
+        recipient.moveTo(new Vec3(2, 66, 0.5));
+      }
+      return look(position, force);
+    };
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+    assert.equal(result.drop.recipient?.tossedCount ?? 0, 0, "no toss at the height the water wait read (64) once they stand on land at 66");
+  });
+}
 
 dropTest("hand-over: a toss nobody took is no deliberate discard any more, so pick_up_items can take it back (F6, trade s1d)", async ({ clock, run }) => {
   const { bot } = handOver(clock);

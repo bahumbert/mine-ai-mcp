@@ -17,7 +17,16 @@ import { faceTossTarget } from "./toss-item.js";
 import { anyClearSpot, clearOfOthers, type OtherPlayer, otherPlayers, planToss, playersInTheWay } from "./hand-over-clearance.js";
 import { handOverStance, heightBetweenText, heightBlocksStance, HANDOVER_RANGE, inHandOverStance } from "./hand-over-stance.js";
 import { startWalkBound, WALK_AWAY_MAX_BLOCKS, WALK_AWAY_MAX_MS } from "./walk-bound.js";
-import { awaitStillRecipient, RECIPIENT_STILL_EPSILON, RECIPIENT_STILL_TICKS, RECIPIENT_WAIT_MS, trackRecipientMoves } from "./recipient-still.js";
+import {
+  awaitStillRecipient,
+  RECIPIENT_STILL_EPSILON,
+  RECIPIENT_STILL_TICKS,
+  RECIPIENT_WAIT_MS,
+  type StillStanding,
+  standingFeet,
+  trackRecipientMoves,
+  unjudgedFeet,
+} from "./recipient-still.js";
 
 /**
  * How far, in the plane, the bot ends a hole drop from the hole's column.
@@ -154,17 +163,21 @@ function recipientMovingOutcome(name: string, dependencies: DropItemDependencies
 /** How many walks in a row may end where they began, with no toss from there, before the hand-over gives up. */
 const STUCK_WALKS_MAX = 2;
 
-/** Whether a walk left the giver where it was, still with no toss at a recipient who has not moved: sent again it would end the same. */
-function walkGotNowhere(bot: Bot, name: string, from: Vec3, recipientMoved: boolean): boolean {
+/**
+ * Whether a walk left the giver where it was, still with no toss at a recipient who has not moved: sent again it would end
+ * the same. The toss is judged at the recipient's standing height (the bottom of its bob over water, `standing`).
+ */
+function walkGotNowhere(bot: Bot, name: string, from: Vec3, recipientMoved: boolean, standing: StillStanding): boolean {
   const recipient = bot.players[name]?.entity;
   if (!recipient || recipientMoved || bot.entity.position.distanceTo(from) > RECIPIENT_STILL_EPSILON) return false;
-  return !canTossFrom(bot, name, bot.entity.position, recipient.position);
+  return !canTossFrom(bot, name, bot.entity.position, unjudgedFeet(bot, recipient.position, standing));
 }
 
-/** What the walks up of one hand-over share: the bound's signal, the recipient's moves, and the walks in a row that got nowhere. */
+/** What the walks up of one hand-over share: the bound's signal, the recipient's moves, the walks in a row that got nowhere, and the last still stance. */
 interface Approach {
   readonly deadline: AbortSignal;
   readonly recipientMoves: { readonly moved: boolean };
+  readonly standing: StillStanding;
   stuckWalks: number;
 }
 
@@ -177,10 +190,10 @@ async function walkIfNoToss(
   dependencies: DropItemDependencies,
   context: ActionContext,
 ): Promise<void> {
-  if (canTossFrom(bot, name, bot.entity.position, entity.position)) return;
+  if (canTossFrom(bot, name, bot.entity.position, unjudgedFeet(bot, entity.position, approach.standing))) return;
   const from = bot.entity.position.clone();
   await walkUpToPlayer(bot, name, entity, approach.deadline, approach.recipientMoves, dependencies, context);
-  approach.stuckWalks = walkGotNowhere(bot, name, from, approach.recipientMoves.moved) ? approach.stuckWalks + 1 : 0;
+  approach.stuckWalks = walkGotNowhere(bot, name, from, approach.recipientMoves.moved, approach.standing) ? approach.stuckWalks + 1 : 0;
   if (approach.stuckWalks === STUCK_WALKS_MAX) throw new DropItemActionError(stillRecipientOutcome(bot, name, "no cell beside them was better than this one"));
 }
 
@@ -194,10 +207,10 @@ interface AimedToss {
  * Turn to the recipient for the toss. Null when the toss turned to no longer gets to them, now or once turned (someone
  * stepped up, a door shut): the caller looks again from here, and walks when no toss does.
  */
-async function faceStillRecipient(bot: Bot, name: string): Promise<AimedToss | null> {
+async function faceStillRecipient(bot: Bot, name: string, standing: StillStanding): Promise<AimedToss | null> {
   const target = bot.players[name]?.entity;
   if (!target) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
-  if (!canTossFrom(bot, name, bot.entity.position, target.position)) return null;
+  if (!canTossFrom(bot, name, bot.entity.position, standingFeet(bot, target.position, standing))) return null;
   const plan = planToss(bot.entity.position, target.position, otherPlayers(bot, name))!;
   // Aimed so the toss rests at their feet: facing their body overshot them and facing their feet fell short, back at the
   // giver (B2, 2026-10-19).
@@ -206,7 +219,8 @@ async function faceStillRecipient(bot: Bot, name: string): Promise<AimedToss | n
   refuseSpectator(bot, name);
   const seen = bot.players[name]?.entity;
   if (!seen) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
-  if (!canTossFrom(bot, name, bot.entity.position, seen.position)) return null;
+  // Judged at the standing height the wait read: a recipient over water is at the bottom of its bob here, not at its peak.
+  if (!canTossFrom(bot, name, bot.entity.position, standingFeet(bot, seen.position, standing))) return null;
   // Someone who stepped up meanwhile leaves only the other of the two aims free: at the feet, or short of them.
   const now = planToss(bot.entity.position, seen.position, otherPlayers(bot, name))!;
   if (Math.abs(now.aimDistance - plan.aimDistance) > 2 * RECIPIENT_STILL_EPSILON) return null;
@@ -239,7 +253,7 @@ async function faceRecipientWithinReach(
   using recipientMoves = trackRecipientMoves(bot, name, RECIPIENT_STILL_EPSILON);
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new DOMException("The operation timed out.", "TimeoutError")), waitMs);
-  const approach: Approach = { deadline: deadline.signal, recipientMoves, stuckWalks: 0 };
+  const approach: Approach = { deadline: deadline.signal, recipientMoves, standing: { feetY: null }, stuckWalks: 0 };
   try {
     for (;;) {
       const entity = bot.players[name]?.entity;
@@ -253,9 +267,10 @@ async function faceRecipientWithinReach(
         epsilon: RECIPIENT_STILL_EPSILON,
         maxWallMs: timeLeft(),
         signal: context.signal,
+        standing: approach.standing,
       });
       refuseSpectator(bot, name);
-      const aimed = outcome === "still" ? await faceStillRecipient(bot, name) : null;
+      const aimed = outcome === "still" ? await faceStillRecipient(bot, name, approach.standing) : null;
       if (aimed) return aimed;
       if (outcome === "left") throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
       if (outcome === "timeout") throw new DropItemActionError(recipientMovingOutcome(name, dependencies));
