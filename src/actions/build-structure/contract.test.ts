@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStructureResultSchema, parseBuildStructureRequest } from "./contract.js";
+import { BUILD_STRUCTURE_DESCRIPTION, buildStructureResultSchema, parseBuildStructureRequest } from "./contract.js";
 
 const structure = {
   dimension: "overworld",
@@ -28,6 +28,14 @@ test("refill_route_digs parses to a flag, false when absent", () => {
   const block = { x: 1, y: 64, z: 1, block_name: "cobblestone" };
   assert.equal(parseBuildStructureRequest({ blocks: [block] }).refillRouteDigs, false);
   assert.equal(parseBuildStructureRequest({ blocks: [block], refill_route_digs: true }).refillRouteDigs, true);
+});
+
+test("village_wall parses to a flag, absent unless asked, and the description names it", () => {
+  const block = { x: 1, y: 64, z: 1, block_name: "cobblestone" };
+  assert.equal(parseBuildStructureRequest({ blocks: [block] }).villageWall, undefined);
+  assert.equal(parseBuildStructureRequest({ blocks: [block], village_wall: false }).villageWall, undefined);
+  assert.equal(parseBuildStructureRequest({ blocks: [block], village_wall: true }).villageWall, true);
+  assert.match(BUILD_STRUCTURE_DESCRIPTION, /village_wall/u);
 });
 
 test("a holes audit reports at least one dug cell; zero dug is refused", () => {

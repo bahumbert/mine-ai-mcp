@@ -7,6 +7,7 @@ import type { Shortfall } from "../opportunities.ts";
 import type { HouseNeed } from "../relations/trading.ts";
 import { WHEAT_DROPS, wild } from "../test-support/drop-fixtures.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { others } from "./agent-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -54,6 +55,17 @@ test("what a chest inside its home holds is a known place; a chest outside the h
   memory.setHome(HOME);
   const needs = await houseTradeNeeds(source, runtime.snapshot, [short("oak_log", 4), short("birch_log", 4)], NEUTRAL);
   assert.deepEqual(needs.map((need) => need.item), ["birch_log"]);
+});
+
+test("what a village warehouse's chest holds is no known place, though the chest stands inside its home", async () => {
+  const runtime = new FakeRuntime();
+  runtime.dropSources = { oak_log: [wild("oak_log")] };
+  runtime.containers = [chest(1, "oak_log")];
+  runtime.areas = [plotRow(7, "warehouse", { x: 0, y: 64, z: 2 }, "Theo")];
+  const { source, memory } = sourceOf(runtime);
+  memory.setHome(HOME);
+  const needs = await houseTradeNeeds(source, runtime.snapshot, [short("oak_log", 4)], NEUTRAL);
+  assert.deepEqual(needs.map((need) => need.item), ["oak_log"]);
 });
 
 test("the goal's trade draw is given what its temporary house still lacks of its own material, with why", async () => {

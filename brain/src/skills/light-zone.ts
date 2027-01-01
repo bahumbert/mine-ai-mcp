@@ -4,7 +4,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
 import { placeText } from "#src/world/place-text.js";
 import { sameOwner } from "../../../src/world/plots.ts";
-import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
+import { landOutOfReach } from "../land/plots.ts";
+import { litPlots } from "../village/land.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
@@ -99,7 +100,7 @@ export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot
  */
 export async function zoneOutOfReach(runtime: BotRuntime, home: HomeRecord, zone: LightZone, self: string, status: Pick<BotSnapshot, "position" | "dimension">): Promise<string | null> {
   if (zone === "interior" || !sameDimension(home.dimension, status.dimension)) return homeOutOfReach(home, status, LIGHT_ZONE_WORKS);
-  const land = homeLand(ownPlots(await runtime.protectedRegions(), self, home.dimension), home.door);
+  const land = litPlots(await runtime.protectedRegions(), self, home.dimension, home.door);
   return land.length === 0 ? homeOutOfReach(home, status, LIGHT_ZONE_WORKS) : landOutOfReach(land, status, LIGHT_ZONE_WORKS);
 }
 

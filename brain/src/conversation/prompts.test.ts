@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationFacts, OpeningInput } from "../mind.ts";
 import { testPersona } from "../testing.ts";
+import { openingVillageInstructions } from "../village/prompts.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./prompts.ts";
 
 const facts = (overrides: Partial<ConversationFacts> = {}): ConversationFacts => ({
@@ -104,6 +105,27 @@ test("the opening prompt tells the model to name those it speaks to", () => {
   assert.match(openingSystemPrompt(testPersona()), /name those you speak to/iu);
 });
 
+test("with the village field the opening example holds village null before say, and the bullet stands once right before the say bullet", () => {
+  const on = openingSystemPrompt(testPersona(), undefined, false, true);
+  assert.match(on, /"length": "short", "village": null, "say": "\.\.\."\}/u);
+  assert.equal(on.split(openingVillageInstructions()).length - 1, 1, "the bullet once");
+  assert.ok(on.includes(`${openingVillageInstructions()}\n- "say":`), "right before the say bullet");
+});
+
+test("without the village field the opening prompt has no village part", () => {
+  assert.doesNotMatch(openingSystemPrompt(testPersona()), /"village"/u);
+});
+
+test("the opening's village facts sit right before the reason for the talk; without them the user turn is as before", () => {
+  const input: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 10, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false,
+    village: { facts: "Living together with Theo: their land: no home, 0 farms, 0 pens." },
+  };
+  assert.match(describeOpening(input), /Living together with Theo: their land: no home, 0 farms, 0 pens\.\n\nYou chose to go and talk with them\./u);
+  const plain = describeOpening({ ...input, village: undefined });
+  assert.equal(plain, "Near you:\n- Theo, 10 blocks away; never talked\n\nYou are doing: idle.\n\nYou chose to go and talk with them.");
+});
+
 test("the gist prompt asks for partners only when relations are given", () => {
   const input = { persona: testPersona(), others: ["Theo"], topic: "iron", lines: [] };
   assert.doesNotMatch(gistSystemPrompt(testPersona()), /partners/u);
@@ -168,4 +190,26 @@ test("an offer intent reads 'offer Lena your bread', no empty ask", () => {
   const opening = describeOpening({ persona: testPersona(), kind: "social", near: [{ username: "Lena", distance: 3, lastTalk: null }], activity: "trading", lately: [], lastFailed: null, calling: false, intent: { kind: "trade", want: [], offer: [{ item: "bread", count: 5 }] } });
   assert.match(opening, /offer them your bread: they said they need it/u);
   assert.doesNotMatch(opening, /ask for\s*,/u);
+});
+
+// Collaboration move-in, Task 9e: a bot's own turn after a call says so and gives the lines said so far.
+test("an own turn after a call says the call came, with the lines said so far before the village facts", () => {
+  const input: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 3, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false,
+    called: true, said: [{ speaker: "Ayla", text: "Theo! Got a minute?" }, { speaker: "Theo", text: "I'm here!" }], village: { facts: "Theo's facts." },
+  };
+  const text = describeOpening(input);
+  assert.match(text, /Said so far:\n- Ayla: "Theo! Got a minute\?"\n- Theo: "I'm here!"/u);
+  assert.match(text, /You called them over and they have come\./u);
+  assert.doesNotMatch(text, /You chose to go|You meet them while you work/u, "the call's line replaces the kind line");
+  assert.ok(text.indexOf("Said so far:") < text.indexOf("Theo's facts."), "the lines come before the village facts");
+});
+
+test("an opening with neither a call nor said lines reads as before: no said part, the kind line by kind", () => {
+  const base: OpeningInput = { persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 3, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false };
+  assert.doesNotMatch(describeOpening(base), /Said so far|called them over/u);
+  assert.match(describeOpening(base), /You chose to go and talk with them\./u);
+  assert.match(describeOpening({ ...base, kind: "chance" }), /You meet them while you work\./u);
+  assert.doesNotMatch(describeOpening({ ...base, said: [] }), /Said so far/u, "an empty said list adds no part");
+  assert.match(describeOpening({ ...base, said: [] }), /You chose to go/u);
 });

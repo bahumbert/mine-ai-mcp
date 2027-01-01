@@ -5,17 +5,21 @@ import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamable
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { CHEST_GRANTS_CAPABILITY, parseChestAccessRequest } from "#src/actions/chest-access/contract.ts";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import { SurvivalPolicyState } from "#src/survival/state/survival-policy.ts";
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
+import { privateContainers } from "./chest-facts.ts";
+import { readOwnStock } from "./relations/own-chests.ts";
 import { conditionLine } from "./condition.ts";
 import { everyArea } from "./protected-areas.ts";
-import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type Position, type ToolClient } from "./runtime-client.js";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { FakeRuntime } from "./testing.ts";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
+import { regionResult } from "../../src/actions/protect-region/contract.ts";
 
 test("knowledge reads retain query completeness before mapping for both kinds", async () => {
   for (const kind of ["seen", "protected"] as const) {
@@ -36,7 +40,8 @@ test("knowledge reads retain query completeness before mapping for both kinds", 
         : await runtime.readProtectedRegions();
       assert.equal(read.complete, !truncated, `${count} rows, truncated=${truncated}`);
       assert.equal(read.values.length, count);
-      assert.deepEqual(requests.map(({ name }) => name), ["query_bot_data"]);
+      // A cut-short page of the own rows asks for the next one; this store repeats the page, which ends the read.
+      assert.deepEqual(requests.map(({ name }) => name), kind === "protected" && truncated && count > 0 ? ["query_bot_data", "query_bot_data"] : ["query_bot_data"]);
       if (count > 0) assert.deepEqual(read.values[0], kind === "seen"
         ? { dimension: "overworld", x: 300, z: 8, waterShare: 0.1 }
         : { regionId: 1, label: "home", owner: "Alex", min: { x: 292, y: 0, z: 0 }, max: { x: 308, y: 80, z: 16 } });
@@ -252,6 +257,20 @@ test("readSigns parses four lines a side and preserves unknown text", async () =
   }
 });
 
+test("readSigns with a distance reads the signs round the bot with no cell, at most 32; a read that did not finish throws", async () => {
+  const reading = { position: { x: 3, y: 64, z: -2 }, block: "oak_sign", known: true, front: ["", "free", "", ""], back: ["", "", "", ""] };
+  const sent: unknown[] = [];
+  const answer = (result: object): ToolClient => ({
+    callTool: async (input) => {
+      sent.push([input.name, input.arguments?.x, input.arguments?.max_distance, input.arguments?.limit]);
+      return { structuredContent: { response: { format: "json", data: { result } } } };
+    }, close: async () => {},
+  });
+  assert.deepEqual(await runtimeOver(answer({ status: "succeeded", signs: [reading] })).readSigns(8), [reading]);
+  assert.deepEqual(sent, [["read_signs", undefined, 8, 32]]);
+  await assert.rejects(runtimeOver(answer({ status: "failed", error: "[READ_SIGNS_UNLOADED] no", signs: [] })).readSigns(8), /READ_SIGNS_UNLOADED/u);
+});
+
 test("callOffFight calls call_off_fight with the player and reads wasMarked and fightEnded; a failed result throws its error (plan pvp-by-relationship-w2 T1)", async () => {
   const answers: unknown[] = [
     { result: { status: "succeeded", player: "Tom", wasMarked: true, fightEnded: false } },
@@ -271,6 +290,69 @@ test("callOffFight calls call_off_fight with the player and reads wasMarked and 
   assert.equal(sent[0]?.arguments?.player, "Tom");
   await assert.rejects(runtime.callOffFight("Tom"), /\[ACTION_FAILED\] the fight registry is gone/u);
   await assert.rejects(runtime.callOffFight("Tom"), /call_off_fight cancelled/u);
+});
+
+test("chestAccess sends a grant or a revoke in the tool's own shape and reads its status and error", async () => {
+  const answers: unknown[] = [
+    { result: { status: "succeeded" } },
+    { result: { status: "failed", error: "[ACTION_FAILED] nothing to revoke" } },
+    { result: { status: "succeeded" } },
+    { result: { status: "succeeded" } },
+  ];
+  const sent: { name: string; arguments?: Record<string, unknown> }[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      sent.push(input);
+      return { structuredContent: { response: { format: "json", data: answers.shift() } } };
+    }, close: async () => {},
+  };
+  const runtime = runtimeOver(client);
+  assert.deepEqual(await runtime.chestAccess({ operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 }), { status: "succeeded", error: null });
+  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", kind: "take", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
+  await runtime.chestAccess({ operation: "grant", kind: "put", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 });
+  await runtime.chestAccess({ operation: "revoke", kind: "put", owner: "Theo" });
+  const [grant, revoke, put, putEnd] = sent.map(({ name, arguments: args }) => {
+    const { rationale: _rationale, response_format: _format, ...input } = args!;
+    return { name, input };
+  });
+  assert.deepEqual(grant, { name: "chest_access", input: { operation: "grant", owner: "Theo", kind: "take", items: [{ item_name: "bread", count: 3 }], minutes: 10 } });
+  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", kind: "take", owner: "Theo" } });
+  assert.deepEqual([put!.input.kind, putEnd!.input.kind], ["put", "put"], "a put is never sent as a take");
+  for (const { input } of [grant!, revoke!, put!, putEnd!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
+});
+
+test("chestAccess sends the owner's report of a chest in the tool's own shape, which the tool's parser accepts", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      sent.push(input.arguments!);
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded" } } } } };
+    }, close: async () => {},
+  };
+  const report = {
+    by: "Ayla", dimension: "overworld", position: { x: 10, y: 64, z: -3 }, blockName: "chest", slotCount: 27,
+    contents: [{ slot: 0, item: "bread", count: 71 }], observedAt: "2026-12-25T10:00:00.000Z",
+  };
+  assert.deepEqual(await runtimeOver(client).chestAccess({ operation: "report", ...report }), { status: "succeeded", error: null });
+  const { rationale: _rationale, response_format: _format, ...input } = sent[0]!;
+  assert.deepEqual(input, {
+    operation: "report", dimension: "overworld", x: 10, y: 64, z: -3, block_name: "chest", slot_count: 27,
+    contents: report.contents, by: "Ayla", observed_at: report.observedAt,
+  });
+  assert.deepEqual(parseChestAccessRequest(input), {
+    operation: "report", dimension: "overworld", x: 10, y: 64, z: -3, blockName: "chest", slotCount: 27,
+    contents: report.contents, by: "Ayla", observedAt: report.observedAt,
+  });
+});
+
+test("the brain's MCP client declares the chest-grants capability, so chest_access is served to it", async (t) => {
+  const server = new Server({ name: "capability-server", version: "1" }, { capabilities: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = newToolClient("capability-test");
+  t.after(() => client.close());
+  await client.connect(clientTransport);
+  assert.ok(server.getClientCapabilities()?.experimental?.[CHEST_GRANTS_CAPABILITY] !== undefined);
 });
 
 test("peerRegions calls view_protected_regions with a floored center, the radius and peers_only, and maps its rows", async () => {
@@ -1041,6 +1123,13 @@ test("status keeps cooksInto and rawFood, and an older runtime leaves both unset
   assert.equal(old.rawFood, undefined);
 });
 
+test("status names the off-hand stack on its own, and null with an empty off-hand", async () => {
+  const stacks = [{ name: "torch", count: 4, location: "hotbar", held: true }, { name: "shield", count: 1, location: "off-hand" }];
+  const current = await runtimeOver(statusClient({ inventory: { stacks, foods: [] } })).status();
+  assert.deepEqual(current.offHand, { name: "shield", count: 1 });
+  assert.equal((await runtimeOver(statusClient({ inventory: { stacks: [stacks[0]], foods: [] } })).status()).offHand, null);
+});
+
 test("status rejects malformed optional cover reports from a newer runtime", async () => {
   const at = { x: 4, y: 64, z: 0 };
   await assert.rejects(runtimeOver(statusClient({ navigation: { coverExit: { at, plannedAt: "now", reached: "yes" } } })).status());
@@ -1306,9 +1395,10 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
   const near = { x: 8, y: 64, z: 0 };
   const overworld = await runtime.knownContainers("Tester", near, 32, "overworld");
   assert.deepEqual(overworld, [
-    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 4, items: [{ item: "dirt", count: 4 }] },
+    // `observedAt`: the opening's time, `'now'` in these rows; a chest never opened has none.
+    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 4, items: [{ item: "dirt", count: 4 }], observedAt: "now" },
     { x: 12, y: 64, z: 0, blockName: "barrel", slotCount: null, usedSlots: 0 },
-    { x: 20, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 5, items: [{ item: "dirt", count: 5 }] },
+    { x: 20, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 5, items: [{ item: "dirt", count: 5 }], observedAt: "now" },
   ]);
   assert.deepEqual((await runtime.knownContainers("Tester", near, 32, "minecraft:overworld")).map(({ x }) => x), [10, 12, 20], "either spelling of the overworld asks the same rows");
   assert.deepEqual((await runtime.knownContainers("Tester", near, 32, "the_nether")).map(({ x }) => x), [11]);
@@ -1338,6 +1428,20 @@ test("protectedRegions: a client connected as Ayla reads only the boxes she crea
   assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
 });
 
+test("one read of my chest stock, and one of my private containers, read my protected areas once for both filters", async () => {
+  const { database, runtime } = botDataClient("Ayla");
+  database.prepare("INSERT INTO placed_containers VALUES ('overworld|3|64|0', 'overworld', 3, 64, 0, 'chest', 'Ayla', 'now')").run();
+  const read = runtime.readProtectedRegions.bind(runtime);
+  let reads = 0;
+  // This store's answer is no validated page, so it reads as cut: the filters need a whole one.
+  runtime.readProtectedRegions = async () => { reads += 1; return { ...await read(), complete: true }; };
+  const at = { x: 0, y: 64, z: 0 };
+  await readOwnStock(runtime, "Ayla", { ...new FakeRuntime().snapshot, position: at, dimension: "overworld" });
+  assert.equal(reads, 1, "the stock");
+  assert.equal((await privateContainers(runtime, "Ayla", at, 64, "overworld")).length, 1);
+  assert.equal(reads, 2, "the private containers");
+});
+
 test("a build, level or farm step's area read uses the bot's name: everyArea keeps Ayla's rows only", async () => {
   const { database, runtime } = botDataClient("Ayla");
   database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
@@ -1347,13 +1451,13 @@ test("a build, level or farm step's area read uses the bot's name: everyArea kee
 });
 
 /** A sign at `x 65 0` with its claim, a 5-wide box centred `x 0` (as `recordSignAndClaim` writes them). */
-function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number }): void {
+function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number; readonly door?: Position }): void {
   const dimension = claim.dimension ?? "overworld";
   const key = `${dimension}|${claim.x}|65|0`;
   database.prepare("INSERT INTO observed_signs VALUES (?, ?, ?, 65, 0, 'oak_sign', ?, '[\"\",\"\",\"\",\"\"]', ?, 'now')")
     .run(key, dimension, claim.x, JSON.stringify(claim.lines ?? [claim.owner, "keep out", "", ""]), claim.placedBy ?? null);
-  database.prepare("INSERT INTO observed_claims VALUES (?, ?, ?, ?, ?, ?, 64, -2, ?, 70, 2, NULL, NULL, NULL, 'now', 'now')")
-    .run(key, dimension, claim.owner, claim.kind ?? "structure", claim.pending ?? 0, claim.x - 2, claim.x + 2);
+  database.prepare("INSERT INTO observed_claims VALUES (?, ?, ?, ?, ?, ?, 64, -2, ?, 70, 2, ?, ?, ?, 'now', 'now')")
+    .run(key, dimension, claim.owner, claim.kind ?? "structure", claim.pending ?? 0, claim.x - 2, claim.x + 2, claim.door?.x ?? null, claim.door?.y ?? null, claim.door?.z ?? null);
 }
 
 const OVERWORLD_ORIGIN = { position: { x: 0.5, y: 64, z: 0.5 }, dimension: "overworld" };
@@ -1378,6 +1482,14 @@ test("signClaims: other dimensions left out, either spelling of this one read", 
   storeClaim(database, { owner: "Tom", x: 20, dimension: "the_nether" });
   assert.deepEqual((await runtime.signClaims("Tester", OVERWORLD_ORIGIN)).map(({ sign }) => sign.x), [30, 40]);
   assert.deepEqual((await runtime.signClaims("Tester", { ...OVERWORLD_ORIGIN, dimension: "minecraft:the_nether" })).map(({ sign }) => sign.x), [20]);
+});
+
+test("signClaims: a claim's door is read; a claim with no door has no door key", async () => {
+  const { database, runtime } = botDataClient("Tester");
+  storeClaim(database, { owner: "Tom", x: 30, door: { x: 31, y: 64, z: 0 } });
+  storeClaim(database, { owner: "Tom", x: 10 });
+  const claims = await runtime.signClaims("Tester", OVERWORLD_ORIGIN);
+  assert.deepEqual(claims.map((claim) => ("door" in claim ? claim.door : "no door key")), ["no door key", { x: 31, y: 64, z: 0 }]);
 });
 
 test("signClaims: the 200 read are the nearest box centres, nearest first", async () => {
@@ -1647,6 +1759,21 @@ test("protected rows read their dimension, plot and land; a row without them kee
   ]);
 });
 
+test("protectPlot and protectRegion send village for another member's farm and box, and read the flag back", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  // The reply is the store's own answer (regionResult), so the brain can never read a field the tool does not send.
+  const stored = { regionId: 7, label: "Dirk's farm", owner: "Dirk", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm" as const, centre: { x: 17, y: 64, z: 0 } }, landId: 1, village: true };
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", created: true, region: regionResult(stored) } } } } };
+  } };
+  const plot = await runtimeOver(client).protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  const box = await runtimeOver(client).protectRegion({ min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  assert.deepEqual(requests.map((request) => (request.arguments as Record<string, unknown>).village), [true, true]);
+  assert.equal(plot.status === "succeeded" && plot.area.village, true);
+  assert.equal(box.status === "succeeded" && box.area.village, true);
+});
+
 test("FakeRuntime.seedLand builds one land: the home first with no land id, its farm on the home's land", async () => {
   const runtime = new FakeRuntime();
   const plots = runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }] });
@@ -1667,6 +1794,36 @@ test("FakeRuntime.protectPlot gives each stored plot its own id and the land of 
   const shed = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, label: "shed", reason: "Keep my shed.", land: 2 });
   if (shed.status !== "succeeded") assert.fail(shed.error);
   assert.equal(shed.area.landId, 1, "a built box of the farm is on the home's land, not on a land of its own");
+});
+
+test("FakeRuntime.protectPlot stores another member's village farm on the land of the home it touches; unflagged, the same ask is refused", async () => {
+  const runtime = new FakeRuntime();
+  const home = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  if (home.status !== "succeeded") assert.fail("the home is stored");
+  const plain = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's farm", reason: "Plant wheat." });
+  assert.equal(plain.status, "failed", "an unflagged third party's plot is not touchable");
+  const farm = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  if (farm.status !== "succeeded") assert.fail(farm.error);
+  assert.deepEqual([farm.area.owner, farm.area.village, farm.area.landId], ["Dirk", true, 1]);
+  const box = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, owner: "Dirk", village: true, label: "Dirk's shed", reason: "Keep my shed.", land: 2 });
+  if (box.status !== "succeeded") assert.fail(box.error);
+  assert.deepEqual([box.area.village, box.area.landId], [true, 1]);
+});
+
+test("FakeRuntime.protectPlot: a village ask on a stored unflagged plot of the same centre sets the flag, as the store does", async () => {
+  const runtime = new FakeRuntime();
+  const ask = { kind: "home" as const, centre: { x: 100, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's home", reason: "His home." };
+  await runtime.protectPlot(ask);
+  const again = await runtime.protectPlot({ ...ask, village: true });
+  assert.equal(again.status === "succeeded" && again.area.village, true);
+  assert.equal(runtime.areas[0]?.village, true);
+});
+
+test("FakeRuntime refuses a village plot and box under the bot's own name, as the store does, and stores nothing", async () => {
+  const runtime = new FakeRuntime();
+  const plot = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, village: true, label: "x", reason: "y" });
+  const box = await runtime.protectRegion({ min: { x: 40, y: 60, z: 40 }, max: { x: 44, y: 66, z: 44 }, owner: "SELF", village: true, label: "x", reason: "y" });
+  assert.deepEqual([plot.status, box.status, runtime.areas.length], ["failed", "failed", 0]);
 });
 
 test("FakeRuntime: a small home plot is stored 9 x 9, and a built box on it is checked against that stored box, not a 21 x 21 one", async () => {

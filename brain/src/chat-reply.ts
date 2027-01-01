@@ -1,10 +1,12 @@
 // The chat tier's reply: its JSON schema, who it speaks to, the decision a checked reply stands for, and the prompt's "type" bullet.
 import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
-import { othersNamed } from "./chat-addressing.ts";
+import { othersNamed, saidToAnother } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
+import { chestReplyFields } from "./relations/chest-chat-lines.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
 import { placeAt } from "./relations/places.ts";
+import { answerInstructions, asksJoin, helpReplyFields, joinReplyFields, villageInstructions, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -29,6 +31,18 @@ export const chatReplySchema = z.object({
   close: z.boolean().optional(),
   // Only offered when relations are on: read by `relationReplyFields`, a malformed one is dropped.
   trade: z.unknown().optional(),
+  // Only offered when the village field is (a move beside a friend, spec 2026-12-23-collab-s1-move-in D5): read by `villageReplyFields`, a malformed one is dropped.
+  village: z.unknown().optional(),
+  // Only offered when a chest ask or grant of the speaker is shown (spec 2026-12-23-collab-s2a-chests D4): read by `chestReplyFields`, a malformed one is dropped.
+  lend: z.unknown().optional(),
+  // Only offered when this bot's chest ask to a player, or their grant, is shown (D10): read by `chestReplyFields` too.
+  lent: z.unknown().optional(),
+  // Only offered when a member's need is shown (spec 2026-12-23-collab-s2b-needs D5): read by `helpReplyFields`, a malformed one is dropped.
+  help: z.unknown().optional(),
+  // Only offered when a village vote of the speaker is shown (spec 2026-12-23-collab-s4-votes D3): read by `voteReplyFields`, a malformed one is dropped.
+  vote: z.unknown().optional(),
+  // Only offered when a player speaker may be taken in (spec 2026-12-29-players-in-villages D4): read by `joinReplyFields`, a malformed one is dropped.
+  join: z.unknown().optional(),
   // Only offered when relations are on: read by `relationReplyFields` (`parseAsks` / `parseMyRequest`), a malformed one is dropped.
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
@@ -67,6 +81,91 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
+/** What a reply answers, and whether its "lent" or "join" was read from a line said to another ({@link countedAnswers}). */
+type Answers = Pick<ChatDecision, "village" | "lend" | "lent" | "lendCounts" | "lentCounts" | "help" | "vote" | "join" | "saidToAnother">;
+
+/** The village, chest, need, vote and join answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+export function answerFields(input: ChatInput, reply: ChatReply): Answers {
+  const answers = { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply), ...joinReplyFields(input, reply) };
+  return (answers.lent !== undefined || answers.join !== undefined) && saidToAnother(input) ? { ...answers, saidToAnother: true } : answers;
+}
+
+/**
+ * The answers of a decision that count, read where they are applied: what a player says to someone else gives no leave and
+ * asks nothing of this bot, so its "join" is dropped, and of its "lent" only a "stop" counts, which only takes back. Until
+ * then such a reply is an answer like any other, so it still takes on no order or trade and is not sent back. "lend",
+ * "help" and "vote" are the bot's own answers to an ask the code holds with its terms, and the asker's line often names a
+ * third one in passing: they count whomever it names.
+ */
+export function countedAnswers<T extends Answers>(decision: T): T {
+  if (decision.saidToAnother !== true) return decision;
+  const { join: _join, ...kept } = decision;
+  if (kept.lent === "stop") return kept as T;
+  const { lent: _lent, lentCounts: _lentCounts, ...rest } = kept;
+  return rest as T;
+}
+
+/**
+ * The answers of a reply whose line is left alone as not this bot's: a "join" is none of them (players-in-villages D4),
+ * since no word would reach the player, and the line stays free for the bot it is for.
+ */
+export function leftAloneAnswers(input: ChatInput, reply: ChatReply): Answers {
+  const { join: _join, ...answers } = answerFields(input, reply);
+  return answers;
+}
+
+/** The "join" of a reply that counts: one read from a line said to another is none. */
+function countedJoin({ join, saidToAnother: elsewhere }: Answers): ChatDecision["join"] {
+  return elsewhere === true ? undefined : join;
+}
+
+/**
+ * Whether the reply carries a "help", "vote", "lent" or "join" answer: such a line is no order (specs
+ * 2026-12-23-collab-s2b-needs D5, -s4-votes D3, -s2a-chests D10, 2026-12-29-players-in-villages D4), so no order check
+ * sends it back or drops it.
+ */
+export function answersNoOrder(input: ChatInput, reply: ChatReply): boolean {
+  const answers = answerFields(input, reply);
+  const { help, vote, lent } = answers;
+  return help !== undefined || vote !== undefined || lent !== undefined || countedJoin(answers) !== undefined;
+}
+
+/** A reply field that answers a question shown in the message. */
+export type AnswerField = "help" | "vote" | "lend" | "lent" | "join";
+
+/**
+ * The answer fields the message asks for: a member's need, a village vote, a chest ask of the speaker's ("lend"), this
+ * bot's own to a player ("lent"), or a player who may ask to live there ("join"). The system prompt names them only then.
+ * An open grant asks nothing (its "stop" is offered by the user line), and an offer to live together has its own `village`
+ * bullet.
+ */
+export function answersAsked(input: ChatInput): AnswerField[] {
+  const [lend, lent] = [input.chest?.asked !== undefined, input.chest?.iAsked !== undefined];
+  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : []), ...(lent ? ["lent" as const] : []), ...(asksJoin(input) ? ["join" as const] : [])];
+}
+
+/**
+ * The reply example of the chat system prompt: every key the model is to write, in the order it writes them. The model
+ * writes a key reliably only when the example lists it (bench 2026-12-25: a field named by a bullet alone was left out);
+ * an asked field and `village` stand before "say", so the choice is made first and the words follow it. `work`: a persona
+ * with preferences names the work first; `talkFields`: the keys a conversation or a server that limits talk adds.
+ */
+export function replyExample(work: boolean, talkFields: string, asked: readonly AnswerField[], villageOn: boolean): string {
+  const answers = [...asked, ...(villageOn ? ["village"] : [])].map((field) => ` "${field}": null,`).join("");
+  return `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...",${work ? ` "work": "...",` : ""}${answers} "say": "...",${talkFields} "starts_now": true, "route": "...", "place": "...", "request": "..."}`;
+}
+
+/**
+ * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, or an offer
+ * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer
+ * does (what may be lent) is decided elsewhere. A "join" is not one: the player's line is for whom it reads as.
+ */
+export function answersShownQuestion(input: ChatInput, reply: ChatReply): boolean {
+  const { village, lend, lent, help, vote } = answerFields(input, reply);
+  const offerAnswered = input.village?.offered === true && (village?.action === "accept" || village?.action === "refuse");
+  return offerAnswered || lend !== undefined || lent !== undefined || help !== undefined || vote !== undefined;
+}
+
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */
 export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly string[], type: MessageType | undefined, mayShout: boolean): ChatDecision {
   const acts = reply.route === "act" || reply.route === "later";
@@ -85,7 +184,7 @@ export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly 
     ...(mayShout && reply.shout === true && { shout: true }),
     ...(inTalk && reply.close === true && { close: true }),
     ...(acts && reply.place !== undefined && { place: reply.place }),
-    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply),
+    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply), ...answerFields(input, reply),
   };
 }
 
@@ -111,6 +210,11 @@ function withPlace(request: string, place: Place | undefined, input: ChatInput):
   const others = othersNamed(input, request);
   if (others.length === 0) return `${request} (at ${spot}, where ${input.message.username} stands)`;
   return `${request} (${input.message.username} said this at ${spot}: "here" is there, not where ${others.join(" or ")} is)`;
+}
+
+/** The chat system prompt's bullets for the fields only some calls show: `village`, then the asked answer fields; "" when neither. */
+export function optionalFieldBullets(villageOn: boolean, asked: readonly AnswerField[]): string {
+  return `${villageOn ? `${villageInstructions()}\n` : ""}${asked.length > 0 ? `${answerInstructions(asked)}\n` : ""}`;
 }
 
 /** The chat prompt's "type" bullet: the four kinds of message, so only a request is taken on (spec 2026-11-18-complaint-not-order A). */

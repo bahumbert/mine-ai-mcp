@@ -153,6 +153,31 @@ for (const row of KEPT) {
   });
 }
 
+test("after a move, the farms left on the old land are not counted to the farms kept: a farm place is offered (move-in Task 7)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const old = [-17, -34, -51, -68].map((x) => ({ x, y: 63, z: 0 }));
+  const door = { x: 40, y: 64, z: 0 };
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: DOOR, farms: old, owner: "Ayla" });
+  runtime.seedLand({ home: door, owner: "Ayla" });
+  const h = atHome(clock, {}, runtime);
+  h.agent["memory"].setHome({ ...HOME, door, house: { ...HOME.house, door }, min: { x: 38, y: 63, z: 0 }, max: { x: 42, y: 68, z: 4 }, moved: true });
+  h.agent["memory"].farms.push(...old.map((centre) => ({ crop: "wheat_seeds", size: 3, centre, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 }, dimension: DIM })));
+  // Nearer the old home than the new door, within the new land's reach: the old farms are still on their soil.
+  h.runtime.snapshot = { ...h.runtime.snapshot, position: { x: 4, y: 64, z: 0 } };
+  const areas = await h.runtime.protectedRegions();
+  const newLand = ownPlots(areas, "Ayla", DIM).filter((plot) => plot.centre.x === door.x);
+  await h.survey.judge("farm", h.runtime, newLand, areas, { x: 4, y: 64, z: 0 }, "Ayla");
+  h.action.reply({ done: "carry on" });
+  ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.action.requests.length === 1);
+    assert.match(h.prompt(1), /- Room: [^\n]*room for a farm: /u);
+  } finally { await h.stop(); }
+});
+
 test("a work call made while the survey's reads are held still answers, and its step runs (plan 2026-12-21-land-plots-w2 Task 13)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

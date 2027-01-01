@@ -106,19 +106,19 @@ test("seenContentsSql reads the contents this bot last saw in the chest at a pos
 });
 
 test("chestStockSql: a quote in an item name, no items or a bad dimension give no statement", () => {
-  assert.equal(chestStockSql(["cobble'stone"], NEAR, "overworld", "any", 64), null);
-  assert.equal(chestStockSql([], NEAR, "overworld", "any", 64), null);
-  assert.equal(chestStockSql(["cobblestone"], NEAR, "over'world", "any", 64), null);
+  assert.equal(chestStockSql(["cobble'stone"], NEAR, "overworld", 64, 0), null);
+  assert.equal(chestStockSql([], NEAR, "overworld", 64, 0), null);
+  assert.equal(chestStockSql(["cobblestone"], NEAR, "over'world", 64, 0), null);
 });
 
-test("chestStockSql: both dimension spellings and no owner condition in the any scope", () => {
+test("chestStockSql: both dimension spellings, one page of the limit from the offset, the order ends on the item so paging is stable", () => {
   for (const dimension of ["overworld", "minecraft:overworld"]) {
-    const sql = chestStockSql(["cobblestone", "dirt"], NEAR, dimension, "any", 64);
+    const sql = chestStockSql(["cobblestone", "dirt"], NEAR, dimension, 64, 128);
     assert.ok(sql !== null);
     assert.match(sql, /replace\(dimension, 'minecraft:', ''\) = 'overworld'/u);
     assert.match(sql, /item_name IN \('cobblestone', 'dirt'\)/u);
-    assert.doesNotMatch(sql, /placed_by_bot_id|observed_by_bot_id/u);
-    assert.match(sql, /LIMIT 64$/u);
+    assert.doesNotMatch(sql, /placed_by_bot_id|observed_by_bot_id/u, "no owner condition: the brain judges ownership (chest-facts.ts)");
+    assert.match(sql, /ORDER BY \(\(block_x - \(0\)\) \* \(block_x - \(0\)\) \+ \(block_z - \(0\)\) \* \(block_z - \(0\)\)\), block_x, block_y, block_z, item_name LIMIT 64 OFFSET 128$/u);
   }
 });
 
@@ -142,6 +142,18 @@ test("homeSitesSql: room and known per site, dry before room before flatness; th
   assert.match(sql, /FROM frontier_chunks c CROSS JOIN frontier_chunk_ground g/u);
   assert.match(sql, /ORDER BY \(wet_columns > 0\), \(known - room\), ground_spread, tree_columns, dist LIMIT 64$/u);
   assert.equal(homeSitesSql({ x: 0, y: 64, z: 0 }, 256, "over'world", 64), null);
+});
+
+test("homeSitesSql takes at most the 100 boxes nearest the bot among those that reach the survey, within the query's bound", () => {
+  const from = { x: -29_000_000, y: 64, z: -29_000_000 };
+  const boxAt = (dx: number, dz: number) => ({ min: { x: from.x + dx, y: 60, z: from.z + dz }, max: { x: from.x + dx + 1, y: 70, z: from.z + dz + 1 } });
+  const near = Array.from({ length: 100 }, (_, index) => boxAt(index % 10, Math.floor(index / 10)));
+  const farther = Array.from({ length: 50 }, (_, index) => boxAt(index, 200));
+  const sql = homeSitesSql(from, 256, "overworld", 64, [...farther, ...near])!;
+  assert.equal(sql.match(/NOT \(c\.chunk_x BETWEEN/gu)?.length, 100);
+  assert.equal(sql, homeSitesSql(from, 256, "overworld", 64, near), "the 100 nearest are the ones taken");
+  assert.ok(Buffer.byteLength(sql) < 16_384, `${Buffer.byteLength(sql)} bytes`);
+  assert.equal(homeSitesSql(from, 256, "overworld", 64, [boxAt(1000, 0)]), homeSitesSql(from, 256, "overworld", 64), "a box that does not reach the survey is no condition");
 });
 
 test("homeHereSql: the room of the chunk holding the position, no statement for a bad dimension", () => {

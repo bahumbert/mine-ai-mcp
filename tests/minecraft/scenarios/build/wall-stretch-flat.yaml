@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-stretch-flat
+tags: [acceptance]
+description: >-
+  Builds the north side of a village land's wall from the real survey (plan 2026-12-23-collab-s5-walls Task 17). The driver
+  reads the land's wall line from the world, surveys the north stretches with the brain's own rule and sends their cells to
+  build_structure. On flat grass the north side is 9 columns, split 7 and 2 by the 7-column run cap, 2 high: 18 cells. The
+  wall reads closed after the build. Red: the survey finds another count, or the wall is not closed after.
+
+players:
+  - name: Actor
+    pos: [4.5, -60, 0.5]
+    inventory:
+      - { item: cobblestone, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-stretch.ts]
+
+params:
+  boxes:
+    - { min: { x: 0, y: -60, z: -4 }, max: { x: 8, y: -57, z: 4 } }
+  sides: [north]
+  expectCells: 18
+
+goal:
+  kind: all
+  # 3 x the slowest measured run (test-times.tsv, 10 tps row 14 s): 42 s.
+  timeout: 42
+  goals:
+    - { kind: completion, who: Actor }

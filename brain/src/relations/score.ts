@@ -258,7 +258,11 @@ export function settleRow(r: Relation, delta: number): RelationEvent {
   return fightRow(r, "settled", delta, SETTLE_WHY);
 }
 
-/** The word of a score for prompts only; thresholds from the settings. */
+/**
+ * The word of a score, thresholds from the settings: the prompts' words. Code decides by the friend band only: the village
+ * offer (`village/offer.ts`, and the board before a move), `isFriend` (another's area or house) and `orderShare` (the stock
+ * an order may take).
+ */
 export function band(score: number, bands: ScoreSettings["bands"]): Band {
   if (score <= bands.enemy) return "enemy";
   if (score <= bands.dislike) return "dislike";
@@ -268,11 +272,13 @@ export function band(score: number, bands: ScoreSettings["bands"]): Band {
 }
 
 /**
- * The share of each item kind an order may take from the stock, by the requester's score (owner 2026-12-23): nothing
- * below the friend band, `take.atFriend` where the band starts, `take.atTop` at 100, straight between (the score rounded,
- * as the prompt shows it). A friend band of 100 gives `take.atTop` at 100.
+ * The share of each item kind an order may take from the stock. A `member` of the village has `take.atMember` at any score
+ * (owner 2026-12-26). Anyone else goes by the score (owner 2026-12-23): nothing below the friend band, `take.atFriend`
+ * where the band starts, `take.atTop` at 100, straight between (the score rounded, as the prompt shows it). A friend band
+ * of 100 gives `take.atTop` at 100.
  */
-export function orderShare(score: number, { bands, take }: Pick<ScoreSettings, "bands" | "take">): number {
+export function orderShare(score: number, { bands, take }: Pick<ScoreSettings, "bands" | "take">, member = false): number {
+  if (member) return take.atMember;
   const rounded = Math.round(score);
   if (rounded < bands.friend) return 0;
   if (bands.friend >= MAX_SCORE) return take.atTop;

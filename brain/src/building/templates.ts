@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
+import { plotHalf } from "../../../src/world/plots.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, isHandDoor, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Facing, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
@@ -44,6 +45,8 @@ export interface Template {
   readonly classic?: { readonly style: string; readonly size: ClassicSize };
   /** A starter is the small home a persona builds first: never listed among the houses; the model is given its step. */
   readonly starter?: boolean;
+  /** A design of the village warehouse: a house in every way but the house lists, built only with `as: "warehouse"`. */
+  readonly warehouse?: boolean;
 }
 
 const cellKind = z.strictObject({
@@ -72,6 +75,7 @@ const templateFileSchema = z.strictObject({
   stages: z.array(z.strictObject({ name: z.string().trim().min(1).max(20), top: z.number().int().min(0) })).min(1).optional(),
   classic: z.strictObject({ style: kebabId, size: z.enum(CLASSIC_SIZES) }).optional(),
   starter: z.boolean().optional(),
+  warehouse: z.boolean().optional(),
 });
 type TemplateFile = z.infer<typeof templateFileSchema>;
 
@@ -114,6 +118,22 @@ const ENTRY_RULES: Readonly<Record<StructureId, (blueprint: Blueprint, data: Tem
   house: (blueprint, data) => (data.anchor !== undefined ? '"anchor": a house is placed by its door; remove "anchor".' : signProblem(blueprint)),
   wall: wallProblem,
 };
+
+/**
+ * A warehouse design's own rules: an ordinary house file, no cell further from the door than the warehouse plot leaves
+ * room for. One block is kept for the protected box round the cells (`houseBox`), so that box stays in the plot.
+ */
+function warehouseProblem(blueprint: Blueprint, data: TemplateFile): string | null {
+  if (data.warehouse !== true) return null;
+  if (data.structure === "wall") return '"warehouse": a warehouse is a house, not a wall.';
+  if (data.starter === true) return '"warehouse": a starter is no warehouse.';
+  if (data.classic !== undefined) return '"warehouse": a classic house is no warehouse.';
+  // A warehouse is a house here, and a house has exactly one door cell (`blueprintSchema`, with no anchor).
+  const door = blueprint.cells.find((cell) => cell.role === "door")!;
+  const reach = plotHalf("warehouse") - 1;
+  const outside = blueprint.cells.find((cell) => Math.abs(cell.x - door.x) > reach || Math.abs(cell.z - door.z) > reach);
+  return outside === undefined ? null : `"warehouse": cell (${outside.x},${outside.y},${outside.z}) leaves the warehouse plot: at most ${reach} blocks from the door.`;
+}
 
 /** The blueprint a file's layers write: `layers[y][z][x]`, `.` and a space are no cell, any other character is a `key` entry. */
 function blueprintOfLayers(file: string, data: TemplateFile): Blueprint {
@@ -172,7 +192,7 @@ function parseTemplateFile(file: string, text: string): Template {
   // Before the blueprint: a wall with no door and no anchor would fail the blueprint's one-door rule first.
   if (structure === "wall" && data.anchor === undefined) throw invalid(file, WALL_NEEDS_ANCHOR);
   const blueprint = blueprintOfLayers(file, data);
-  const entryIssue = ENTRY_RULES[structure](blueprint, data);
+  const entryIssue = ENTRY_RULES[structure](blueprint, data) ?? warehouseProblem(blueprint, data);
   if (entryIssue !== null) throw invalid(file, entryIssue);
   const problems = validateBlueprint(blueprint, data.palette, data.variants ?? {});
   if (problems.length > 0) throw invalid(file, problems.join(" "));
@@ -184,6 +204,7 @@ function parseTemplateFile(file: string, text: string): Template {
     ...(data.stages !== undefined && { stages: data.stages }),
     ...(data.classic !== undefined && { classic: data.classic }),
     ...(data.starter !== undefined && { starter: data.starter }),
+    ...(data.warehouse !== undefined && { warehouse: data.warehouse }),
   };
 }
 
@@ -236,27 +257,38 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * itself); without it a build far from the house would start a new one there. A record with no template known (recall
  * drops those) can only be given up. `again`: the choices of a first step the house has no record of yet (`own` when
  * true, else `for` when given, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
- * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
+ * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them. `as` (the
+ * record's, else `again`'s) is carried instead of any owner: only a step with it resumes a house built "as" something.
  */
-export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number }; readonly facing?: Facing } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
+export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly as?: BuildAs; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number }; readonly facing?: Facing } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
   const template = house.template === undefined ? templateOfKind(house.kind, templates) : (templateFor(house.template, templates) ?? { id: house.template, structure: "house" as const });
   const { x, y, z } = house.site.door;
   if (template === undefined) return '{"skill":"abandon_house"}';
   const id = template.id;
+  const site = again.unnamed === true ? "" : `,"x":${x},"y":${y},"z":${z}`;
   // A wall's repeat says so: with no `structure` the step parses as a house and the template is refused (a record names no more than its template).
   const structure = template.structure === "house" ? "" : `,"structure":"${template.structure}"`;
-  // One owner part: the schema refuses "own":true with "for".
-  const owner = again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
+  // One owner part: the schema refuses "own":true with "for", and both with "as" (its builder is the owner).
+  const as = house.as ?? again.as;
+  const owner = as !== undefined ? `,"as":"${as}"` : again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
   const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
   // The side the structure faces: the step's own when it gave one, else a wall's site (no player side to fall back on); a house keeps choosing its own.
   const side = again.facing ?? (template.structure === "house" ? undefined : house.site.facing);
   const facing = side === undefined ? "" : `,"facing":"${side}"`;
   const claims = again.ignoreClaims === true ? ',"ignore_claims":true' : "";
-  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}${claims}}`;
+  return `{"skill":"build"${structure},"template":"${id}"${site}${facing}${owner}${materials}${claims}}${again.unnamed === true ? " (add no coordinates)" : ""}`;
 }
+
+/** What a house is built for when it is neither a home nor the asker's: the village warehouse, or a free house for a newcomer. */
+export const BUILD_AS = ["warehouse", "free"] as const;
+export type BuildAs = (typeof BUILD_AS)[number];
+/** What a sentence sending the model to build at some coordinates adds for a house built "as" something; "" for any other. */
+export const asClause = (as: BuildAs | undefined): string => (as === undefined ? "" : ` and "as":"${as}"`);
 
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */
 export interface FirstStepChoices {
+  /** What the house is built as; a resumed house's step carries it too ({@link resumeStep}). */
+  readonly as?: BuildAs;
   /** The side the step asked the structure to face, so a repeat with no record keeps it. */
   readonly facing?: Facing;
   readonly own?: boolean;
@@ -266,11 +298,18 @@ export interface FirstStepChoices {
   readonly materials?: Materials;
   /** The step set others' claims aside: a repeat without it would be refused for them. */
   readonly ignoreClaims?: boolean;
+  /** Code chose the door of a house not yet begun and the site rule does not accept it: no result names its coordinates (`choicesToTell`). */
+  readonly unnamed?: true;
 }
 
 /** The templates that are no starter, in map order: what the catalogue, the family list and the walks of the house files read. */
 export function nonStarters(templates: ReadonlyMap<string, Template>): Template[] {
   return [...templates.values()].filter((template) => template.starter !== true);
+}
+
+/** The warehouse designs of `templates`, in map order: what a village builds its shared warehouse from. */
+export function warehousesOf(templates: ReadonlyMap<string, Template>): Template[] {
+  return nonStarters(templates).filter((template) => template.warehouse === true);
 }
 
 /** The starter of `family`; with none for that family, the first starter by id. Undefined when no file is a starter. */
@@ -279,9 +318,9 @@ export function starterFor(family: string, templates: ReadonlyMap<string, Templa
   return starters.find((template) => template.family === family) ?? starters[0];
 }
 
-/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall and a starter are none of them. */
+/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall, a starter and a warehouse design are none of them. */
 export function housesOf(templates: ReadonlyMap<string, Template>): Template[] {
-  return nonStarters(templates).filter((template) => template.structure === "house");
+  return nonStarters(templates).filter((template) => template.structure === "house" && template.warehouse !== true);
 }
 
 /** The families of `templates`' houses, sorted. */

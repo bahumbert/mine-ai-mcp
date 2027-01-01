@@ -2,6 +2,7 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import { billOfMaterials, cellsCountedOnce, isHandDoor, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
+import { readHouse } from "../building/house-read.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
@@ -15,7 +16,7 @@ import { areaKey, type ItemCount, type NearbyPlayer, type Position } from "../ru
 import { NO_KEEP } from "../walk-keep.ts";
 import { houseScaffoldReserveFrom } from "../walks.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, bodyRefusalDetail, endedForWantOfRoute, entityRefusedCells, onlyRefused, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
+import { auditSuffix, bodyRefusalDetail, coveredLeft, endedForWantOfRoute, entityRefusedCells, onlyRefused, refusedCells, sameCell, wantsFooting, type Cell, type CoveredLeft } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 export const DOORS_TAG = "doors";
@@ -62,15 +63,19 @@ interface PartsOptions {
 }
 
 /**
- * One part's `build_structure` call with `reserve` as `reserve_items` (the scaffold a later stage stands on). A call with a
- * reserve that ends for want of a route is sent once more without it: the stage goes on, and the next stage's check says what is short.
+ * One part's `build_structure` call with `reserve` as `reserve_items`: blocks its routes may not spend as scaffold (those a
+ * later stage stands on, those a wall part still takes). A call with a reserve that ends for want of a route is sent once
+ * more without it: the build goes on, and its next check says what is short. Shared by the house and the village wall.
  */
-async function sendPart(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string): Promise<ActOutcome> {
+export async function sendPart(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string): Promise<ActOutcome> {
   const act = (call: Record<string, unknown>) => context.body.act("build_structure", call, why, { signal: context.signal });
   if (reserve.length === 0) return act(input);
   const outcome = await act({ ...input, reserve_items: reserve });
   return outcome.status !== "succeeded" && !context.signal.aborted && endedForWantOfRoute(outcome.error, outcome.result) ? act(input) : outcome;
 }
+
+/** The covered cells a step's answer names, as the runtime names a few per reason. */
+const NAMED_COVERED = 4;
 
 /** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
 const SPARE_CHEST_REACH = 16;
@@ -144,54 +149,99 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   // A resumed house is checked again from its first part: `build_structure` skips the cells already right, and anything
   // dug out since (the doorstep under the door, by the gathering next to it: live 2026-10-01) is put back. The second
   // pass is the final check: anything a later part disturbed is put back before the house counts as built.
+  // A part that left only covered cells does not stop the others: the step names those cells once, at its end.
+  const covered = new Map<number, CoveredLeft>();
   for (let index = 0; index < sent.length * 2; index += 1) {
     const partIndex = index % plan.batches.length;
     if (!inPasses(index)) continue;
-    const blocks = (sent[partIndex] ?? []).map(({ x, y, z, block, facing, half, axis }) => ({
-      x, y, z, block_name: block,
-      ...(facing !== undefined && { facing }),
-      ...(half !== undefined && { half }),
-      ...(axis !== undefined && { axis }),
-    }));
-    if (blocks.length === 0) continue;
+    const cells = sent[partIndex] ?? [];
+    if (cells.length === 0) continue;
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
     context.progress?.(auditing ? `checking every block of ${options.told ?? what} is right` : `building ${options.told ?? what}, ${part}`);
     // A bill block is spare to climb with when the bot carries what this part and the later ones place of it and, on top,
     // this part's climb (one at least): climbing does not eat what the house still needs. The final check counts as the last part.
     const toPlace = new Map(billOfMaterials(cellsCountedOnce(sent).slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));
-    const stock = Math.max(climbStock(sent[partIndex] ?? [], plan.site.door.y), 1);
+    const stock = Math.max(climbStock(cells, plan.site.door.y), 1);
     const withheld = await options.release?.(new Map([...toPlace].map(([block, count]) => [block, count + stock])));
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
     // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
     const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }), ...(options.region !== undefined && { keep_region: options.region }) };
-    const outcome = await recordingThrows(index, () => sendPart(context, input, auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
+    const outcome = await recordingThrows(index, () => sendPart(context, partInput(cells, keep, options.region), auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
+    const buried = outcome.status === "succeeded" ? null : coveredLeft(outcome.result);
+    // Covered cells that nobody sees are as good as built (`readHouse`): the part stands.
+    const stands = outcome.status === "succeeded" || (buried !== null && ((await recordingThrows(index, () => readHouse(context.runtime, cells)))?.unseen.length ?? 0) >= buried.count);
     if (context.signal.aborted) {
       // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
-      options.leave(Math.min(outcome.status === "succeeded" ? index + 1 : index, plan.batches.length - 1));
+      options.leave(Math.min(stands ? index + 1 : index, plan.batches.length - 1));
       return { status: "stopped" };
     }
-    if (outcome.status !== "succeeded") {
-      const lost = await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
-      if (lost.status === "remade" && lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
-      if (lost.status === "remade") {
-        index -= 1;
+    if (!stands) {
+      if (buried !== null) {
+        covered.set(partIndex, buried);
         continue;
       }
-      if (lost.status === "stopped" || context.signal.aborted) {
-        options.leave(Math.min(index, plan.batches.length - 1));
-        return { status: "stopped" };
-      }
-      const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
-      // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
-      // stopped it (the body is then no more than a cell in the audit).
-      const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
-      return endFailedPart(context, what, options, { outcome, part, resumeAt: Math.min(index, plan.batches.length - 1), why, blocked, climb: { plan, withheld, toPlace } });
+      const end = await partStopped(context, what, options, { toolLosses, outcome, part, partIndex, resumeAt: Math.min(index, plan.batches.length - 1), climb: { plan, withheld, toPlace } });
+      if (end !== "again") return end;
+      index -= 1;
+      continue;
     }
-    options.settled?.(Math.min(index + 1, plan.batches.length));
+    // The final check of a part finds it whole: a later part's digs opened what it had left.
+    covered.delete(partIndex);
+    if (covered.size === 0) options.settled?.(Math.min(index + 1, plan.batches.length));
   }
-  return null;
+  return covered.size === 0 ? null : endCovered(what, options, covered);
+}
+
+/** A part that did not succeed, as {@link partStopped} reads it: `resumeAt` is the part the record is left at, `climb` what the climb clause reads. */
+interface StoppedPart {
+  readonly toolLosses: ToolLosses;
+  readonly outcome: ActOutcome;
+  readonly part: string;
+  readonly partIndex: number;
+  readonly resumeAt: number;
+  readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> };
+}
+
+/** "again" once a tool the part lost is made again, so the part is sent once more; else the result that ends the step. */
+async function partStopped(context: SkillContext, what: string, options: PartsOptions, { toolLosses, outcome, part, partIndex, resumeAt, climb }: StoppedPart): Promise<SkillResult | "again"> {
+  const lost = await toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, climb.plan, partIndex, options.reserved) }, means: true }) }).catch((error: unknown) => {
+    options.leave(resumeAt);
+    throw error;
+  });
+  if (lost.status === "remade") {
+    if (lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
+    return "again";
+  }
+  if (lost.status === "stopped" || context.signal.aborted) {
+    options.leave(resumeAt);
+    return { status: "stopped" };
+  }
+  const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
+  // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
+  // stopped it (the body is then no more than a cell in the audit).
+  const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
+  return endFailedPart(context, what, options, { outcome, part, resumeAt, why, blocked, climb });
+}
+
+/** One part's `build_structure` input: its cells, and what its routes keep. */
+function partInput(cells: readonly WorldCell[], keep: readonly Position[], region: number | undefined): Record<string, unknown> {
+  const blocks = cells.map(({ x, y, z, block, facing, half, axis }) => ({
+    x, y, z, block_name: block,
+    ...(facing !== undefined && { facing }),
+    ...(half !== undefined && { half }),
+    ...(axis !== undefined && { axis }),
+  }));
+  return { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }), ...(region !== undefined && { keep_region: region }) };
+}
+
+/** The end of parts that left covered cells: the house is left at the first of them, and the cells are named once. */
+function endCovered(what: string, options: PartsOptions, covered: ReadonlyMap<number, CoveredLeft>): SkillResult {
+  options.leave(Math.min(...covered.keys()));
+  const left = [...covered.values()];
+  const count = left.reduce((sum, part) => sum + part.count, 0);
+  const named = left.flatMap((part) => part.named).slice(0, NAMED_COVERED).map(({ x, y, z }) => `${x} ${y} ${z}`).join(", ");
+  return { status: "failed", detail: `${what}: ${count} cells are left as they are, each with a full block on all six sides, so no place shows a face to dig at (at ${named}); go on with other work: this step sent again leaves them while the blocks round them stand` };
 }
 
 /** A planned cell as the climb reads it. */

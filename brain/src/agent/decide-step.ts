@@ -3,11 +3,25 @@ import { ModelUnavailable } from "../chat-model.ts";
 import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { withoutMinedHad } from "../relations/chat-trade.ts";
+import type { ChestAsks } from "../relations/chest-asks.ts";
+import { carriedOf } from "../relations/items.ts";
 import { swapMeant } from "../relations/order-refusal.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
+import { freeHouseRoom, warehouseRoom } from "../village/village-site.ts";
+import { freeSignLine } from "../village/free-signs.ts";
+import { readClaimFacts } from "../village/claim-facts.ts";
+import { villageMoveLines } from "../village/move-lines.ts";
+import type { VillageMoveState } from "../village/move.ts";
+import { claimNeedsVote, claimOffered } from "../village/offer.ts";
+import { readUsableNoChest, storeInput, type NoChest } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { keptBehind } from "../skills/unfinished-note.ts";
+import { canUseChestOffer, canUsePutOffer, chestAskableFor, chestFactsFor, chestLeftFor, chestOfferFor } from "./goal-input.ts";
+import { oldHouseToEmpty } from "./house-opportunities.ts";
 import { madeSoFar } from "./made-so-far.ts";
 import { askOrderCheck, orderCheckDue, partLeft } from "./order-end.ts";
 import type { WorkCall } from "./work-call.ts";
@@ -25,6 +39,10 @@ export interface DecideStepHost {
   readonly memory: AgentMemory;
   readonly relations: AgentRelations | null;
   readonly failedSteps: FailedSteps;
+  /** Its village agreement, whose pending move the work prompt names (`village/move.ts`); null or absent: none. */
+  readonly villageMove?: VillageMoveState | null;
+  /** Its side of the chest board, whose lines the work prompt shows (`relations/chest-lines.ts`); null or absent: none. */
+  readonly chests?: ChestAsks | null;
   settled(): Promise<void>;
   /** A night or bedtime question is open: its answer decides first, so no call is made. */
   questionOpen(): boolean;
@@ -38,6 +56,85 @@ export interface DecideStepHost {
   runSignal(): AbortSignal;
   resetModelFailures(): void;
   finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void;
+}
+
+/**
+ * The work input's village: the places for the house while a move is to be made, for the warehouse and for a free house
+ * while building each is offered, the warehouse it may store in, and whether the old house's land is left to empty; no
+ * field with nothing to show.
+ */
+export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[], noChest: NoChest | null = null): Pick<WorkInput, "villageMove" | "villageWarehouse" | "villageFree" | "sharedWarehouse" | "oldHouseDoor"> {
+  const { memory, options } = host;
+  const self = options.persona.username;
+  const villageMove = villageMoveLines(host.villageMove ?? undefined, {
+    areas: memory.areas, claims, self, dimension: snapshot.dimension,
+    position: snapshot.position, houses: ownHousesOf(memory.places, memory.home), unfinished: memory.building.unfinished,
+  });
+  const offered = host.villageMove?.warehouse?.offered() === true;
+  const room = { areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home };
+  const villageWarehouse = offered ? { room: warehouseRoom(room) } : undefined;
+  // One free house of its own at a time: the unfinished one is finished first.
+  const freeOffered = (host.villageMove?.freeHouses?.offered() ?? null) !== null && memory.building.unfinished?.as !== "free" && keptBehind(memory.building.unfinished, "free") === null;
+  const villageFree = freeOffered ? { room: freeHouseRoom(room) } : undefined;
+  const sharedWarehouse = storeInput(host.villageMove?.warehouse, { areas: memory.areas, dimension: snapshot.dimension, inventory: snapshot.inventory, noChest });
+  const oldHouseDoor = oldHouseToEmpty(memory, self, snapshot.dimension, host.villageMove?.haulNote?.());
+  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(villageFree !== undefined && { villageFree }), ...(sharedWarehouse !== undefined && { sharedWarehouse }), ...(oldHouseDoor !== undefined && { oldHouseDoor }) };
+}
+
+/** Whether the warehouse the bot may use holds no chest (`readUsableNoChest`), with the step for its bag. */
+function warehouseNoChest(host: DecideStepHost, snapshot: BotSnapshot): Promise<NoChest | null> {
+  const { memory, options: { runtime } } = host;
+  const { dimension, inventory, chestItem } = snapshot;
+  return readUsableNoChest(runtime, host.villageMove?.warehouse, { areas: memory.areas, dimension, inventory, chestItem, owed: host.relations?.trades.owed() ?? [] });
+}
+
+/**
+ * The work input's doors `claim_house` is offered for (`claimOffered`), whether one waits on a vote, the free signs' line
+ * and the result of a claim vote not told yet; no field with nothing.
+ */
+export async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse" | "claimVote" | "claimNews" | "freeSign">> {
+  const { memory, options: { persona, runtime, log } } = host;
+  const votes = host.villageMove?.claimVotes;
+  const facts = await readClaimFacts({
+    memory, self: persona.username, dimension: snapshot.dimension,
+    pendingMover: (host.villageMove?.pendingMove() ?? null) !== null,
+    query: (sql) => runtime.queryBotData(sql), world: runtime, log, ...(votes !== undefined && { votes: votes.facts() }),
+  });
+  const doors = claimOffered(facts);
+  const freeSign = freeSignLine(facts.freeSigns ?? []);
+  const claimNews = votes?.news();
+  return { ...(doors.length > 0 && { claimHouse: doors }), ...(claimNeedsVote(facts, doors) && { claimVote: true }), ...(claimNews !== undefined && { claimNews }), ...(freeSign !== undefined && { freeSign }) };
+}
+
+/**
+ * What the offer of this work call is made of: what the running work's steps named and none carried, and, until the
+ * objective's first done step, what its goal offer named (a failed ask can so be tried again), while no more of it is
+ * carried than when the work began (the offer also names an item partly carried); a mined block is had by its drop.
+ */
+function offerLacks(work: Work, running: readonly string[], inventory: BotSnapshot["inventory"]): string[] {
+  const kept = work.doneSteps === 0 ? (work.objective.offerLacked ?? []).filter((item) => carriedOf(inventory, item) <= (work.start?.carried.get(item) ?? 0)) : [];
+  return withoutMinedHad(new Set([...running, ...kept]), work.mined, inventory);
+}
+
+/**
+ * The work input's chest lines: the offer for what the work lacks, that of room after a store that found none, what is lent,
+ * how the asks stand and what can be asked back. An order with no offer of goods says whom it can ask.
+ */
+async function chestInput(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<Pick<WorkInput, "chestLines">> {
+  const { chests } = host;
+  if (!chests) return {};
+  const { persona, runtime } = host.options;
+  const source = { chests, runtime, self: persona.username, memory: host.memory };
+  const borrows = canUseChestOffer(persona);
+  const lacked = borrows ? offerLacks(work, chests.lacked(snapshot.inventory), snapshot.inventory) : [];
+  const facts = chestFactsFor(source, snapshot);
+  const offer = await chestOfferFor(source, snapshot, lacked, "take", facts);
+  const putOffer = work.noRoom === true && canUsePutOffer(persona) ? await chestOfferFor(source, snapshot, [], "put", facts) : undefined;
+  const left = borrows ? await chestLeftFor(source, snapshot, facts) : undefined;
+  const lines = await chests.lines(offer, putOffer);
+  // "ask Ayla for it" lacks nothing a fetch failed on: the step is in reach from an order's first call (live 2026-12-28).
+  const askable = borrows && lines.offer === undefined && work.objective.requester !== null ? await chestAskableFor(source, snapshot, facts) : undefined;
+  return { chestLines: { ...lines, ...(askable !== undefined && { askable }), ...(left !== undefined && { left }) } };
 }
 
 /**
@@ -64,12 +161,15 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
     const tradeHint = work.hint === null ? undefined : { names: work.hint.names, next: work.hint.next };
-    const decision = await mind.next({ persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) }, signal);
+    const input = { persona, objective: work.objective, tradeHint, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims, await warehouseNoChest(host, snapshot)), ...await claimInput(host, snapshot), ...await chestInput(host, work, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, partLeft: partLeft(work), situation: await host.laterInput(work, snapshot) };
+    const decision = await mind.next(input, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();
     // Only the very next answer after a step hint may read a walk as its trade.
     if (work.hint !== null) work.hint.next = false;
+    // Told once: a situation event leaves it out of the call, and it waits for the next one without.
+    if (input.claimNews !== undefined && input.situation === undefined) host.villageMove?.claimVotes?.told(input.claimNews);
     work.badReplies = 0;
     work.sentBacks = 0;
     host.resetModelFailures();

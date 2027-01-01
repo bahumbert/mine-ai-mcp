@@ -1,4 +1,4 @@
-// The ref'd real-timer guard of `test-timer-leak.ts`: each case is a child `bun test` of one fixture file, run with the guard
+// The real-timer guard of `test-timer-leak.ts`: each case is a child `bun test` of one fixture file, run with the guard
 // as a preload, and its junit report is read for the verdict of each named case.
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -66,9 +66,16 @@ test("a case leaving a ref'd setTimeout of the limit minus 1 ms passes", () => {
   expect(caseOf(results, "below").passed).toBe(true);
 });
 
-test("a case whose limit timer is unref'd passes", () => {
+test("a case leaving an unref'd timer of the limit fails, naming the line", () => {
   const results = runFixture("unref.test.ts", `import { test } from "bun:test";\ntest("unref", () => { setTimeout(() => {}, ${LIMIT}).unref(); });\n`);
-  expect(caseOf(results, "unref").passed).toBe(true);
+  const leaked = caseOf(results, "unref");
+  expect(leaked.failed).toBe(true);
+  expect(leaked.body).toContain("unref.test.ts:2");
+});
+
+test("an unref'd timer of the limit minus 1 ms passes", () => {
+  const results = runFixture("unref-below.test.ts", `import { test } from "bun:test";\ntest("unref below", () => { setTimeout(() => {}, ${LIMIT - 1}).unref(); });\n`);
+  expect(caseOf(results, "unref below").passed).toBe(true);
 });
 
 test("a case that clears its limit timer inside the case passes", () => {

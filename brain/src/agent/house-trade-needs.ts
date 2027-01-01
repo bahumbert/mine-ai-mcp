@@ -7,6 +7,7 @@ import { placeKnown, tradeWorth, wayOf, type TradeWorthInput, type Way } from ".
 import type { HouseNeed } from "../relations/trading.ts";
 import type { BotSnapshot, ItemCount } from "../runtime-client.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { withoutWarehouseChests } from "../chest-facts.ts";
 import { HOME_CHEST_REACH } from "./agent-memory.ts";
 import { insideHome } from "./home-view.ts";
 import type { OpportunitySource } from "./house-opportunities.ts";
@@ -73,7 +74,9 @@ async function homeChestItems(source: OpportunitySource, snapshot: BotSnapshot):
   const home = source.memory.home;
   if (home === null || !sameDimension(home.dimension, snapshot.dimension)) return new Set();
   try {
-    const chests = await source.runtime.knownContainers(source.self, home.door, HOME_CHEST_REACH, home.dimension);
+    // A village warehouse's chest is every member's, not a store of the home it stands in.
+    const known = await source.runtime.knownContainers(source.self, home.door, HOME_CHEST_REACH, home.dimension);
+    const chests = await withoutWarehouseChests(source.runtime, known, home.dimension);
     return new Set(chests.filter((chest) => insideHome(home, chest)).flatMap((chest) => (chest.items ?? []).map((entry) => entry.item)));
   } catch (error) {
     source.log(`could not read the chests of your home: ${String(error)}`);

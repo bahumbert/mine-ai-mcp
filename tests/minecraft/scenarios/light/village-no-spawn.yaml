@@ -1,0 +1,61 @@
+template: ../../templates/hostile-night.yaml
+
+name: village-no-spawn
+tags: [acceptance, exclusive]
+description: >-
+  Plan 2026-12-23-collab-s5-walls, Task 3, the lit arm: two adjacent 21 by 21 village plots, plot A with a tilled
+  9 by 9 field and plot B one block higher across a one-block step; every other loaded surface is a bottom slab, which
+  no hostile spawns on. Midnight, the daylight cycle stopped, normal difficulty, mob spawning on for the sample; the
+  actor stands 46 blocks west of the plots, on slabs. The torches planLight gives for both plots are placed first (the
+  driver computes them). The sample passes when no hostile first seen inside a plot was spawned there. The control
+  is the unlit arm (`village-no-spawn-unlit.yaml`, the same scene with no torch), which must show a spawn in the same
+  sample length. A torch the server does not place ends the scene failed, so it never passes on a missing light.
+  A spawn is judged by the client's first sighting of a hostile: a hostile seen first elsewhere is not counted.
+  The reading's sampleAgeTicks is the world-age window actually waited (about 80 for the 60 asked: the time packets
+  come in 20-tick steps).
+
+# The surfaces the spawn check reads: every loaded surface within the spawn range of the actor (8 chunks), bottom
+# slabs but the plots. Fills are at most 32768 blocks each.
+setup:
+  - "difficulty normal"
+  - "setworldspawn -46 -60 10"
+  # The chunks of the whole slab area are forced first: a fill on a chunk not loaded at setup fails ("That position is
+  # not loaded", run of 2026-12-23). The actor's view keeps them loaded for the sample; the farm scene
+  # (scenarios/farm/crops-grow-near-a-player.yaml) pins its chunks with the same forceload.
+  - "forceload add -176 -128 -57 143"
+  - "forceload add -56 -128 95 143"
+  - "fill -176 -61 -128 -57 -61 143 stone_slab[type=bottom]"
+  - "fill -56 -61 -128 63 -61 143 stone_slab[type=bottom]"
+  - "fill 64 -61 -128 95 -61 143 stone_slab[type=bottom]"
+  # Plot A: grass, one 9 by 9 farmland field at its centre.
+  - "fill 0 -61 0 20 -61 20 grass_block"
+  - "fill 6 -61 6 14 -61 14 farmland[moisture=7]"
+  # Plot B: one block higher than A, dirt under its grass.
+  - "fill 21 -61 0 41 -61 20 dirt"
+  - "fill 21 -60 0 41 -60 20 grass_block"
+
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill 0 -60 0 41 -40 20 air"
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/village-no-spawn.ts
+
+players:
+  - name: Actor
+    pos: [-45.5, -60, 10.5]
+    op: true
+
+params:
+  lit: true
+  sampleTicks: 60
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+
+name: boat-launch-sign
+tags: [regression]
+description: >-
+  Plan 2026-12-23-collab-s2a-chests Task 3b: a boat launch whose feet cell is another owner's standing sign. The
+  rower stands in the sign's cell, his door stands beside it on the land side. The launch must not dig the sign (a
+  plant-clear used to dig any non-solid block at the feet); the sign still stands with its line and the actor reaches the
+  far land (the step accepts any result of the navigate, the goal `reach` does not). The actor is the one player (a
+  non-Actor player is a spectator and cannot place a boat).
+
+reset:
+  - "fill -4 -60 -4 4 -58 4 air"
+
+geometry:
+  # A sea three deep and 40 long from the bot's shore (x 0) to the far land (x 41), level with the water.
+  - fill: { block: water, from: [ 1, -63, -40 ], to: [ 40, -61, 40 ] }
+
+setup:
+  - "setblock 0 -60 0 oak_sign[rotation=0]{front_text:{messages:['\"Theo\"','\"\"','\"\"','\"\"']}}"
+  - "setblock -1 -60 0 oak_door[facing=east,half=lower]"
+  - "setblock -1 -59 0 oak_door[facing=east,half=upper]"
+
+players:
+  - name: Actor
+    pos: [ 0.5, -60, 0.5 ]
+    inventory:
+      - item: oak_boat
+        count: 1
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+
+params:
+  steps:
+    - { check: signLines, at: { x: 0, y: -60, z: 0 }, front: [Theo, "", "", ""] }
+    - { check: claim, sign: { x: 0, y: -60, z: 0 }, owner: Theo, kind: area, min: { x: -9, y: -69, z: -9 }, max: { x: 9, y: -51, z: 9 } }
+    - call: navigate
+      input: { x: 60, y: -60, z: 0, range: 2 }
+      expect:
+        anyOf:
+          - { status: succeeded }
+          - { status: partial }
+          - { status: failed }
+    - { check: signLines, at: { x: 0, y: -60, z: 0 }, front: [Theo, "", "", ""] }
+
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion }
+    - { kind: blockAt, block: oak_sign, pos: [ 0, -60, 0 ] }
+    - { kind: reach, who: Actor, pos: [ 60.5, -60, 0.5 ], radius: 3.0 }

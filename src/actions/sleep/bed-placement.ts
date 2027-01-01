@@ -215,7 +215,7 @@ export function describeBedMisses(misses: Record<BedPlacementMiss, number>, away
 function noFootprintError(search: BedSearch, radius: number, action: string, awayTier: boolean): string {
   const where = awayTier
     ? `outside other owners' regions`
-    : `inside a safe zone (a protected region you may build in, not your own farm or pen plot)`;
+    : `inside a safe zone (a protected region you may build in, not your own farm, pen or warehouse plot)`;
   return (
     `No nearby supported 2-block flat ground found to place a bed (of ${search.origins} footprints within ${radius} blocks ` +
     `along each axis and 1 up or down: ${describeBedMisses(search.misses, awayTier)}): go_to two dry clear cells side by side on ` +
@@ -303,7 +303,7 @@ export async function placeCarriedBed(
 
   const where = awayTier
     ? `outside other owners' regions`
-    : `a safe zone: a protected region you may build in, not your own farm or pen plot; or a closed pocket`;
+    : `a safe zone: a protected region you may build in, not your own farm, pen or warehouse plot; or a closed pocket`;
   return {
     kind: "failed",
     reason: "placement_failed",

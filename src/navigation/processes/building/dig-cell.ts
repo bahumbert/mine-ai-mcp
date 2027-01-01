@@ -5,6 +5,7 @@ import type { RefusalCause } from "../../../world/index.js";
 import type { MovementPolicy } from "../../index.js";
 import type { BuildCell } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
+import { digWatchingFall } from "./hurting-falls.js";
 
 /**
  * Break what blocks a cell. A reflex that aborts the attempt after the block came out still gets the dig counted
@@ -27,8 +28,14 @@ export async function digCell(
   const refuse = (reason: string, cause: RefusalCause) =>
     targeting.refuse(target, `${holds} there could not be cleared: ${reason}`, cause);
   try {
-    const dug = await request.breakInPlace({ movements, position: target.position, signal });
-    if (dug.status !== "broken") refuse(dug.reason, dug.cause === "policy" ? "policy" : "placement");
+    const dug = await digWatchingFall(bot, target.position, signal, (watched) => request.breakInPlace({ movements, position: target.position, signal: watched }));
+    if (dug === null) {
+      // Cut for its fall, not given up on: the next look judges the cell by the health that is left.
+      if (changed()) targeting.progress.dug += 1;
+    } else if (dug.status !== "broken") {
+      targeting.progress.unconfirmed.note(dug.reason, targeting.progress.dug + targeting.progress.placed);
+      refuse(dug.reason, dug.cause === "policy" ? "policy" : "placement");
+    }
     // `broken` is credited only for a change seen: a break that cleared nothing would be dug again for ever (run 54).
     else if (changed()) targeting.progress.dug += 1;
     else refuse("the dig left it in place", "placement");

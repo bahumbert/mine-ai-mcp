@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
-import type { HomeRecord } from "./mind.ts";
+import { recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes, staleWallBuiltNotes, wallBuiltNotesQuery, wallCellsQuery } from "./apart-notes.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, sameHerdSpot, staleActivityNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
+import { QUERY_BOT_DATA_MAX_RESULT_BYTES } from "../../src/bot-data/query-result.ts";
+import { WALL_BUILT_MAX_CELLS } from "./village/notes.ts";
+import type { HomeRecord, KnownPlace } from "./mind.ts";
+import { visitHouses } from "./agent/claim-visit.ts";
+import type { Position } from "./runtime-client.ts";
+import { contextFor } from "./skills/skill-fixtures.test.ts";
+import { FakeRuntime } from "./testing.ts";
 import { newRelation } from "./relations/record.ts";
 import type { Relation } from "./relations/types.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
@@ -29,6 +36,20 @@ test("recall keeps its own houses past newer places, at most eight places in all
   assert.deepEqual(places.map((place) => place.own === true ? place.house?.door.x : place.name), [0, 40, ...[3, 4, 5, 6, 7, 8].map((index) => `hut ${index}`)]);
 });
 
+// It is no own house, yet what tells the bot its own warehouse stands once no card does (`ownStandingWarehouse`).
+test("the warehouse it built is kept past newer places, in recall and through recallQuery", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const built = { name: "the shared warehouse of Ayla", detail: "door 0 64 2 facing north", house: { ...HOME.house, door: { x: 0, y: 64, z: 2 }, as: "warehouse" as const } };
+  const huts = Array.from({ length: 9 }, (_, index) => ({ name: `hut ${index}`, detail: "north" }));
+  const contexts = [built, ...huts].map((place) => memoryNote({ kind: "place", place }).context);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-28T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all()).map((row) => String(Object.values(row)[1]));
+  for (const read of [rows, contexts.toReversed()]) assert.equal(recall(read, LIMITS).places.filter((place) => place.house?.as === "warehouse").length, 1);
+});
+
 test("the home note comes back through recallQuery, past nine newer place notes", (t) => {
   const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
   const older = { ...HOME, name: "the old house" };
@@ -41,6 +62,174 @@ test("the home note comes back through recallQuery, past nine newer place notes"
   assert.match(recallQuery("Ayla", LIMITS), /brain memory: home /u);
   const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
   assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).home, HOME, "the second home is the latest one");
+});
+
+test("a village note says the pending move and comes back as data, the last one kept", () => {
+  const pending = { partner: "Ayla", role: "mover" as const, door: { x: 1, y: 64, z: 2 }, at: "2026-12-23T10:00:00.000Z" };
+  const { note, context } = memoryNote({ kind: "village", pending, refusedBy: null });
+  assert.match(note, /Ayla/u, "the partner is named in the sentence");
+  assert.deepEqual(recall([context], LIMITS).village, { pending, refusedBy: null });
+  const older = memoryNote({ kind: "village", pending: null, refusedBy: { partner: "Theo", at: "2026-12-23T09:00:00.000Z" } }).context;
+  assert.deepEqual(recall([context, older], LIMITS).village, { pending, refusedBy: null }, "the first row read is the latest");
+  assert.equal(recall([], LIMITS).village, null);
+});
+
+test("a village note keeps the numbers of a refusal by vote and the mark of a voted move; an older note without them recalls", () => {
+  const refusedBy = { partner: "Theo", at: "2026-12-23T09:00:00.000Z", yes: 1, no: 2 };
+  const pending = { partner: "Ayla", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z", voted: true as const };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending, refusedBy }).context], LIMITS).village, { pending, refusedBy });
+  const older = { partner: "Theo", at: "2026-12-23T09:00:00.000Z" };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending: null, refusedBy: older }).context], LIMITS).village, { pending: null, refusedBy: older });
+  const none = { ...older, yes: 0, no: 0 };
+  assert.deepEqual(recall([memoryNote({ kind: "village", pending: null, refusedBy: none }).context], LIMITS).village, { pending: null, refusedBy: none });
+  assert.equal(recall([memoryNote({ kind: "village", pending: null, refusedBy: { ...older, yes: -1, no: 0 } }).context], LIMITS).village, null, "a count below none is no village note");
+});
+
+test("the village note comes back through recallQuery, past nine newer place notes", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  const contexts = [memoryNote({ kind: "village", pending, refusedBy: null }).context, ...places];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).village, { pending, refusedBy: null });
+});
+
+test("the help and haul notes come back after a restart as data, the newest of each, past nine newer place notes; none: null (spec S2b D6, D8)", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const haul = { kind: "haul" as const, oldDoor: { x: 1, y: 64, z: 2 }, carried: [{ item: "bread", count: 3 }], released: { doors: [], centres: [] } };
+  const contexts = [
+    memoryNote({ kind: "help", covered: { mining: "Theo" } }).context,
+    memoryNote({ kind: "haul", oldDoor: null, carried: [], released: { doors: [], centres: [] } }).context,
+    memoryNote({ kind: "help", covered: { woodcutting: "Dirk" } }).context,
+    memoryNote(haul).context,
+    ...Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context),
+  ];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  const recalled = recall(rows.map((row) => String(Object.values(row)[1])), LIMITS);
+  assert.deepEqual(recalled.help, { kind: "help", covered: { woodcutting: "Dirk" } });
+  assert.deepEqual(recalled.haul, haul);
+  assert.deepEqual([recall([], LIMITS).help, recall([], LIMITS).haul], [null, null]);
+});
+
+// The store cuts a long answer from its end: every house of its own is read, so these notes are ordered before them.
+test("the pending move, its haul, a claim, the village's places and the house left unfinished are read before any house of its own, more houses than the answer holds included", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const pending = { partner: "Theo", role: "mover" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const single = [
+    memoryNote({ kind: "village", pending, refusedBy: null }),
+    memoryNote({ kind: "haul", oldDoor: { x: 1, y: 64, z: 2 }, carried: [], released: { doors: [], centres: [] } }),
+    memoryNote({ kind: "claim", claim: null }),
+    memoryNote({ kind: "village_places", warehouse: null }),
+    memoryNote({ kind: "unfinished_house", house: { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" }, part: 2 } }),
+  ].map((made) => made.context);
+  const houses = Array.from({ length: 120 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "built", own: true, house: { size: "small", style: "medieval", door: { x: index * 30, y: 64, z: 0 }, facing: "south", materials: {}, dimension: "overworld" } } }).context);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of [...single, ...houses]) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all()).map((row) => String(Object.values(row)[1]));
+  assert.deepEqual(rows.slice(0, single.length).sort(), [...single].sort());
+});
+
+const WAREHOUSE = { builder: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 15, y: 63, z: -6 }, max: { x: 27, y: 70, z: 6 }, facing: "south" as const, ready: true, template: "store", stock: [{ item: "oak_planks", count: 3 }], source: "told" as const };
+
+test("village_places: the warehouse note comes back as data with its template and stock; a null one clears it", () => {
+  const { note, context } = memoryNote({ kind: "village_places", warehouse: WAREHOUSE });
+  assert.match(note, /Dirk/u, "the builder is named in the sentence");
+  assert.deepEqual(recall([context], LIMITS).villagePlaces, WAREHOUSE);
+  const cleared = memoryNote({ kind: "village_places", warehouse: null }).context;
+  assert.equal(recall([cleared, context], LIMITS).villagePlaces, null, "the newest row read, a null one, clears the warehouse");
+  assert.deepEqual(recall([context, cleared], LIMITS).villagePlaces, WAREHOUSE, "the first row read is the latest");
+  assert.equal(recall([], LIMITS).villagePlaces, null);
+  const door = { x: 21, y: 64, z: 0 };
+  const gone = { ended: door, builder: "Dirk" };
+  const ended = memoryNote({ kind: "village_places", warehouse: null, ended: gone }).context;
+  assert.deepEqual(recall([ended, context], LIMITS).villageWarehouseEnded, [gone], "the warehouse that ended is still passed on after a restart, saved in the one slot of before");
+  assert.deepEqual(recall([context, ended], LIMITS).villageWarehouseEnded, [], "a newer note with no end holds none");
+  const both = [gone, { ended: door, builder: "Ayla" }];
+  const list = memoryNote({ kind: "village_places", warehouse: WAREHOUSE, warehouseEnded: both }).context;
+  assert.deepEqual(recall([list], LIMITS).villageWarehouseEnded, both, "every end comes back, beside the warehouse noted");
+});
+
+test("village_places: through recallQuery the newest note is read, a told warehouse over an older cleared one", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cleared = memoryNote({ kind: "village_places", warehouse: null }).context;
+  const told = memoryNote({ kind: "village_places", warehouse: WAREHOUSE }).context;
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, ?, 'overworld', 0, 64, 0, NULL)");
+    insert.run(cleared, "2026-12-23T00:00:00.000Z");
+    insert.run(told, "2026-12-24T00:00:00.000Z");
+    for (const context of places) insert.run(context, "2026-12-22T00:00:00.000Z");
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).villagePlaces, WAREHOUSE, "the newer told note is the one read");
+});
+
+test("a host's village note says the mover comes beside its land, a refusal names the partner without a move", () => {
+  const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const { note, context } = memoryNote({ kind: "village", pending, refusedBy: null });
+  assert.match(note, /they move beside my land/u, "the host's sentence is not the mover's");
+  assert.equal(recall([context.replace('"host"', '"guest"')], LIMITS).village, null, "an unknown role is no village note");
+  const refused = memoryNote({ kind: "village", pending: null, refusedBy: { partner: "Theo", at: "2026-12-23T09:00:00.000Z" } }).note;
+  assert.match(refused, /Theo/u);
+  assert.doesNotMatch(refused, /beside them/u, "a refused offer agreed no move");
+});
+
+test("a home that was moved to keeps its mark through the memory", () => {
+  const moved: HomeRecord = { ...HOME, moved: true };
+  const { context } = memoryNote({ kind: "home", home: moved });
+  assert.deepEqual(recall([context], LIMITS).home, moved);
+  assert.equal(recall([memoryNote({ kind: "home", home: HOME }).context], LIMITS).home?.moved, undefined, "a home never moved has no mark");
+});
+
+/** A place note of an own house at `door`. */
+function houseNote(door: Position, extra: Partial<NonNullable<KnownPlace["house"]>> = {}, detail = "built"): KnownPlace {
+  return { name: "the small medieval house you built", detail, own: true, house: { ...HOME.house, door, dimension: "overworld", ...extra } };
+}
+
+/** What the next brain recalls of these place notes, given newest first. */
+const recalledPlaces = (...places: readonly KnownPlace[]) => recall(places.map((place) => memoryNote({ kind: "place", place }).context), LIMITS).places;
+
+test("a house built for a village move keeps its mark through the memory, as a place and as the home", () => {
+  const place = houseNote({ x: 0, y: 64, z: 2 }, { forMove: true });
+  assert.deepEqual(recalledPlaces(place), [place]);
+  const home: HomeRecord = { ...HOME, house: { ...HOME.house, forMove: true } };
+  assert.deepEqual(recall([memoryNote({ kind: "home", home }).context], LIMITS).home, home);
+});
+
+test("two houses of one name at two doors are two places after a restart, and both are visited for their claim", () => {
+  const first = houseNote({ x: 0, y: 64, z: 2 });
+  const second = houseNote({ x: 40, y: 64, z: 2 });
+  const places = recalledPlaces(second, first);
+  assert.deepEqual(places, [first, second]);
+  assert.deepEqual(visitHouses(contextFor(new FakeRuntime(), { self: "Dirk" }), places).map((house) => house.door), [first.house!.door, second.house!.door]);
+});
+
+test("after a restart the newer of two notes counts: of one door for a house, of one name for any other place", () => {
+  const older = houseNote({ x: 0, y: 64, z: 2 });
+  const newer = houseNote({ x: 0, y: 64, z: 2 }, { dimension: "minecraft:overworld" }, "improved");
+  assert.deepEqual(recalledPlaces(newer, older), [newer], "one door, whichever way its dimension is written");
+  const field: KnownPlace = { name: "the field", detail: "north" };
+  assert.deepEqual(recalledPlaces({ ...field, detail: "south" }, field), [{ ...field, detail: "south" }]);
+});
+
+// What the code does now, no spec decides it: every house's note is told by its door, but only a house of the bot's own is kept past the newest places.
+test("two free houses of one name at two doors are two places after a restart, and once newer places fill the limit both are dropped where a house of its own stays (the join of main's own houses kept past the place limit and the collaboration track's free houses)", () => {
+  const free = (x: number): KnownPlace => ({ name: "the small medieval house you built, free for a newcomer", detail: "built", house: { ...HOME.house, door: { x, y: 64, z: 2 }, dimension: "overworld", as: "free", owner: "Dirk" } });
+  const [first, second, own] = [free(0), free(40), houseNote({ x: 80, y: 64, z: 2 })];
+  assert.deepEqual(recalledPlaces(second, first), [first, second]);
+  // The house of its own and 7 fields are the 8 places kept: both free houses are older than all of them.
+  const fields = Array.from({ length: LIMITS.places - 1 }, (_, index): KnownPlace => ({ name: `field ${index}`, detail: "" }));
+  assert.deepEqual(recalledPlaces(...fields.toReversed(), own, second, first), [own, ...fields]);
 });
 
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {
@@ -324,6 +513,16 @@ test("a shelter note says the hole in a sentence and in data, and never reaches 
   assert.doesNotMatch(recallQuery("Ayla", LIMITS), /shelter/u);
 });
 
+test("a village_unlit note says its spots in a sentence and in data, and never reaches the memory a prompt is built from (plan 2026-12-23-collab-s5-walls Task 2)", () => {
+  const memory = { kind: "village_unlit" as const, spots: [{ x: 4, y: 64, z: 2 }], noPlace: [{ x: 0, y: 64, z: 0 }, { x: 6, y: 64, z: 0 }], at: "2026-12-24T09:00:00.000Z" };
+  const { note, context } = memoryNote(memory);
+  assert.equal(note, "Unlit ground in my village: 1 spots for a torch, 2 points with no place for one.");
+  assert.equal(context, `brain memory: village_unlit ${JSON.stringify(memory)}`);
+  const recalled = recall([context], LIMITS);
+  assert.deepEqual([recalled.places, recalled.lately, recalled.farms, recalled.times, recalled.unfinished], [[], [], [], [], null]);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /village_unlit/u);
+});
+
 test("all but the newest shelter note are found to forget, whatever other notes lie between", () => {
   const row = (id: number, x: number) => [id, memoryNote({ kind: "shelter", hole: { x, y: 64, z: 0, depth: 3, roofed: true, at: "2026-11-07T21:04:00.000Z" } }).context] as const;
   const rows = [row(9, 3), [8, "not a memory"], row(7, 2), row(4, 1)];
@@ -338,6 +537,56 @@ test("a restart recalls the newest shelter note's hole; no note, or a broken new
   assert.deepEqual(recallShelter([[7, memoryNote({ kind: "shelter", hole }).context], [4, older]]), hole);
   assert.equal(recallShelter([]), null);
   assert.equal(recallShelter([[7, "brain memory: shelter {broken"], [4, older]]), null);
+});
+
+test("the most wall cells one note holds are read back beside the shelter from the real store, with no other memory cut", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cells = Array.from({ length: WALL_BUILT_MAX_CELLS }, (_, i) => ({ x: -29_000_000 + i, y: -64, z: -29_000_000, block: i % 2 === 0 ? "cobbled_deepslate" : "oak_fence_gate" }));
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  const older = memoryNote({ kind: "village_built", cells: cells.slice(0, 1) });
+  const newest = memoryNote({ kind: "village_built", cells });
+  assert.equal(newest.note, `I placed ${WALL_BUILT_MAX_CELLS} blocks of my village wall.`);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-25T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of [older.context, memoryNote({ kind: "shelter", hole }).context, newest.context]) insert.run(context);
+  });
+  const read = (sql: string) => data.transaction((database) => database.prepare(sql).all()).map((row) => Object.values(row) as (string | number)[]);
+  const rows = read(wallCellsQuery("Ayla"));
+  assert.equal(rows.length, 1, "the newest wall note alone");
+  assert.ok(Buffer.byteLength(JSON.stringify({ columns: ["note_id", "context"], rows, returnedRows: 1, truncated: false }), "utf8") <= QUERY_BOT_DATA_MAX_RESULT_BYTES);
+  assert.deepEqual(recallShelter(read(shelterNotesQuery("Ayla"))), hole);
+  const byCell = (a: { x: number }, b: { x: number }) => a.x - b.x;
+  assert.deepEqual([...recallWallBuilt(rows)].sort(byCell), cells);
+  assert.deepEqual(recallWallBuilt([]), []);
+  assert.deepEqual(recallWallBuilt([[1, "brain memory: village_built {broken"]]), []);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /village_built/u, "a long note never cuts the other memories short");
+});
+
+test("this bot's wall-cells notes are listed by id from the real store, however long, and all but the newest are found to forget", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cells = Array.from({ length: WALL_BUILT_MAX_CELLS }, (_, i) => ({ x: -29_000_000 + i, y: -64, z: -29_000_000, block: "cobbled_deepslate" }));
+  const built = memoryNote({ kind: "village_built", cells }).context;
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES (?, 'memory', ?, '2026-12-25T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    insert.run("Ayla", built);
+    insert.run("Ayla", memoryNote({ kind: "combat_stance", name: "balanced" }).context);
+    insert.run("Theo", built);
+    insert.run("Ayla", built);
+    insert.run("Ayla", built);
+  });
+  const rows = data.transaction((database) => database.prepare(wallBuiltNotesQuery("Ayla")).all()).map((row) => Object.values(row) as (string | number)[]);
+  assert.deepEqual(rows.map((row) => row[0]), [5, 4, 1]);
+  // Every row is in the answer: the store's cap drops whole rows past it, and three of these notes are over it.
+  assert.ok(Buffer.byteLength(JSON.stringify(rows), "utf8") < 1024);
+  assert.deepEqual(staleWallBuiltNotes(rows), [4, 1]);
+});
+
+test("no or one wall-cells note leaves nothing to forget, and a row of another kind is never listed", () => {
+  const built = memoryNote({ kind: "village_built", cells: [{ x: 0, y: 64, z: 0, block: "cobblestone" }] }).context;
+  const other = memoryNote({ kind: "combat_stance", name: "balanced" }).context;
+  assert.deepEqual(staleWallBuiltNotes([]), []);
+  assert.deepEqual(staleWallBuiltNotes([[3, other], [2, built]]), []);
+  assert.deepEqual(staleWallBuiltNotes([[3, built], [2, other], [1, built]]), [1]);
 });
 
 test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {
@@ -452,4 +701,24 @@ test("a two-gate pen note reads back with gates 2, an old note reads gates absen
   assert.equal(recall([note(PEN)], LIMITS).pens[0]?.gates, undefined, "an old note has no gates");
   assert.match(memoryNote({ kind: "pen", pen: TWO }).note, /size 3 pen, two gates from 0 64 -1 facing north, is built/u);
   assert.match(memoryNote({ kind: "pen", pen: { ...TWO, state: "building" } }).note, /is being built/u);
+});
+
+test("a restart reads back a remembered free house as free, and the places note's free houses and ends (plan collab-s3-warehouse T10)", () => {
+  const door = { x: 1, y: 64, z: 2 };
+  const place = { name: "a free house", detail: "a house", house: { size: "small" as const, style: "medieval", door, facing: "north" as const, materials: {}, owner: "Ayla", dimension: "overworld", as: "free" as const } };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place }).context], LIMITS).places, [place]);
+  const house = { builder: "Ayla", door, facing: "north" as const, min: door, max: door, template: "medieval-small", size: "small" as const, style: "medieval", materials: { roof: "oak_planks" }, shapes: { roof: { stairs: "oak_stairs" } }, plainRoles: ["wall" as const], dimension: "overworld" };
+  const free = { houses: [house], ended: [{ ended: { x: 9, y: 64, z: 9 }, builder: "Theo" }] };
+  const written = memoryNote({ kind: "village_places", warehouse: null, free: free.houses, freeEnded: free.ended });
+  assert.deepEqual(recall([written.context], LIMITS).villageFree, free);
+  assert.match(written.note, /I know of 1 free house: Ayla's at x=1 y=64 z=2/u);
+  assert.deepEqual(recall([], LIMITS).villageFree, { houses: [], ended: [] });
+});
+
+test("an unfinished house keeps its \"as\", and the note it replaced keeps its own, through a restart (plan collab-s3-warehouse T4)", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const home = { kind: "small medieval house", site, part: 1 };
+  for (const house of [{ ...home, as: "warehouse" as const, previous: { ...home, as: "free" as const } }, { ...home, as: "free" as const, previous: home }, home]) {
+    assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house }).context], LIMITS).unfinished, house);
+  }
 });

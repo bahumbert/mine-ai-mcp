@@ -587,3 +587,4 @@ test("a chest the bot placed and found gone is forgotten as a placed container t
   assert.equal(result.status, "failed");
   assert.deepEqual(data.read("SELECT container_key FROM placed_containers"), [{ container_key: "overworld|5|64|5" }]);
 });
+

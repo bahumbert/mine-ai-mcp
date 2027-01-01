@@ -2,6 +2,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import type { ChatModel, ChatReply, ChatTurn, CompleteOptions, ModelLane } from "./chat-model.ts";
 import { chatSlotsRefusal } from "./model-lanes.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
+import { armTimeout } from "./wall-timers.ts";
 
 /** Where the brain tells the monitor how busy the model is, next to the bots' folders (monitor "Model queue" panel). */
 export const MODEL_QUEUE_FILE = "brain-model-queue.json";
@@ -94,7 +95,7 @@ export class ModelQueue {
   /** The running attempts that may be taken back, or are being taken back, in the order they started. */
   private readonly loans = new Set<Loan>();
   private takenBackCount = 0;
-  private readonly file: string | null;
+  private file: string | null;
   /** Epoch milliseconds, for the snapshot's times. */
   private readonly now: () => number;
   /** For the time a call was held: a duration, so never the wall clock. */
@@ -280,6 +281,18 @@ export class ModelQueue {
     return this.botChatCount < this.chatSlots && !this.held.some((waiter) => waiter.lane === "chat");
   }
 
+  /** Whether `agentId` may start a skippable call within `ms`: true once `freeFor` holds, false on time-out or abort. */
+  async freeWithin(agentId: string, ms: number, signal: AbortSignal): Promise<boolean> {
+    using deadline = armTimeout(ms);
+    const ready = (): boolean => (this.chatSlots > 0 ? this.freeFor(agentId) : this.free());
+    try {
+      await this.waitUntil(ready, AbortSignal.any([signal, deadline.signal]));
+    } catch {
+      return false;
+    }
+    return this.freeFor(agentId);
+  }
+
   /** Resolves once a slot is idle (at once if one is); rejects when `signal` aborts. */
   whenFree(signal: AbortSignal): Promise<void> {
     return this.waitUntil(() => this.free(), signal);
@@ -315,6 +328,13 @@ export class ModelQueue {
     this.starts.push({ id: agentId, at });
     this.prune(at);
     this.changed();
+  }
+
+  /** Sets the snapshot file when the queue has none (the launcher's brain learns its server folder from its first brain log), then writes it now. A second call is ignored. */
+  useFile(path: string): void {
+    if (this.file !== null) return;
+    this.file = path;
+    this.flush();
   }
 
   /** Writes the file now, whatever the interval. */

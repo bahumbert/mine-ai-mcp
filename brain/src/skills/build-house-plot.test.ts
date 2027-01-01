@@ -54,6 +54,17 @@ test("a house given up on its resume gives its home plot back, and the next hous
   assert.equal(next.status, "done", detailOf(next));
 });
 
+for (const [field, extra] of [["beside", { beside: "Ayla's home" }], ["side", { side: "south" }]] as const) {
+  test(`build with "${field}" and no move to make is refused and builds nothing (plan 2026-12-23-collab-s1-move-in Task 6)`, async () => {
+    const runtime = builder();
+    const { context } = brain(runtime);
+    const result = await runStep({ ...BUILD, ...extra }, context);
+    assert.equal(result.status, "failed");
+    assert.equal(detailOf(result), "beside and side are for moving next to someone you agreed to live with");
+    assert.deepEqual(runtime.submitted, []);
+  });
+}
+
 /** Tom's area appears over the site once the house box is protected: the leveling is refused, so the house is given up at its first call. */
 function tomBuildsOver(runtime: FakeRuntime): void {
   const protect = runtime.protectRegion.bind(runtime);

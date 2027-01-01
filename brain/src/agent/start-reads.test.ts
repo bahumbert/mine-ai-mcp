@@ -8,7 +8,8 @@ import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { memoryNote, shelterNotesQuery, type KnownFarm, type KnownPen, type ShelterHole } from "../memory.ts";
+import { shelterNotesQuery } from "../apart-notes.ts";
+import { memoryNote, type KnownFarm, type KnownPen, type ShelterHole } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { restartedError } from "../runtime-errors.ts";
 import { McpBotRuntime, type ProtectedArea, type ToolClient } from "../runtime-client.ts";

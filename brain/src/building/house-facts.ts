@@ -3,11 +3,14 @@ import type { KnownPlace } from "../mind.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
+import { isReplacedWarehouse } from "../village/replaced-warehouse.ts";
 import { billOfMaterials, shortfall, type BlockRole, type MaterialCount, type Variants, type WorldCell } from "./blueprint.ts";
+import { houseBox } from "./house-site.ts";
 import { defaultSwapRoles, offeredSwapRoles } from "./house-swap.ts";
 import { temporaryRoles } from "./materials.ts";
 import { planTemplate, type HousePlan, type Materials, type Site } from "./plan.ts";
-import { templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
+import { STRUCTURE_WORDS } from "./structures.ts";
+import { resumeStep, templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
 
 type Inventory = readonly { readonly name: string; readonly count: number }[];
 
@@ -34,6 +37,28 @@ export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, s
   return `your unfinished ${house.kind}${forOther ? ` for ${house.owner}` : ""}`;
 }
 
+/** What is told of an unfinished warehouse that another member's replaced, in place of a step that builds it. */
+export const GIVES_UP_REPLACED = `{"skill":"abandon_house"} gives it up`;
+
+/** What the bot knows of itself and its village, as its own places are told from. */
+interface Teller {
+  readonly username: string;
+  readonly villagePlaces: Parameters<typeof isReplacedWarehouse>[2];
+  readonly areas: Parameters<typeof isReplacedWarehouse>[3];
+}
+
+/**
+ * The unfinished build among the places the models read: where it stands and, unless `untold` (a pending move hides an
+ * old home), the step that goes on with it, or that gives up a replaced warehouse.
+ */
+export function unfinishedPlace(house: UnfinishedHouse, bot: Teller, untold: boolean): KnownPlace {
+  const { x, y, z } = house.site.door;
+  const at = `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}`;
+  const replaced = isReplacedWarehouse(house, bot.username, bot.villagePlaces, bot.areas);
+  const step = replaced ? GIVES_UP_REPLACED : `${resumeStep(house)} walks there and goes on with it`;
+  return { name: unfinishedName(house, bot.username), detail: untold ? at : `${at}; ${step}` };
+}
+
 /**
  * The plan of an unfinished house as `build` plans it: its template (by `templateOfHouse`), at its site, with the materials,
  * the substitute shapes and the plain roles saved in its record; null for a house nobody has a template for any more. Every
@@ -46,9 +71,30 @@ export function unfinishedHousePlan(house: UnfinishedHouseRecord, templates: Rea
   return template === undefined ? null : planTemplate(template, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
 }
 
+/**
+ * The protected box of a house of hers, as `build` planned it (a note's template, door, materials and shapes). A house whose
+ * template is no longer known is the cell of its door: the box of what can no longer be planned.
+ */
+export function boxOfHouse(house: NonNullable<KnownPlace["house"]>, templates?: ReadonlyMap<string, Template>): ReturnType<typeof houseBox> {
+  const template = templateOfHouse(house, templates);
+  if (template === undefined) return { min: house.door, max: house.door };
+  return houseBox(planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).batches.flat());
+}
+
+/** Whether a house has parts of other blocks than its template's; false for one whose template is no longer known. */
+export function isTemporaryHouse(house: NonNullable<KnownPlace["house"]>): boolean {
+  const template = templateOfHouse(house);
+  return template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0;
+}
+
 /** The item kinds an unfinished house is built of; none for a house nobody has a template for any more (never throws: read every step). */
 export function houseBillItems(house: UnfinishedHouseRecord | null): string[] {
   return (house === null ? null : unfinishedHousePlan(house))?.bill.map((entry) => entry.item) ?? [];
+}
+
+/** What a finished house keeps of how it was built: its door, facing, materials, substitute shapes and plain roles. */
+export function builtWith({ site, materials, shapes, plainRoles }: HousePlan) {
+  return { door: site.door, facing: site.facing, materials, ...(Object.keys(shapes).length > 0 && { shapes }), ...(plainRoles.length > 0 && { plainRoles }) };
 }
 
 /**

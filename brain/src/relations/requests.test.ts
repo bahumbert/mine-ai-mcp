@@ -5,7 +5,7 @@ import { Inbox } from "../inbox.ts";
 import { FakeRuntime, testScoring } from "../testing.ts";
 import { withoutAnyPlaceSaid } from "./places.ts";
 import { newRelation, parseRelationNote, relationNote } from "./record.ts";
-import { answerHeard, answerRequest, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { answerHeard, answerRequest, askedBefore, closePaid, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
 
 const MIN = 60_000;
@@ -386,4 +386,32 @@ test("the same line asked again after the merge, or a line the opened request do
   assert.equal(saying(merged, "bread again", lineFor("bread"), t0, true).requests.length, 2);
   assert.equal(saying(agreedUnmarked(fresh()), "wool", lineFor("wool"), t0, true).requests.length, 2);
   assert.equal(openRequest(agreedUnmarked(fresh()), "bread", t0, true).requests.length, 2, "an ask with no line matches nothing");
+});
+
+test("what came in closes each open request that names it, one or many, with no score; a word inside another, and nothing named, keep it", () => {
+  const whats = ["6 cobblestone", "some Oak Logs", "a torch or two, or torches", "help with my wall", "a stone_sword"];
+  let r = fresh();
+  for (const what of whats) r = { ...r, requests: [...r.requests, asked(fresh(), what).requests[0]!] };
+  const left = (item: string): string[] => closePaid(r, [item]).requests.map((q) => q.what);
+  assert.deepEqual(left("cobblestone"), whats.slice(1));
+  assert.deepEqual(left("oak_log"), whats.filter((what) => what !== "some Oak Logs"));
+  assert.deepEqual(left("torch"), whats.filter((what) => !what.includes("torch")));
+  assert.deepEqual(left("stone_sword"), whats.slice(0, -1));
+  assert.equal(closePaid(r, ["stone"]), r, "stone is no part of cobblestone, nor of stone_sword alone");
+  assert.equal(closePaid(r, []), r);
+  assert.deepEqual(closePaid(r, ["cobblestone"]).ledger, []);
+  for (const [what, item] of [["5 wheat seeds", "wheat"], ["a stone sword", "stone"], ["cobblestone stairs", "cobblestone"], ["a glass pane", "glass"], ["a stripped oak log", "oak_log"]] as const) {
+    const other = asked(fresh(), what);
+    assert.equal(closePaid(other, [item]), other, `"${what}" asks for another item than ${item}`);
+  }
+});
+
+test("a request the doer's code still has to report stays when its goods come in: the report scores it", () => {
+  const byCode = answerHeard(openRequest(fresh(), "6 cobblestone", t0, true, { line: "Theo, 6 cobblestone?" }), "Theo, 6 cobblestone?", "agreed", t0, scoring);
+  assert.equal(closePaid(byCode, ["cobblestone"]), byCode);
+});
+
+test("a request was asked before a time by its own time; one that is not there was not", () => {
+  const two = asked(asked(fresh(), "cobblestone"), "bread", t0 + MIN);
+  assert.deepEqual([askedBefore(two, 1, t0 + 1), askedBefore(two, 1, t0), askedBefore(two, 2, t0 + 1), askedBefore(two, 3, t0 + 2 * MIN)], [true, false, false, false]);
 });

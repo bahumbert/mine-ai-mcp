@@ -101,6 +101,16 @@ test("the area's reach is the land's: 48 blocks past the pen's edge is accepted,
   assert.equal(await zoneOutOfReach(runtime, SMALL, "interior", "Xena", status(54)), "your home is 54 blocks away (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there", "the interior is the home's reach, not the land's");
 });
 
+test("the area's reach with a village row holds my farm joined to the host's home by contact (48 past it accepted, 49 refused)", async () => {
+  const runtime = new FakeRuntime();
+  const row = (regionId: number, kind: "home" | "farm", centre: Position, landId: number, owner: string): ProtectedArea => ({ regionId, label: kind, owner, ...plotBox(kind, centre), plot: { kind, centre }, landId });
+  runtime.areas = [{ ...row(1, "home", DOOR, 1, "Ayla"), village: true }, row(2, "home", at(21, 64, 8), 1, "Xena"), row(3, "farm", at(-17, 64, 0), 3, "Xena")];
+  const home = { ...SMALL, door: at(21, 64, 8) };
+  const status = (x: number) => ({ position: at(x, 64, 0), dimension: runtime.snapshot.dimension });
+  assert.equal(await zoneOutOfReach(runtime, home, "area", "Xena", status(-71)), null, "71 is 48 past my farm's min x -23");
+  assert.equal(await zoneOutOfReach(runtime, home, "area", "Xena", status(-72)), "your land is 49 blocks away (x=-17 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there");
+});
+
 test("the area with a home plot refuses another dimension: no torch is placed in the Nether at the overworld land's x and z", async () => {
   const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
   const nether = rig([carry("torch", 5)], { position: at(0, 64, -5) });

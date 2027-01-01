@@ -1,7 +1,7 @@
 // Situation work retains the ordinary work it interrupted.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { neededWork, objectiveWork, pushHandoff, pushSituation, topWork } from "./stack.ts";
+import { neededWork, objectiveWork, pushHandoff, pushSituation, topWork, workUnderQuestion } from "./stack.ts";
 import { newWork, type SituationState, type StepDecision } from "./work.ts";
 import { Body } from "../body.ts";
 import { type Handoff, runHandoff } from "../relations/handoff.ts";
@@ -38,6 +38,20 @@ test("the running objective is the topmost work that is neither a situation nor 
   pushSituation(stack, state("night"), "night", planned);
   assert.equal(objectiveWork(stack), goal);
   assert.equal(objectiveWork([give]), undefined);
+});
+
+// What the code does now, no spec decides it: a new question takes `objectiveWork` as its work, which reads past the hand-off only, and `workUnderQuestion` never reads past the work the question was asked over.
+test("a hand-off on an errand not started, over an own goal: a new night question is asked about the errand and stays about it, a question held over the own goal stays about the goal, and once the errand has started it is the work under that question (the join of main's hand-off read past and the collaboration track's unstarted errand read past)", () => {
+  const goal = newWork({ text: "forge an iron kit", requester: null, purpose: null });
+  const errand = newWork({ text: "fetch logs for Theo", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 64 }] } });
+  const give = newWork({ text: "give Theo bread", requester: null, purpose: null, handoff: { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 1 }] } });
+  const stack = [goal, errand, give];
+  // `SituationHost` takes `objectiveWork` as the work a question is asked over when it is raised.
+  assert.equal(objectiveWork(stack), errand);
+  assert.equal(workUnderQuestion(stack, errand), errand);
+  assert.equal(workUnderQuestion(stack, goal), goal);
+  errand.taken = 1;
+  assert.equal(workUnderQuestion(stack, goal), errand);
 });
 
 test("situations without ordinary work retain the bottom situation's needs", () => {

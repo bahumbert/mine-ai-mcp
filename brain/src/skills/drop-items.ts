@@ -1,14 +1,17 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { privateContainers } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
-import { homeChestRoom } from "../agent/home-view.ts";
+import { homeChestRoom, noFreeCellOf } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
-import { sameDimension } from "../bot-data-sql.ts";
-import { bestTool, carriedRows, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
-import { carriedOf, heldKinds, owedSentence, spareFor } from "../relations/items.ts";
-import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
+import { hasRoom, sameDimension } from "../bot-data-sql.ts";
+import { bestTool, burialRefusalText, carriedRows, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
+import { carriedOf, heldKinds, spareEntry } from "../relations/items.ts";
+import type { BotSnapshot, CarriedStack, KnownContainer } from "../runtime-client.ts";
 import { homeHereIn, setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import type { ActOutcome } from "../body.ts";
+import { type StorePlace, usableWarehouse, warehouseTakesNow } from "../village/warehouse.ts";
 import { answered } from "./step-outcome.ts";
 
 /**
@@ -24,10 +27,11 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     const before = await context.runtime.status();
     // The kind junkStacks lists first (most stacks: a lone bucket or pair of shears is never first), and a count drops
     // the kind's stacks in inventory order: the first stack's count frees exactly the first stack.
-    // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareDrop).
+    // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareEntry).
     const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
     if (kind === undefined) return false;
-    const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
+    // Room for a craft is no putting away: it is never refused.
+    const dropped = await dropItems({ ...context, burialRefusal: undefined }, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
     if (carriedRows((await context.runtime.status()).inventory).length < INVENTORY_SLOTS) return true;
   }
@@ -43,13 +47,24 @@ function reallyDropped(result: Readonly<Record<string, unknown>> | undefined): {
     .filter((entry) => entry.count > 0);
 }
 
+/** One entry an item: its counts added up, and no count (all of it) where any entry of it names none. */
+export function oneEntryPerItem(entries: readonly { item: string; count?: number | undefined }[]): { item: string; count?: number }[] {
+  const merged = new Map<string, { item: string; count?: number }>();
+  for (const { item, count } of entries) {
+    const prior = merged.get(item);
+    const sum = prior === undefined ? count : prior.count === undefined || count === undefined ? undefined : prior.count + count;
+    merged.set(item, { item, ...(sum !== undefined && { count: sum }) });
+  }
+  return [...merged.values()];
+}
+
 /**
  * The last tool of a class, the last bed and the last boat stay in the inventory: one is kept, the best carried (`bestTool`)
  * (live 2026-10-10 run 8: Ayla dropped her stone pickaxe, axe, shovel, boat and bed; Yuki her axe while crafting one).
  */
 export function keepLastOfKind(entries: readonly { item: string; count?: number }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number }[]; kept: string[] } {
   const carried = (item: string) => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-  const result = entries.map((entry) => ({ ...entry }));
+  const result = oneEntryPerItem(entries);
   const kept: string[] = [];
   for (const kind of KEPT_KINDS) {
     const owned = [...new Set(inventory.filter((stack) => kindOf(stack) === kind).map((stack) => stack.name))];
@@ -65,37 +80,100 @@ export function keepLastOfKind(entries: readonly { item: string; count?: number 
   return { entries: result.filter((entry) => entry.count !== 0), kept };
 }
 
+/** What a drop deposits before it buries: the own chest, what goes into it, and the kinds the own chests already hold a full stack of. */
+interface ChestDeposit {
+  readonly chest: KnownContainer;
+  readonly held: ReadonlySet<string>;
+  readonly items: readonly { readonly item_name: string; readonly count: number }[];
+}
+
 /**
- * Deposits what a drop gives up into the nearest own chest (one she placed, or one in her own protected region) in the
- * dimension she is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened (`use_container`: it
- * walks there itself). Only the kinds the chests in that read do not hold a full stack of ({@link heldKinds}, summed over all
- * of them, a full chest too) are taken: the rest comes back as `rest`, for the burial (owner 2026-12-12: a home must not fill
- * with cobblestone). `"stopped"` on an abort; null when there is no chest, nothing to store or the deposit did not succeed:
- * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
- * #8: a village chest, the Nether).
+ * The deposit of a drop: into the nearest own chest (one she placed, or one in her own protected region) in the dimension she
+ * is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened. Only the kinds the chests in that read do
+ * not hold a full stack of ({@link heldKinds}, summed over all of them, a full chest too) go in: the rest is for the burial
+ * (owner 2026-12-12: a home must not fill with cobblestone). Null when there is no chest, the protected areas cannot be read
+ * whole or nothing is to go in: all is then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house;
+ * review 2026-10-19 #8: a village chest, the Nether).
  */
-async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | "stopped" | null> {
+async function ownChestDeposit(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot): Promise<ChestDeposit | null> {
   if (context.self === undefined) return null;
-  const chests = await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => []);
-  const chest = chests.find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
+  // A warehouse plot's chests are stores for the members, never the place a drop deposits into (collaboration S3 D5).
+  const chests = await privateContainers(context.runtime, context.self, before.position, CHEST_REACH, before.dimension);
+  const chest = chests.find(hasRoom);
   if (chest === undefined) return null;
   const held = chestHeldKinds(chests);
   const items = entries.filter((entry) => !held.has(entry.item)).map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carriedOf(before.inventory, entry.item), carriedOf(before.inventory, entry.item)) })).filter((entry) => entry.count > 0);
-  if (items.length === 0) return null;
+  return items.length === 0 ? null : { chest, held, items };
+}
+
+/**
+ * Sends the deposit (`use_container`: it walks to the chest itself) and reads what went in; the kinds that did not go in come
+ * back as `rest`, for the burial. `"stopped"` on an abort; null when the deposit moved nothing: the items are then buried as
+ * ever. A result where the deposit ends the step, with nothing buried ({@link depositBroke}).
+ */
+async function storeInChest(context: SkillContext, { chest, held, items }: ChestDeposit, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | SkillResult | "stopped" | null> {
   const outcome = await context.body.act("use_container", { operation: "deposit", x: chest.x, y: chest.y, z: chest.z, items }, why, { signal: context.signal });
   // A deposit that answered (`succeeded`, or `partial` when a stop came after it) is the step's result even then (plan 2026-12-20-goal-met-reads-done Task 6c).
   if (context.signal.aborted && !answered(outcome)) return "stopped";
   const partAbort = context.signal.aborted && outcome.status === "partial";
-  if (outcome.status !== "succeeded" && !partAbort) return null;
   const after = await context.runtime.status();
   const free = Math.max(0, INVENTORY_SLOTS - carriedRows(after.inventory).length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   const where = `in your chest at ${placeText(chest)}`;
-  // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
-  if (partAbort) {
-    return { head: `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedOf(after.inventory, entry.item) > 0), partly: true };
+  const counted = (list: readonly { item_name: string; count: number }[]) => list.map((entry) => `${entry.count} ${entry.item_name}`).join(", ");
+  const whole = `stored ${counted(items)} ${where}`;
+  if (outcome.status === "succeeded") return { head: whole, room, rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0) };
+  // A deposit not answered whole (a full chest, a window the server closed, a reflex's cut, an unconfirmed count): the bag
+  // says what left it, and only the rest is owed a drop.
+  const went = items.map((entry) => ({ item_name: entry.item_name, count: Math.min(entry.count, carriedOf(before.inventory, entry.item_name) - carriedOf(after.inventory, entry.item_name)) })).filter((entry) => entry.count > 0);
+  const allSent = items.every((entry) => went.some((gone) => gone.item_name === entry.item_name && gone.count === entry.count));
+  const rest = stillOwed(entries, before.inventory, after.inventory);
+  const broke = depositBroke(outcome, { allSent, rest, sent: counted(items), went: went.length === 0 ? null : `stored ${counted(went)} ${where}`, at: placeText(chest) });
+  if (broke !== null) return broke;
+  // Nothing went in: buried as ever.
+  if (went.length === 0 && outcome.status !== "partial") return null;
+  // All in, and the server closed the window: the chest may be gone.
+  const closed = outcome.error?.includes("[CONTAINER_WINDOW_CLOSED]") === true ? `; the chest at ${placeText(chest)}: ${outcome.error}` : "";
+  const head = allSent && !partAbort ? `${whole}${closed}` : `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? `use_container ${outcome.status}`})`;
+  return { head, room, rest, ...(partAbort && { partly: true }) };
+}
+
+/** What a deposit that did not succeed did, as {@link depositBroke} says it. */
+interface Deposited {
+  /** All that was sent left the bag. */
+  readonly allSent: boolean;
+  /** What of the step is still to give up. */
+  readonly rest: readonly { item: string; count?: number }[];
+  /** The counts that were sent, in words, and where the chest stands. */
+  readonly sent: string;
+  readonly at: string;
+  /** What of them is in the chest, in words; null when nothing is seen to be. */
+  readonly went: string | null;
+}
+
+/**
+ * The result of a drop whose deposit ends the step, so that nothing is buried: one a reflex or an event cut with something
+ * still to give up (the body is taken), or one whose count the server never confirmed with a part unaccounted for (the bag
+ * may not show what went in: burying the count could give up twice as much). Null when the step goes on.
+ */
+function depositBroke(outcome: ActOutcome, { allSent, rest, sent, at, went }: Deposited): SkillResult | null {
+  if (outcome.status === "cancelled" && rest.length > 0) {
+    const owed = rest.map(({ item, count }) => (count === undefined ? item : `${count} ${item}`)).join(", ");
+    const cut = `${outcome.error ?? "use_container cancelled"} (the body was taken: a reflex or an event cut it short; send drop_item for the ${owed} still to give up when it is over)`;
+    return { status: "failed", detail: went === null ? cut : `${cut}; ${went}` };
   }
-  return { head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`, room, rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0) };
+  if (allSent || outcome.error?.includes("[CONTAINER_COUNT_UNCONFIRMED]") !== true) return null;
+  return { status: "failed", detail: `how much of the ${sent} went into your chest at ${at} is not known (${outcome.error}); nothing was buried: check what you carry, then send drop_item for what you still mean to give up` };
+}
+
+/** What of `entries` a deposit left to drop: all of a kind asked without a count, else the asked count less what left the bag. */
+function stillOwed(entries: readonly { item: string; count?: number }[], before: BotSnapshot["inventory"], after: BotSnapshot["inventory"]): { item: string; count?: number }[] {
+  return entries.flatMap(({ item, count }) => {
+    const carried = carriedOf(after, item);
+    if (count === undefined) return carried > 0 ? [{ item }] : [];
+    const owed = Math.min(carried, count - (carriedOf(before, item) - carried));
+    return owed > 0 ? [{ item, count: owed }] : [];
+  });
 }
 
 /** A deposit the step read: its text, the room text, the kinds left for the burial; `partly` when the chest got only a part. */
@@ -113,7 +191,52 @@ async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Prom
   const chests = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => null);
   if (chests === null) return null;
   const { room, held, chests: inside } = homeChestRoom(home, chests);
-  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: { chests: inside } }) });
+  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: noFreeCellOf(home, inside) }) });
+}
+
+/** What a refused drop says may go instead, with how to store first ({@link junkHint}). */
+async function refusedDropHint(context: SkillContext, before: BotSnapshot, spared: ReadonlySet<string>): Promise<string> {
+  const shared = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) !== null;
+  return junkHint(before, spared, await storeHintAtHome(context, before), undefined, false, shared);
+}
+
+/** Whether the warehouse the bot may use (never one of a village it is no member of) can take things now. */
+async function sharedStoreTakes(context: SkillContext, before: BotSnapshot): Promise<boolean> {
+  const note = usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension);
+  return note !== null && warehouseTakesNow(context.runtime, note, { inventory: before.inventory, chestItem: before.chestItem, owed: context.owed?.() ?? [] });
+}
+
+/**
+ * The place `store_items` can take things now, the character's `first` before the other: the warehouse
+ * ({@link sharedStoreTakes}), or a home of the bot's dimension whose store has room. Null with neither.
+ */
+async function storePlaceNow(context: SkillContext, before: BotSnapshot, first: StorePlace): Promise<StorePlace | null> {
+  for (const place of first === "home" ? (["home", "warehouse"] as const) : (["warehouse", "home"] as const)) {
+    const takes = place === "warehouse" ? await sharedStoreTakes(context, before) : (await storeHintAtHome(context, before))?.room === true;
+    if (takes) return place;
+  }
+  return null;
+}
+
+/**
+ * In work for storing, once: a drop that would bury what `store_items` can keep now is refused with that step (plan
+ * 2026-12-29-put-away-not-buried: told to put spare things away, two bots of two buried them and said they were tucked
+ * away). The same drop sent again buries: the choice stays the model's. `entries` are what the step still gives up, `deposit`
+ * what an own chest takes of them; only what would be buried is named. Null to go on.
+ */
+async function refuseBurialOnce(context: SkillContext, entries: readonly { item: string; count?: number }[], deposit: ChestDeposit | null, before: BotSnapshot): Promise<SkillResult | null> {
+  const refusal = context.burialRefusal;
+  if (refusal === undefined || refusal.work.burialRefused === true) return null;
+  const buried = entries.filter(({ item }) => (deposit === null || deposit.held.has(item)) && carriedOf(before.inventory, item) > 0);
+  if (buried.length === 0) return null;
+  const place = await storePlaceNow(context, before, refusal.first);
+  // A stop while the chests were read: nothing was told, so the refusal is still owed.
+  if (context.signal.aborted) return { status: "stopped" };
+  if (place === null) return null;
+  refusal.work.burialRefused = true;
+  // A count is named only where the drop gave up less than is carried: without one the store takes all of the kind.
+  const named = buried.map(({ item, count }) => (count !== undefined && count < carriedOf(before.inventory, item) ? { item, count } : { item }));
+  return { status: "failed", mend: true, detail: burialRefusalText(named, place) };
 }
 
 /**
@@ -137,7 +260,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
     return false;
   });
   const entries = wanted.flatMap((entry) => {
-    const spare = spareDrop(context, before.inventory, entry);
+    const spare = spareEntry(context.owed?.() ?? [], before.inventory, entry, "drop");
     if (spare.kept !== null) kept.push(spare.kept);
     return spare.entry === null ? [] : [spare.entry];
   });
@@ -146,12 +269,16 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   if (entries.length === 0) {
     // The words say how an asked kind is set down (set-down-words.ts); they follow today's text, never replace it.
     const asked = new Set(dropEntries(step).map((entry) => entry.item));
-    const words = setDownWordsFor(before.inventory.filter((stack) => asked.has(stack.name)), homeHereIn(context.home?.() ?? null, before.dimension));
+    const words = setDownWordsFor(before.inventory.filter((stack) => asked.has(stack.name)), homeHereIn(context.home?.() ?? null, before.dimension), usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) !== null);
     return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${hinted.size === 0 ? "" : `; ${await refusalRoomHint(context, before, hinted)}`}${words === null ? "" : `; ${words}`}` };
   }
-  const stored = await storeInChest(context, entries, before, why);
+  const deposit = await ownChestDeposit(context, entries, before);
+  const refused = await refuseBurialOnce(context, entries, deposit, before);
+  if (refused !== null) return refused;
+  const stored = deposit === null ? null : await storeInChest(context, deposit, entries, before, why);
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);
+  if ("status" in stored) return stored;
   // A kind a chest already holds a full stack of is buried (the deposit above took the others): one detail for both.
   if (stored.rest.length === 0 && stored.partly !== true) return { status: "done", detail: `${stored.head}; ${stored.room}` };
   // A stop after the deposit: its text is the result; a burial that did not run is said when one is left, and the step is part done (resending it buries the rest).
@@ -167,12 +294,12 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
 
 /**
  * What a refused drop says of the room: while a slot is free, how many (the drop was refused for what it asked, not for room);
- * with none, what may go instead (`junkHint`), so the same drop is not sent again (run 11).
+ * with none, what may go instead ({@link refusedDropHint}), so the same drop is not sent again (run 11).
  */
 async function refusalRoomHint(context: SkillContext, before: BotSnapshot, hinted: ReadonlySet<string>): Promise<string> {
   const free = Math.max(0, INVENTORY_SLOTS - carriedRows(before.inventory).length);
   if (free > 0) return `you have ${free} of ${INVENTORY_SLOTS} slots free`;
-  return junkHint(before, hinted, await storeHintAtHome(context, before));
+  return refusedDropHint(context, before, hinted);
 }
 
 /** Buries `entries` as drop_item's own burial (or puts them on the ground where no pit is possible); `kept` is what the step spared, said with the result. */
@@ -201,15 +328,4 @@ async function bury(context: SkillContext, entries: readonly { item: string; cou
   const failedPart = outcome.status === "partial" && outcome.error !== null ? ` (${outcome.error})` : "";
   const keptNote = kept.length > 0 ? `; ${kept.join("; ")}` : "";
   return { status: "done", detail: `${onGround ? "dropped" : "buried"} ${what}${onGround ? " on the ground" : ""}${failedPart}${keptNote}; ${room}` };
-}
-
-/** The drop entry cut to what no agreed trade owes (orders too), with the line that says what was kept; the entry is null when nothing of it may go. */
-function spareDrop(context: SkillContext, inventory: BotSnapshot["inventory"], entry: { readonly item: string; readonly count?: number | undefined }): { readonly entry: typeof entry | null; readonly kept: string | null } {
-  const owed = context.owed?.() ?? [];
-  const holding = owedSentence(owed, entry.item);
-  if (holding === "") return { entry, kept: null };
-  const carried = carriedOf(inventory, entry.item);
-  const spare = spareFor(carried, owed, entry.item);
-  if (entry.count !== undefined && entry.count <= spare) return { entry, kept: null };
-  return { entry: spare === 0 ? null : { item: entry.item, count: entry.count === undefined ? spare : Math.min(entry.count, spare) }, kept: `kept ${carried - spare} ${entry.item}: ${holding}: you can drop ${spare}` };
 }

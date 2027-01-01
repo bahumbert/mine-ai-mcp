@@ -20,7 +20,7 @@ import { checkShelterOffer, coveredForNight } from "./shelter-ground.ts";
 import { eventEvidence, evidence, journalEvidence } from "./situation-evidence.ts";
 import { situationView, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, isHomeShutIn, restsOnLand, sleepsItself, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
-import { handoffController, objectiveWork, pushSituation, topWork } from "./stack.ts";
+import { handoffController, objectiveWork, pushSituation, workUnderQuestion } from "./stack.ts";
 import { AwaitedLineChecks } from "../second-look.ts";
 import { refreshRefusal, refuseWithheld, type PickJournal } from "./withheld-pick.ts";
 import { runningWords, type Work } from "./work.ts";
@@ -59,7 +59,7 @@ export class SituationDecisions implements SituationHost {
   private observations = 0;
   private stopped = 0;
   private latest: BotSnapshot | null = null;
-  private readonly foods = new HungerFoods(() => this.host.options.runtime);
+  private readonly foods = new HungerFoods(() => this.host.options.runtime, () => this.host.options.persona.username);
   readonly lineChecks = new AwaitedLineChecks(); // of an order's line, in the work loop: a situation's step ends it
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
@@ -357,7 +357,7 @@ export class SituationDecisions implements SituationHost {
 
   /** Snapshot, life and order fences also serve the final skill-dispatch guard of `chosen`, the pushed bedtime work. */
   private validBedtime(pending: PendingDecision, snapshot: BotSnapshot | null, chosen?: Work): boolean {
-    return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && objectiveWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
+    return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && workUnderQuestion(this.host.stack, pending.ordinary) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
   /** A hit answer's chat line, spoken once when accepted (spec D5; no other situation speaks) and family-checked: the decision never waits for that. */
@@ -374,7 +374,7 @@ export class SituationDecisions implements SituationHost {
       if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }
     if (answer.kind !== "step") { this.speakAnswer(answer); this.decided(pending, "carried on", '{"done":"carry on"}'); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
-    if (objectiveWork(this.host.stack) !== pending.ordinary) {
+    if (workUnderQuestion(this.host.stack, pending.ordinary) !== pending.ordinary) {
       this.ended(pending.info, "the work changed");
       this.tell(pending, "the work changed");
       return;
@@ -385,7 +385,7 @@ export class SituationDecisions implements SituationHost {
     // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
     // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept). Another pile
     // (not the same retained pile, Task 8b) is a new trip: the running one is stopped below.
-    const running = topWork(this.host.stack)?.running;
+    const running = pending.ordinary?.running;
     if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && sameRecoveryPile(pending.input.snapshot, running.step, answer.step) && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
     // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();

@@ -18,7 +18,7 @@ import { contextFor } from "./skill-fixtures.test.ts";
 import { standBedAtHome } from "./sleep.ts";
 
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */
-const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground.";
+const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm, pen or warehouse plot) or in a closed pocket underground.";
 
 /** The step's detail when a refused `sleep` starts no shelter: the refusal, then what this step does at night. */
 const NOT_DUG = `${NO_SAFE_ZONE} At night, sleep digs a pocket for your carried bed itself where the ground allows.`;

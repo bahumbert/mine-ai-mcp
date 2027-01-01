@@ -4,11 +4,15 @@ import { dropEntries, type Step } from "./actions.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import { same } from "./conversation/state.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
+import { sameOwner } from "../../src/world/plots.ts";
 import type { Objective } from "./mind.ts";
+import { namesWords } from "./names-words.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { isFriend, orderShare } from "./relations/score.ts";
-import { saidName, saidText } from "./said-text.ts";
+import { ownerSaid } from "./protected-areas.ts";
+import { saidText } from "./said-text.ts";
+import { villageMembers } from "./village/land.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -53,9 +57,12 @@ export function alwaysObeys(persona: Persona, name: string): boolean {
   return lowerCased(persona.authority).has(name.toLowerCase());
 }
 
-/** Items let go to one untrusted requester, kept on the monotonic clock: an in-memory budget, never written or shown. */
+/**
+ * Items let go to an untrusted requester by its orders, and items lent to any asker, kept on the monotonic clock: an
+ * in-memory budget, never written or shown.
+ */
 export class LetGoTally {
-  private readonly entries = new Map<string, { readonly count: number; readonly at: number }[]>();
+  private readonly entries = new Map<string, { readonly count: number; readonly at: number; readonly loan?: object }[]>();
 
   /** Counts `count` of `item` let go at `requester`'s word at `now`; entries older than the longest window are forgotten. */
   record(requester: string, item: string, count: number, now: number): void {
@@ -63,6 +70,17 @@ export class LetGoTally {
     const key = tallyKey(requester, item);
     const kept = (this.entries.get(key) ?? []).filter((entry) => now - entry.at <= UNTRUSTED_WINDOW_MAX_MINUTES * MINUTE_MS);
     this.entries.set(key, [...kept, { count, at: now }]);
+  }
+
+  /**
+   * Sets what `loan` counts of `item` for `requester`, in an entry of its own: an order's takes stay as they are. While
+   * the loan is `open` the entry is as of `now`, so it counts however long the loan runs; after, it ages as any other.
+   */
+  countLoan(requester: string, item: string, loan: object, { count, open, now }: { readonly count: number; readonly open: boolean; readonly now: number }): void {
+    const key = tallyKey(requester, item);
+    const entries = this.entries.get(key) ?? [];
+    const old = entries.find((entry) => entry.loan === loan);
+    this.entries.set(key, [...entries.filter((entry) => entry !== old), { count, at: open || old === undefined ? now : old.at, loan }]);
   }
 
   /** How many of `item` went at `requester`'s word in the `windowMs` up to `now`, its first ms included. */
@@ -91,6 +109,8 @@ export interface ConsentInput {
   readonly fromCrafts?: (item: string) => { readonly count: number; readonly of: readonly string[] };
   /** Its own protected areas. */
   readonly areas: readonly ProtectedArea[];
+  /** It has a home record: a refused store into the warehouse then names the home store, which lets nothing go. */
+  readonly hasHome?: boolean;
   /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
   readonly houseOwner?: string | undefined;
   /** The unfinished record's structure (`UnfinishedHouse.structure`): its noun names it in a refusal; undefined: a house. */
@@ -100,13 +120,24 @@ export interface ConsentInput {
   readonly now: number;
   /** How the character rates the requester now (the drifted score, or the first impression of a stranger). */
   readonly score: number;
+  /** Whether the requester is a member of its village (`isMemberBot`): the share is then `take.atMember`. */
+  readonly member?: boolean;
+}
+
+/**
+ * Whether `name` is a member of the character's village for the share: another bot of this world (`otherAgents`, those of
+ * other processes too) whose home the village records hold now (`villageMembers`). A player the records list is no member
+ * (owner 2026-12-26: "bots of the same village").
+ */
+export function isMemberBot(name: string, { persona, otherAgents, areas }: Pick<ConsentInput, "persona" | "otherAgents" | "areas">): boolean {
+  return otherAgents.some((other) => sameOwner(other, name)) && villageMembers(areas, persona.username).some((member) => sameOwner(member, name));
 }
 
 /**
  * Why this step must not run on its requester's word, else null. Never checked: an own goal or a trade's hand-off (no
  * requester), a trusted requester, a step that lets nothing go. Checked: releasing an area not the requester's, giving
  * up a house not built for them (both only from the friend band on), and giving or dropping more of an item kind than
- * the score's share allows (`allowedToLetGo`).
+ * the requester's share allows (`allowedToLetGo`: the score's, or a member's).
  */
 export function consentRefusal(input: ConsentInput): string | null {
   const { objective, persona } = input;
@@ -118,14 +149,20 @@ export function consentRefusal(input: ConsentInput): string | null {
   if (refusal === null) return null;
   const rated = Math.round(input.score);
   const bot = lowerCased(input.otherAgents).has(requester.toLowerCase());
-  const lead = isStockStep(input.step) ? stockLead(requester, rated, bot) : bot
+  const lead = takesFromStock(input.step) ? stockLead(requester, rated, bot) : bot
     ? `${requester} is another bot of this world and you do not trust it enough (you rate it ${rated})`
     : `you do not trust ${requester} enough for that (you rate them ${rated})`;
   return `${NOT_TRUSTED} ${lead}: ${refusal}`;
 }
 
-/** A give or drop: the step takes from the stock, whose refusal has its own lead. */
-const isStockStep = (step: Step): boolean => step.skill === "give_item" || step.skill === "drop_item";
+/** A step whose items leave the bot's stock: a give, a drop, or a store into the village's shared warehouse. */
+export type StockStep = Extract<Step, { skill: "give_item" | "drop_item" }> | (Extract<Step, { skill: "store_items" }> & { readonly to: "warehouse" });
+
+/**
+ * Whether the step takes from the stock. Every member takes freely from the shared warehouse, so what goes into it is let
+ * go (plan 2026-12-25-collab-after-trust Task 1b); a store into its own home chest stays the bot's.
+ */
+export const takesFromStock = (step: Step): step is StockStep => step.skill === "give_item" || step.skill === "drop_item" || (step.skill === "store_items" && step.to === "warehouse");
 
 /** The lead of a give or drop refused on an untrusted word: the requester may not take that much of the stock. */
 function stockLead(requester: string, rated: number, bot: boolean): string {
@@ -172,16 +209,16 @@ function areaRefusal(input: ConsentInput, requester: string, regionId: number): 
   const area = input.areas.find((candidate) => candidate.regionId === regionId);
   if (area === undefined || area.owner.toLowerCase() === requester.toLowerCase()) return null;
   if (isFriend(input.score, input.persona.settings.relations.score.bands)) return null;
-  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : saidName(area.owner);
+  const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : ownerSaid(area);
   return `only ${owner} or someone you trust may have you release area #${area.regionId} ${saidText(area.label, 80)}`;
 }
 
-/** How many of each item kind a give or drop takes out (a drop entry without a count: all carried of it), else null. */
+/** How many of each item kind a stock step takes out (a drop or store entry without a count: all carried of it), else null. */
 function askedToLetGo(step: Step, inventory: Stacks): ReadonlyMap<string, number> | null {
+  if (!takesFromStock(step)) return null;
   if (step.skill === "give_item") return new Map([[step.item, step.count]]);
-  if (step.skill !== "drop_item") return null;
   const asked = new Map<string, number>();
-  for (const entry of dropEntries(step)) asked.set(entry.item, (asked.get(entry.item) ?? 0) + (entry.count ?? carried(inventory, entry.item)));
+  for (const entry of step.skill === "drop_item" ? dropEntries(step) : step.items) asked.set(entry.item, (asked.get(entry.item) ?? 0) + (entry.count ?? carried(inventory, entry.item)));
   return asked;
 }
 
@@ -193,8 +230,9 @@ function askedToLetGo(step: Step, inventory: Stacks): ReadonlyMap<string, number
 function shareRefusal(input: ConsentInput, requester: string, trusted: readonly string[], asked: ReadonlyMap<string, number>): string | null {
   const { step } = input;
   const owed = (item: string) => (step.skill === "give_item" && same(step.player, requester) ? input.owed?.(item) ?? 0 : 0);
+  // A member who may have all that is carried is refused nothing by asking for more: the give itself says how many there are.
   const over = [...asked].map(([item, count]) => ({ item, count, held: carried(input.inventory, item), allowed: allowedToLetGo(input, requester, item) + owed(item) }))
-    .filter((kind) => kind.count > kind.allowed);
+    .filter((kind) => kind.count > kind.allowed && !(input.member && kind.allowed >= kind.held));
   if (over.length === 0) return null;
   const limits = over.map((kind) => {
     const carriedNote = kind.count > kind.held ? ` (you carry ${kind.held === 0 ? "none" : kind.held})` : "";
@@ -204,6 +242,7 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
   const hints = [
     ...(trusted.length > 0 && over.some((kind) => kind.count <= kind.held) ? [`ask ${namesWords(trusted, "or")}`] : []),
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
+    ...(step.skill === "store_items" && input.hasHome ? ['keep them at home with "to":"home"'] : []),
   ];
   const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
   const fromChests = over.flatMap((kind) => ((input.fromChests?.(kind.item) ?? 0) > 0 ? [`${input.fromChests?.(kind.item) ?? 0} of your ${kind.item} came out of your chests or an old pile of yours`] : []));
@@ -217,17 +256,23 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
 }
 
 /**
+ * What a `share` leaves of `own` of an item when `before` of it went already, orders and loans alike:
+ * `max(0, floor(share × (own + before)) − before)`.
+ */
+export const shareLeft = (share: number, own: number, before: number): number => Math.max(0, Math.floor(share * (own + before) + FLOOR_SLACK) - before);
+
+/**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * the requester's score gives (`orderShare`) of the rest and of what went to them in the window, less what went:
- * `free + max(0, floor(share × (own + before)) − before)`.
+ * (`orderShare`: the score's, or a member's) of the rest and of what went to them in the window, less what went
+ * ({@link shareLeft}).
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
   const { untrustedWindowMinutes } = input.persona.settings.safety;
-  const share = orderShare(input.score, input.persona.settings.relations.score);
+  const share = orderShare(input.score, input.persona.settings.relations.score, input.member);
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);
-  return free + Math.max(0, Math.floor(share * (held - free + before) + FLOOR_SLACK) - before);
+  return free + shareLeft(share, held - free, before);
 }
 
 /**
@@ -251,15 +296,19 @@ export function letGo(step: Step, before: Stacks, after: Stacks, gained: (item: 
  * and protected areas (given up for the names or a friend; for anyone else only when it was made for them).
  * The numbers of the friend band and of the top are not said: in chat the relation line names the band, and a
  * stranger's line shows a band word and no number. Each clause keeps its owner, as the guard does: the model must not
- * refuse a player their own area or house (owner Q1).
+ * refuse a player their own area or house (owner Q1). `villagers` (the other bots that are members of her village, Task 3b of
+ * plan 2026-12-26-collab-share-and-lend) adds, right after the trusted names, that they may ask for all of it: a name
+ * already trusted is left out, its clause says it. The share they are given is `take.atMember`, the wording of that rule.
  */
-export function describeTrust(persona: Persona): string {
+export function describeTrust(persona: Persona, villagers: readonly string[] = []): string {
   const names = trustedNames(persona);
   if (names.includes(EVERYBODY)) return "";
   const { take } = persona.settings.relations.score;
   const owns = names.length === 0 ? "" : ` ${namesWords(names, "and")} may have all of it.`;
+  const members = villagers.filter((name) => !names.includes(name));
+  const village = members.length === 0 ? "" : ` ${namesWords(members, "and")} ${members.length === 1 ? "lives" : "live"} in your village and may ask for all of it.`;
   return [
-    `What you own, in your bag and your chests:${owns} A friend may ask for part of it: ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} as the friendship grows. With anyone else you trade it.`,
+    `What you own, in your bag and your chests:${owns}${village} A friend may ask for part of it: ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} as the friendship grows. With anyone else you trade it.`,
     "What you fetch because someone asked: you hand it over to them.",
     `Your houses and protected areas: only ${namesWords([...names, "a friend"], "or")} may ask you to give one up, unless it was made for them.`,
   ].join("\n");
@@ -270,9 +319,4 @@ function shareWords(share: number): string {
   if (share === 0.25) return "a quarter";
   if (share === 0.5) return "half";
   return `${Number((share * 100).toFixed(1))} %`;
-}
-
-/** "Server", "Server and Tom", "Server, Tom and Mia" (or "or"). */
-function namesWords(names: readonly string[], joiner: "and" | "or"): string {
-  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} ${joiner} ${names.at(-1)}`;
 }

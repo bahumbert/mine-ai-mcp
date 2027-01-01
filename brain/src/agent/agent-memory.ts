@@ -4,20 +4,29 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { READING_GAP_MS, type Near } from "../farming/growth.ts";
-import { unfinishedName } from "../building/house-facts.ts";
+import { unfinishedPlace } from "../building/house-facts.ts";
 import { placeToImprove, swappableRoles } from "../building/house-swap.ts";
-import { STRUCTURE_WORDS } from "../building/structures.ts";
-import { resumeStep } from "../building/templates.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
-import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
-import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
+import { landOutOfReach } from "../land/plots.ts";
+import { isHomePlace, litPlots, onVillageLand, writeMemberHouses, type KinHomes } from "../village/land.ts";
+import { unfinishedHiddenByMove } from "../village/move-hides.ts";
+import type { PendingVillageMove } from "../village/move.ts";
+import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
+import type { BuiltCell } from "../village/notes.ts";
+import { forgetReleasedAt } from "../village/old-land.ts";
+import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
+import { AreaRefresh } from "./area-refresh.ts";
+import { countingUnreadCells } from "./unread-cells.ts";
+import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { keptPlaces, newestFirst } from "../memory-places.ts";
-import { memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
+import { recallShelter, recallWallCells, saveShelterNote, saveWallBuiltNote, shelterNotesQuery, type NoteSaver } from "../apart-notes.ts";
+import { keptPlaces, newestFirst, placeNoteKey } from "../memory-places.ts";
+import { memoryNote, recall, recallQuery, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -28,8 +37,8 @@ import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
 import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
 import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
-import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
-import { homeChestRoom, homeDetail } from "./home-view.ts";
+import { farmPlaces, isNearFarm, keptNotes, type FarmReading } from "./farm-places.ts";
+import { chestsKey, homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
 import { readMemoryRows, readOnce, recallProtectedAreas, type StartReader } from "./start-reads.ts";
 
@@ -56,57 +65,8 @@ export const HOME_AREA_READ_MS = 300_000;
 
 /** The per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
-/** What the light read of the home found: the uncovered points of its room and of its area (null: not read yet), when each was read, and what the craft clause was worked out for. */
-interface LightRead {
-  interior: number | null;
-  area: number | null;
-  interiorAt: number;
-  areaAt: number;
-  failing: boolean;
-  /** The light block carried at the last goal call. */
-  carried: number;
-  craft: { readonly need: number; readonly text: string } | null;
-  /** Whether the last goal call found the bot in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door, or (room lit) of the home's land. */
-  inRange: boolean;
-}
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
 interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
-
-/** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
-const chestsKey = (home: HomeRecord, chests: readonly KnownContainer[]): string => {
-  const { chests: count, room } = homeChestRoom(home, chests);
-  return `${count}|${room}`;
-};
-
-const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null, inRange: false });
-
-/**
- * `runtime` whose box reads count the cells they did not get: a cell the game names `unloaded`
- * (`src/actions/view-blocks/view-blocks.ts:46`) and the cells of a box the runtime read nothing of (a chunk not loaded).
- */
-function countingUnreadCells(runtime: BotRuntime): { readonly runtime: BotRuntime; readonly unread: () => number } {
-  let unread = 0;
-  const blocksIn: BotRuntime["blocksIn"] = async (min, max) => {
-    const read = await runtime.blocksIn(min, max);
-    const volume = (max.x - min.x + 1) * (max.y - min.y + 1) * (max.z - min.z + 1);
-    unread += Math.max(0, volume - [...read.blocks.values()].filter((name) => name !== "unloaded").length);
-    return read;
-  };
-  // Every other member is the runtime's own, called on the runtime: a stand-in `this` would take the state a call writes (a reconnect's client and `lost`).
-  const watching = new Proxy(runtime, {
-    get(target, key) {
-      if (key === "blocksIn") return blocksIn;
-      const member: unknown = Reflect.get(target, key, target);
-      return typeof member === "function" ? member.bind(target) : member;
-    },
-  });
-  return { runtime: watching, unread: () => unread };
-}
-
-/** Whether a learned place is the house of a home record (the rule of `set_home`: the same door in the same dimension, none counting as the home's). */
-function isHomePlace(place: KnownPlace, home: HomeRecord): boolean {
-  return place.house !== undefined && isHomeHouse(home, place.house.door, place.house.dimension);
-}
 
 export class AgentMemory {
   readonly stay = new StayWatch();
@@ -115,6 +75,11 @@ export class AgentMemory {
   home: HomeRecord | null = null;
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
+  readonly wall = newWallReader();
+  /** The mover's pending move, given by the village (none without one): {@link knownPlaces} tells no step that builds an old home while it is pending. */
+  pendingMove: () => PendingVillageMove | null = () => null;
+  /** The homes that belong with its own already, given by the village (none without one): read at each house write. */
+  kinHomes: () => KinHomes | undefined = () => undefined;
   /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
   private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
@@ -139,6 +104,9 @@ export class AgentMemory {
    * {@link refreshClaims}: a running skill's context holds this list and sees the latest read.
    */
   readonly claims: SignClaimFact[] = [];
+  villagePlaces: WarehouseNote | null = null; // with the two below, the last `village_places` note: the card tells it on
+  villageWarehouseEnded: readonly EndedWarehouse[] = [];
+  villageFree: FreeHouses = NO_FREE_HOUSES; villageClaim: FreeHouseNote | null = null; // villageClaim: the claim begun and not finished (the `claim` note)
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
   readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);
@@ -149,9 +117,10 @@ export class AgentMemory {
   /** The last claim read failed: the next failure is not logged again until a read works. */
   private claimsReadFailing = false;
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
-  private lastPosition: FarmReading | null = null;
+  private lastPosition: FarmReading | null = null; readonly areaRefresh: AreaRefresh; // the village part tells it of rows marked in place
 
-  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body) {}
+  // The body is given the standing wall: a build of this bot keeps it, so its routes never dig it (plan 2026-12-23-collab-s5-walls Task 24).
+  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body, onAreasChanged: () => void = () => undefined) { this.areaRefresh = new AreaRefresh(options.log, onAreasChanged); body.wallCells = () => this.wallStandingCells(); }
 
   /** The persona's Minecraft username: the name its own builds are told by (an unfinished house for another player names him). */
   get username(): string {
@@ -165,9 +134,7 @@ export class AgentMemory {
   knownPlaces(): KnownPlace[] {
     // Her farms, as they were at their last tend: the models only know what the situation says (when to come back is
     // their choice).
-    // One general hydration explanation covers every farm; keep each farm's own dry count.
-    const dryFarm = this.farms.find((farm) => farm.state.stage !== undefined && (farm.state.dry ?? 0) > 0);
-    const farms = this.farms.map((farm) => farmPlace(farm, Date.now(), farm === dryFarm));
+    const farms = farmPlaces(this.farms, this.areas, this.username, this.home, Date.now());
     // The home record's house is listed once, as the home, even when a newer place is the same house or eight newer
     // places have pushed its own note out of the list.
     const record = this.home;
@@ -176,8 +143,9 @@ export class AgentMemory {
     const known = [...places, ...(home === null ? [] : [home]), ...farms];
     const house = this.building.unfinished;
     if (house === null) return known;
-    const { x, y, z } = house.site.door;
-    return [...known, { name: unfinishedName(house, this.username), detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
+    const move = this.pendingMove();
+    const untold = unfinishedHiddenByMove(move, { areas: this.areas, claims: this.claims, self: this.username, dimension: move?.dimension ?? "" }, house);
+    return [...known, unfinishedPlace(house, this, untold)];
   }
 
   /** The home record as a place the models read (its name, door and facing), or null when none is known. */
@@ -216,6 +184,18 @@ export class AgentMemory {
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
+    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log, keepBuilt: (cells) => { this.keepWallBuilt(cells); } }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
+  }
+
+  /** Keeps wall cells it placed as its own and saves the whole list (see {@link saveWallBuiltNote}). */
+  keepWallBuilt(cells: readonly BuiltCell[], gone: readonly BuiltCell[] = []): void {
+    forgetBuiltCells(this.wall, gone); addBuiltCells(this.wall, cells);
+    void saveWallBuiltNote(this.noteSaver(), this.wall);
+  }
+
+  /** The cells standing on the village wall at its last read (none before one): a build keeps them (plan 2026-12-23-collab-s5-walls Task 24). */
+  wallStandingCells(): readonly Position[] {
+    return this.home === null ? [] : standingCellsOf(this.wall);
   }
 
   private async readHomeChests(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
@@ -242,7 +222,7 @@ export class AgentMemory {
     const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
     const doorNear = inDimension && away <= HOME_LIGHT_RANGE;
     // The area is read from the land's reach once the room is lit: the area step (`light_zone area`) works from there too.
-    const land = inDimension && light.interior === 0 ? homeLand(ownPlots(this.areas, this.options.persona.username, home.dimension), home.door) : [];
+    const land = inDimension && light.interior === 0 ? litPlots(this.areas, this.options.persona.username, home.dimension, home.door) : [];
     const landNear = land.length > 0 && landOutOfReach(land, snapshot, "") === null;
     light.inRange = doorNear || landNear;
     if (!light.inRange) return;
@@ -279,19 +259,24 @@ export class AgentMemory {
   private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone, standing: Position): Promise<void> {
     const name = this.options.persona.settings.light.block;
     const counting = countingUnreadCells(runtime);
+    let plan: LightPlan | null = null;
     try {
       const emitLight = await this.emitLightOf(runtime, name);
       const spacing = lightSpacing(emitLight);
       if (spacing < 1) throw new Error(`${name} gives light ${emitLight}: too little to light a zone`);
-      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
+      const read = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
       if (counting.unread() > 0) throw new Error(`${counting.unread()} cells of the ${zone} are not loaded`);
-      if (zone === "interior") light.interior = plan.uncovered.length;
-      else light.area = plan.uncovered.length;
+      if (zone === "interior") light.interior = read.uncovered.length;
+      else light.area = read.uncovered.length;
       light.failing = false;
+      plan = read;
     } catch (error) {
       if (!light.failing) this.options.log(`could not read the light of your home: ${String(error)}`);
       light.failing = true;
     }
+    // A member's area read saves its unlit spots (plan 2026-12-23-collab-s5-walls Task 2); a non-member's saves none.
+    // Not awaited: the save queues behind the survival reflexes (up to 30 s), and the goal call must not wait for it.
+    if (plan !== null && zone === "area" && onVillageLand(this.areas, this.options.persona.username, home.dimension, home.door)) void noteUnlit(light, plan, (memory) => this.memorize(memory));
   }
 
   /** The light a block gives (the game's data), asked of the runtime once per block name. */
@@ -319,11 +304,12 @@ export class AgentMemory {
   homeLight(): HomeLightFacts | null {
     const read = this.homeRead;
     if (this.home === null || read?.home !== this.home || read.light.interior === null) return null;
-    const { light } = read;
+    const { home, light } = read;
     const lightBlock = this.options.persona.settings.light.block;
     return {
       interiorUncovered: light.interior ?? 0,
       areaUncovered: light.area,
+      village: onVillageLand(this.areas, this.options.persona.username, home.dimension, home.door),
       block: light.carried > 0 ? { name: lightBlock, count: light.carried } : null,
       lightBlock,
       craft: light.carried > 0 ? "" : light.craft?.text ?? `you carry no ${lightBlock}`,
@@ -390,14 +376,15 @@ export class AgentMemory {
   houseToImprove(): KnownPlace | null { return placeToImprove(this.homePlace(), this.temporaryHouse()); }
 
   /**
-   * Its latest own house that can still be improved: the latest note of each place name counts, an improved one no longer. A
+   * Its latest own house that can still be improved: the latest note of each place counts, an improved one no longer. A
    * small home is improved only as the home (spec D3): after a move it is not offered.
    */
   temporaryHouse(): KnownPlace | null {
     const record = this.home;
     const latest = new Map<string, KnownPlace>();
     // The home record's own house is the home, never a temporary house of its own: its learned copy is left out.
-    for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(place.name, place);
+    // A house of its own is told by its door ({@link placeNoteKey}): two of one template share a name.
+    for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(placeNoteKey(place), place);
     return [...latest.values()].reverse().find((place) => place.own === true && place.house !== undefined && place.house.starter !== true && swappableRoles(place.house).length > 0) ?? null;
   }
 
@@ -414,7 +401,7 @@ export class AgentMemory {
     if (previous !== undefined && farm.paceFresh === undefined && previous.paceFresh !== undefined) farm = { ...farm, paceFresh: previous.paceFresh };
     if (index >= 0) this.farms.splice(index, 1);
     this.farms.push(farm);
-    if (this.farms.length > KNOWN_FARMS) this.farms.splice(0, this.farms.length - KNOWN_FARMS);
+    this.farms.splice(0, this.farms.length, ...keptNotes(this.farms, this.areas, this.username, KNOWN_FARMS));
     const started = monotonicNow();
     const tally = previous?.tendedAt === farm.tendedAt ? this.farmNearTime.get(previous) : undefined;
     this.farmNearTime.set(farm, tally ?? { started, reading: this.lastPosition, near: 0, unknown: 0 });
@@ -489,18 +476,11 @@ export class AgentMemory {
   rememberShelter(hole: Omit<ShelterHole, "at">): void {
     this.shelter = { ...hole, at: new Date().toISOString() };
     this.options.log(`shelter: dug in at ${hole.x} ${hole.y} ${hole.z}, ${hole.depth} deep, ${hole.roofed ? "roofed" : "open"}`);
-    this.body.act("note_save", memoryNote({ kind: "shelter", hole: this.shelter }), "Remember this across restarts.")
-      .then((outcome) => outcome.status === "succeeded" ? this.forgetOlderShelters() : this.options.log(`could not save a memory (${outcome.status}): ${outcome.error ?? ""}`))
-      .catch((error: unknown) => this.options.log(`could not save a shelter memory: ${String(error)}`));
+    void saveShelterNote(this.noteSaver(), this.shelter);
   }
 
-  /** Deletes every shelter note but the newest; a failure leaves the old notes, the monitor shows the newest anyway. */
-  private async forgetOlderShelters(): Promise<void> {
-    const rows = await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username));
-    const stale = staleShelterNotes(rows);
-    if (stale.length === 0) return;
-    const outcome = await this.body.act("note_delete", { note_ids: stale }, "Forget the shelter hole I dug in before.");
-    if (outcome.status !== "succeeded") this.options.log(`could not forget old shelter notes (${outcome.status}): ${outcome.error ?? ""}`);
+  private noteSaver(): NoteSaver {
+    return { username: this.options.persona.username, runtime: this.options.runtime, body: this.body, log: this.options.log };
   }
 
   /**
@@ -510,7 +490,6 @@ export class AgentMemory {
   async areasToShow(snapshot: BotSnapshot): Promise<ProtectedArea[]> {
     return withPeerAreas(this.areas, this.options.runtime, snapshot.position);
   }
-
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
   async recallAreas(reads: StartReader): Promise<void> {
     await recallProtectedAreas(reads, this.options.runtime, this.areas, this.options.log);
@@ -518,9 +497,10 @@ export class AgentMemory {
 
   /**
    * Reads others' claims around where `snapshot` stands (one SQL read through the runtime), before each decision that
-   * shows them. A failed read keeps the last list and is logged once until a read works again. Never rejects.
+   * shows them, after its own protected rows are read again ({@link AreaRefresh}). A failed read keeps the last list and is logged once until a read works again. Never rejects.
    */
   async refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]> {
+    await this.areaRefresh.refresh(this.options.runtime, this.areas);
     try {
       const read = await this.options.runtime.signClaims(this.options.persona.username, { position: snapshot.position, dimension: snapshot.dimension });
       this.claims.splice(0, this.claims.length, ...read);
@@ -532,27 +512,33 @@ export class AgentMemory {
       if (!this.claimsReadFailing) this.options.log(`could not read others' sign claims: ${String(error)}; keeps the ${this.claims.length} it knew`);
       this.claimsReadFailing = true;
     }
+    await writeMemberHouses({ runtime: this.options.runtime, areas: this.areas, self: this.options.persona.username, dimension: snapshot.dimension, log: this.options.log, kin: this.kinHomes() }, this.claims, this.home, this.places);
     return [...this.claims];
   }
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed or the brain was stopped. */
   async recallMemory(reads: StartReader = readOnce): Promise<Recalled | null> {
-    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
+    // Many farms: the bot's own and members' are each capped once their owners are known.
+    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: 8 * KNOWN_FARMS,times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
     const { username } = this.options.persona;
     try {
       const read = await readMemoryRows(reads, this.options.runtime, { notes: recallQuery(username, limits), shelter: shelterNotesQuery(username) }, this.options.log);
-      if (!read.done) return null;
-      const recalled = recall(newestFirst(read.value.notes), limits);
+      // The wall cells it placed are read apart too, before anything is kept (`recallWallCells`).
+      if (!read.done || !(await recallWallCells(reads, this.noteSaver(), this.wall))) return null;
+      const parsed = recall(newestFirst(read.value.notes), limits); const recalled = parsed.haul?.released === undefined ? parsed : await forgetReleasedAt(parsed, this.options.runtime, username); // no release: no extra await, so startup keeps its turn order
       this.places.push(...recalled.places);
       [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
-      this.farms.push(...recalled.farms);
+      // The rows say whose each farm is; read only when the cap may drop one (a failed read counts them all as own).
+      const areas = recalled.farms.length > KNOWN_FARMS ? await this.options.runtime.protectedRegions().catch(() => []) : [];
+      this.farms.push(...keptNotes(recalled.farms, areas, this.options.persona.username, KNOWN_FARMS));
       for (const use of recalled.animalUses) this.keepAnimalUse(use);
       restoreHerds(this, recalled.herds);
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
+      [this.villagePlaces, this.villageWarehouseEnded, this.villageFree, this.villageClaim] = [recalled.villagePlaces, recalled.villageWarehouseEnded, recalled.villageFree, recalled.villageClaim];
       this.shelter = recallShelter(read.value.shelter);
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);

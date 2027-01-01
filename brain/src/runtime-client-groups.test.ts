@@ -149,7 +149,7 @@ const chickenInSight = (distance: number, count: number) => [{ name: "chicken", 
 
 test("a chicken in sight is a source of cooked_chicken, at its distance", async () => {
   const runtime = overStub(chickenWorld({ mobs: chickenInSight(21, 2), whereabouts: [CHICKEN] }));
-  const sources = await foodSources(runtime, runtime.snapshot, new AbortController().signal);
+  const sources = await foodSources(runtime, null, runtime.snapshot, new AbortController().signal);
   assert.deepEqual(sources.map(({ kind, item, mob, distance }) => `${kind} ${item} ${mob ?? "-"} ${Math.round(distance)}`), ["animal cooked_chicken chicken 21"]);
 });
 

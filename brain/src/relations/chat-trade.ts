@@ -23,6 +23,17 @@ type SwapTerms = Pick<TradeDecision, "give" | "get">;
 /** How the character judges a swap for itself. */
 export type SwapJudge = (terms: SwapTerms, snapshot: BotSnapshot) => Promise<SwapJudgement>;
 
+/**
+ * `names` less each mined block (`mined`: block to what breaking it gives) with a drop of it carried: that block is had. A
+ * block that is among its own drops (gravel, wheat) is judged by its own name, so another drop of it stands for nothing.
+ */
+export function withoutMinedHad(names: Iterable<string>, mined: ReadonlyMap<string, readonly string[]>, inventory: BotSnapshot["inventory"]): string[] {
+  return [...names].filter((name) => {
+    const drops = mined.get(name);
+    return drops === undefined || drops.includes(name) || !drops.some((drop) => carriedOf(inventory, drop) > 0);
+  });
+}
+
 export interface RefusedTrade {
   readonly mind: Pick<Mind, "chat">;
   /** The chat input the first reply answered, with the relations block it was given. */
@@ -68,7 +79,7 @@ export function restatedLine(t: Trade, d: TradeDecision): string {
 }
 
 /** The reply without its trade: the rest of the line stands. */
-function withoutTrade(decision: ChatDecision): ChatDecision {
+export function withoutTrade(decision: ChatDecision): ChatDecision {
   const { trade: _removed, ...rest } = decision;
   return rest;
 }

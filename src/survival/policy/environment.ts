@@ -82,13 +82,13 @@ export interface UnburyResponse {
 }
 
 /**
- * A block fills the head: dig the eye cell out, and again while more falls in (plan 2026-12-24-r64-body T2, D1); `aside`:
- * that dig would let lava in, so the way out is to the side.
+ * A block fills the head: dig the eye cell out, and again while more falls in (plan 2026-12-24-r64-body T2, D1);
+ * `keptBecause`: why that block stays, so the way out is to the side.
  */
-export function decideUnburyResponse(cell: Vec3, block: string, aside = false): ResponseDecision<UnburyResponse> {
-  const way = aside
-    ? "digging it would let lava in, so it leaves that block and moves its head clear of it"
-    : "it digs it out, and again while more falls in";
+export function decideUnburyResponse(cell: Vec3, block: string, keptBecause: string | null = null): ResponseDecision<UnburyResponse> {
+  const way = keptBecause === null
+    ? "it digs it out, and again while more falls in"
+    : `${keptBecause}, so it leaves that block and moves its head clear of it`;
   return {
     kind: "respond",
     response: { kind: "unbury", cell, block },

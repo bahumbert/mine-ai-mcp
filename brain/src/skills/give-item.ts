@@ -1,6 +1,6 @@
 // Giving an item to a player (give_item): walk up to them, then drop it at them, keeping what an agreed trade owes to someone else.
 import type { ActOutcome } from "../body.ts";
-import { handedOver, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
+import { handedOver, leftAtFeet, othersWhoTook, recipientSettled, recipientTook, tossSpot } from "../give-result.ts";
 import { carriedOf, owedSentence, spareFor } from "../relations/items.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -17,8 +17,8 @@ const RECIPIENT_CROWDED_CODE = "[DROP_RECIPIENT_CROWDED]";
 /** The code `drop_item` answers with when the recipient stands still where no toss from a spot in reach gets to them (a ledge, a wall between): nothing was tossed. */
 const RECIPIENT_OUT_OF_REACH_CODE = "[DROP_RECIPIENT_OUT_OF_REACH]";
 
-/** How far across (blocks) a failed walk to a player may have ended for the hand-over's own approach to take over. */
-const BESIDE_RANGE = 6;
+/** How far across (blocks) a failed walk to a player may have ended for the hand-over's own approach to take over; an errand is told where its poster is only farther than this (`village/errand.ts`). */
+export const BESIDE_RANGE = 6;
 
 /** Whether the player is seen and within `BESIDE_RANGE` blocks across of where I stand (a height difference does not count). */
 async function endedBeside(context: SkillContext, player: string): Promise<boolean> {
@@ -85,6 +85,10 @@ export async function giveTo(context: SkillContext, player: string, item: string
   const others = othersWhoTook(outcome.result);
   const left = others.length > 0 ? `tossed ${count} ${item} to ${player}, but ${others.join(" and ")} picked it up (${player} took ${taken ?? 0})` : `left ${count} ${item} at ${player}'s feet (not picked up yet)`;
   const step = stepOf("drop_item", outcome, unconfirmed ? left : `gave ${count} ${item} to ${player}`);
-  const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true } : step;
+  const lies = unconfirmed ? leftAtFeet(outcome.result, item) : null;
+  // A toss reaches only its own dimension: the one I tossed in. Its life counts from the world age now, after the walk up
+  // and the toss; a status that fails here must not lose the toss's answer.
+  const atFeet = lies === null ? null : { count: lies.count, at: { ...lies.at, dimension: before.dimension }, age: (await context.runtime.status().catch(() => before)).clock?.worldAge };
+  const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true, ...(atFeet !== null && { atFeet }) } : step;
   return { result: given, taken, settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result), others };
 }

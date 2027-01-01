@@ -106,6 +106,40 @@ test("a held answer keeps its to and type, and loses its trade and asksOf", asyn
   assert.deepEqual(decision, { say: "", route: "talk", request: "", to: ["Ayla"], type: "request", secondLook: "held" });
 });
 
+test("a held answer keeps what the player's line says to this bot's chest ask, and loses its own answer to the player's ask", async () => {
+  const items = [{ item: "bread", count: 5 }];
+  for (const chest of [{ iAsked: { list: items } }, { lentToMe: { list: items } }] as const) {
+    const answer = "iAsked" in chest ? "yes" : "stop";
+    const reply = { ...UNFIT, lent: answer };
+    const chat = new ScriptedModel("chat").reply(reply, reply).checkReply(UNFIT_CHECK, UNFIT_CHECK);
+    const decision = await mindOver(chat).mind.chat(lineInput({ chest }), signal);
+    assert.deepEqual([decision.secondLook, decision.say, decision.lent], ["held", "", answer]);
+  }
+  const lend = { ...UNFIT, lend: "yes" };
+  const chat = new ScriptedModel("chat").reply(lend, lend).checkReply(UNFIT_CHECK, UNFIT_CHECK);
+  const decision = await mindOver(chat).mind.chat(lineInput({ chest: { asked: { list: items, held: items } } }), signal);
+  assert.deepEqual([decision.secondLook, decision.say, decision.lend], ["held", "", undefined]);
+});
+
+test("a held answer keeps a player's own yes or no to an invitation, not this bot's word on an asking or a vote, nor one said to another", async () => {
+  const heldJoin = async (kind: "answer" | "ask" | "vote", join: "yes" | "no", line: string) => {
+    const reply = { ...UNFIT, join };
+    const chat = new ScriptedModel("chat").reply(reply, reply).checkReply(UNFIT_CHECK, UNFIT_CHECK);
+    const runtime = new FakeRuntime();
+    const input = lineInput({
+      message: { username: "Steve", channel: "chat", message: line, addressed: true },
+      snapshot: { ...runtime.snapshot, players: [{ username: "Steve", position: null }, { username: "Bruno", position: null }] },
+      player: { kind, facts: "", ...(kind === "answer" && { seenInviteId: "invite-1" }) },
+    });
+    const decision = await mindOver(chat).mind.chat(input, signal);
+    assert.deepEqual([decision.secondLook, decision.say], ["held", ""]);
+    return decision.join;
+  };
+  for (const join of ["yes", "no"] as const) assert.equal(await heldJoin("answer", join, "Ayla, that is my answer"), join);
+  for (const kind of ["ask", "vote"] as const) assert.equal(await heldJoin(kind, "yes", "Ayla, may I live here?"), undefined, kind);
+  assert.equal(await heldJoin("answer", "yes", "yes I will come and see Bruno"), undefined);
+});
+
 test("a talk answer checked while the check model is away rejects as the model being away", async () => {
   const chat = new ScriptedModel("chat").reply(TALK).checkAway();
   await assert.rejects(mindOver(chat).mind.chat(lineInput(), signal), ModelUnavailable);

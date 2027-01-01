@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { BreakEvaluation, PolicyDecision } from "../movements/policy.js";
 import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, unharvestableRefusal } from "../movements/policy.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { packKey, type BlockObservation, type BlockPosition, type LoadedBlock, type WorldView } from "../world/world.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import { type BreakPlan, breakPlanner, StateTable, stateCount } from "./break-plans.js";
@@ -171,13 +172,18 @@ export function createBreakRules(
   regionRefusal: RegionRefusal,
 ) {
   const { stateBreak, refusedAtCell, unloaded, prohibited } = createStateBreaks(bot, options, protectedNames);
+  /** The region or sealed pit refusing a break here; a build's village wall cell passes a member's plot edge. */
+  const refusedByPlace = ({ x, y, z }: BlockPosition): PolicyDecision | null =>
+    regionRefusal(x, y, z, options.villageWallCells?.has(packKey(x, y, z))) ?? sealedPitRefusal(bot, x, y, z);
   return {
     priceBreak: (observation: BlockObservation): BreakEvaluation =>
       observation.kind === "unloaded" ? unloaded : stateBreak(observation),
     confirmBreak: (observation: BlockObservation, position: BlockPosition, world: WorldView): PolicyDecision => {
       if (observation.kind === "unloaded") return unloaded.decision;
       if (refusedAtCell(observation, position)) return prohibited.decision;
-      const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
+      const owned = guardedBreak(bot, position);
+      if (owned !== null) return { kind: "prohibited", reason: owned };
+      const refused = refusedByPlace(position);
       if (refused !== null) return refused;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return UNDER_WATER;
       return opensIntoLiquid(world, position.x, position.y, position.z) ? OPENS_INTO_LIQUID : ALLOWED_STEP;
@@ -190,7 +196,9 @@ export function createBreakRules(
       // given: a requested break is judged by cell, and a protected cell
       // refuses before the tool is questioned.
       if (refusedAtCell(observation, position)) return prohibited;
-      const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
+      const owned = guardedBreak(bot, position);
+      if (owned !== null) return { decision: { kind: "prohibited", reason: owned }, tool: verdict.tool };
+      const refused = refusedByPlace(position);
       if (refused !== null) return { decision: refused, tool: verdict.tool };
       if (verdict.decision.kind === "prohibited" && verdict.decision.cause === "unharvestable") return verdict;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return { decision: UNDER_WATER, tool: verdict.tool };

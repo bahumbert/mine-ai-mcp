@@ -51,13 +51,28 @@ CREATE TABLE IF NOT EXISTS protected_regions (
   reason TEXT NOT NULL,
   created_by_bot_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+  plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen', 'warehouse')),
   centre_x INTEGER,
   centre_y INTEGER,
   centre_z INTEGER,
   land_id INTEGER,
+  village INTEGER NOT NULL DEFAULT 0 CHECK (village IN (0, 1)),
+  seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1)),
   CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
 ) STRICT;
+
+-- A plot or plain box the zone pass saw and the bot then released: the pass does not store it again. Keyed by its own fields (a plain box by its door).
+-- plot_kind is NULL for a plain box. NULL is distinct in a UNIQUE constraint, so the key is an index on COALESCE.
+CREATE TABLE IF NOT EXISTS released_seen (
+  released_id INTEGER PRIMARY KEY,
+  dimension TEXT NOT NULL,
+  plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen', 'warehouse')),
+  centre_x INTEGER NOT NULL,
+  centre_y INTEGER NOT NULL,
+  centre_z INTEGER NOT NULL,
+  owner TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS released_seen_key ON released_seen (dimension, COALESCE(plot_kind, ''), centre_x, centre_y, centre_z, owner);
 
 CREATE TABLE IF NOT EXISTS stronghold_throws (
   throw_id TEXT PRIMARY KEY,
@@ -258,6 +273,18 @@ CREATE TABLE IF NOT EXISTS observed_containers (
   UNIQUE (dimension, block_x, block_y, block_z)
 ) STRICT, WITHOUT ROWID;
 
+-- AUTOINCREMENT: an ID once used is never given again, so a return to a replaced or revoked grant finds no row.
+CREATE TABLE IF NOT EXISTS chest_grants (
+  grant_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK (operation IN ('take', 'put')),
+  item_name TEXT NOT NULL,
+  remaining INTEGER NOT NULL CHECK (remaining >= 0),
+  expires_at TEXT NOT NULL,
+  UNIQUE (bot_id, owner, operation, item_name)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS placed_containers (
   container_key TEXT PRIMARY KEY,
   dimension TEXT NOT NULL,
@@ -352,7 +379,7 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'memories', 'y', 'Bot feet position Y when the memory was saved.'),
   ('main', 'memories', 'z', 'Bot feet position Z when the memory was saved.'),
   ('main', 'memories', 'world_age_ticks', 'Latest server-reported world age in game ticks; null before the first time update. Not personal playtime.'),
-  ('main', 'protected_regions', NULL, 'Boxes of blocks this bot never digs or scaffolds in (its builds, areas it was asked to respect); written by protect_region, removed by unprotect_region.'),
+  ('main', 'protected_regions', NULL, 'Boxes of blocks this bot never digs or scaffolds in (its builds, areas it was asked to respect); written by protect_region (a told or asked one replaces the seen rows of this bot that it overlaps) and by the zone watch (rows flagged seen); removed by unprotect_region, and by the zone watch while a row is still seen.'),
   ('main', 'protected_regions', 'region_id', 'Unique region identifier, the id unprotect_region takes.'),
   ('main', 'protected_regions', 'dimension', 'Dimension the box lies in.'),
   ('main', 'protected_regions', 'min_x', 'Smallest block X inside the box (inclusive).'),
@@ -366,11 +393,21 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'protected_regions', 'reason', 'Why the region was protected, in the caller''s words.'),
   ('main', 'protected_regions', 'created_by_bot_id', 'Bot whose runtime stored the region.'),
   ('main', 'protected_regions', 'created_at', 'UTC timestamp when the region was stored.'),
-  ('main', 'protected_regions', 'plot_kind', 'home, farm or pen when the row is a plot of a land; NULL for a built box or a plain box.'),
-  ('main', 'protected_regions', 'centre_x', 'Centre block X of the plot (set exactly when plot_kind is set).'),
-  ('main', 'protected_regions', 'centre_y', 'Centre block Y of the plot (set exactly when plot_kind is set).'),
-  ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot (set exactly when plot_kind is set).'),
+  ('main', 'protected_regions', 'plot_kind', 'home, farm, pen or warehouse when the row is a plot of a land; NULL for a built box or a plain box.'),
+  ('main', 'protected_regions', 'centre_x', 'Centre block X of the plot; for a seen plain box, the X of its sign door (its release is recorded under it); NULL for any other box.'),
+  ('main', 'protected_regions', 'centre_y', 'Centre block Y of the plot; for a seen plain box, the Y of its sign door (its release is recorded under it); NULL for any other box.'),
+  ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot; for a seen plain box, the Z of its sign door (its release is recorded under it); NULL for any other box.'),
   ('main', 'protected_regions', 'land_id', 'region_id of the land''s first plot; NULL when the row is its own land (a first plot or a plain box).'),
+  ('main', 'protected_regions', 'village', '1 when the region is a village region of another member (only a village farm opens to other bots in wave 1); 0 otherwise.'),
+  ('main', 'protected_regions', 'seen', '1 when the zone pass saw the plot or plain box in the zone the bot knows (it may be dropped once it is no longer seen); 0 for a row stored by protect_region or told; never set on a built box.'),
+  ('main', 'released_seen', NULL, 'Plots and plain boxes the zone pass saw and the bot then released (unprotect_region of a seen plot or of a seen box with a door): the pass does not store them again. Written by unprotect_region only.'),
+  ('main', 'released_seen', 'released_id', 'Unique identifier of the release record.'),
+  ('main', 'released_seen', 'dimension', 'Dimension the released plot or box lies in.'),
+  ('main', 'released_seen', 'plot_kind', 'home, farm, pen or warehouse: the released plot''s kind; NULL for a released plain box.'),
+  ('main', 'released_seen', 'centre_x', 'Centre block X of the released plot, or the X of the released box''s door.'),
+  ('main', 'released_seen', 'centre_y', 'Centre block Y of the released plot, or the Y of the released box''s door.'),
+  ('main', 'released_seen', 'centre_z', 'Centre block Z of the released plot, or the Z of the released box''s door.'),
+  ('main', 'released_seen', 'owner', 'Owner of the released plot or box, as stored on its row.'),
   ('main', 'stronghold_throws', NULL, 'Durable Eye of Ender measurements, scoped to a named search, bot and dimension in this world. Reused after cancellation or restart.'),
   ('main', 'stronghold_throws', 'throw_id', 'Unique throw attempt identifier, written before using an eye.'),
   ('main', 'stronghold_throws', 'bot_id', 'Bot that attempted this throw.'),
@@ -521,6 +558,14 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'placed_containers', 'block_name', 'Minecraft block name the bot saw at this location when it placed it.'),
   ('main', 'placed_containers', 'placed_by_bot_id', 'Bot whose placement put the container here.'),
   ('main', 'placed_containers', 'placed_at', 'UTC timestamp of the confirmed placement.'),
+  ('main', 'chest_grants', NULL, 'Items this bot may take from, or put into, another owner''s chest, granted by that owner in chat and counted down by each withdraw or deposit; a grant ends when used up, at its end time or on the owner''s revoke.'),
+  ('main', 'chest_grants', 'grant_id', 'Grant row ID; never reused, so a return to a row replaced or revoked since changes nothing.'),
+  ('main', 'chest_grants', 'bot_id', 'Bot that holds the grant.'),
+  ('main', 'chest_grants', 'owner', 'Lower-case name of the bot or player whose chest the grant covers.'),
+  ('main', 'chest_grants', 'operation', 'take: withdraw from the owner chest; put: deposit into it.'),
+  ('main', 'chest_grants', 'item_name', 'Minecraft item name the grant covers.'),
+  ('main', 'chest_grants', 'remaining', 'Items of this grant still allowed; a withdraw or deposit takes them down and a settled attempt gives back what it did not move.'),
+  ('main', 'chest_grants', 'expires_at', 'UTC timestamp when the grant ends; a grant is open while this is later than now and remaining is above 0.'),
   ('main', 'observed_container_items', NULL,'One query-friendly total row per item name in the last-observed contents of each container.'),
   ('main', 'observed_container_items', 'container_key', 'Parent observed_containers location key.'),
   ('main', 'observed_container_items', 'dimension', 'Mineflayer dimension containing the container.'),

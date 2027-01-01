@@ -13,6 +13,9 @@ export const ENOUGH_FOOD_POINTS = 20;
 /** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
 export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
 
+/** Free blocks a new farm or pen keeps from another's land (a plot row or a seen row) that it would come nearer to than the land already is (spec D8, `plots.ts` `nearOthersZone`). Changed here only. */
+export const ZONE_KEEP_DISTANCE = 60;
+
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 
@@ -72,7 +75,7 @@ export const engineSettingsSchema = z.strictObject({
     /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
     openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
   }).prefault({}),
-  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). */
+  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). It is also for how long a bot that was refused a loan as a stranger is offered no ask of that owner (`chest-asks.ts`). */
   safety: z.strictObject({
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
@@ -109,16 +112,22 @@ export const engineSettingsSchema = z.strictObject({
     payBackMinutes: z.number().positive().max(1_440).default(10),
     /** Minutes before an unanswered proposal is cancelled, and before "nobody has given yet" is told. */
     startMinutes: z.number().positive().max(1_440).default(3),
+    /** Minutes after the first step, or after the last new higher count, before a taken help need is over; paused while the taker holds its items (spec D4: the quiet clock). */
+    helpQuietMinutes: z.number().min(1).max(60).default(15),
     /** A gain in the inventory may come from a partner at most this many blocks away (Manhattan). */
     handoffDistance: z.number().int().min(1).max(64).default(4),
     /** Minutes after which what a partner said it has or needs is forgotten. */
     offersForgetMinutes: z.number().positive().max(10_080).default(60),
+    /** Minutes a bot waited on (a move's partner, an unfinished warehouse's builder) may be out of the game before it is gone for good: a day, so a night off or a partner started again the next morning ends nothing. */
+    goneForGoodMinutes: z.number().positive().max(10_080).default(1_440),
     /** Trades open at once, one per partner. */
     maxOpenTrades: z.number().int().min(1).max(20).default(3),
     /** A trade partner counts only when seen and at most this many blocks away (Manhattan). */
     tradeReach: z.number().int().min(1).max(256).default(32),
     /** A trade partner is sought (drawn, planned, walked to or called) when seen and at most this many blocks away (Manhattan): the Localized Chat talk range, so a partner who hears the bot counts. The hand-over terms keep `tradeReach`. */
     seekReach: z.number().int().min(1).max(256).default(64),
+    /** Minutes what a bot lends another from its chests stays open (spec 2026-12-23-collab-s2a-chests D3). */
+    chestGrantMinutes: z.number().int().min(1).max(60).default(10),
     /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is 0 at `zeroAt`, `chanceAtZero` at 0 and 100 % at `fullAt`, in straight lines; a name in the persona's `authority` is not rolled. */
     obey: z.strictObject({
       /** The score at which the chance of taking an order is 0 (-100..-1); the chance rises in a straight line from there to 0. */
@@ -172,15 +181,15 @@ export const engineSettingsSchema = z.strictObject({
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`); `dislike` caps a settled score. */
+      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`) and the village offer's friend test (`village/offer.ts`); `dislike` caps a settled score. */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),
       }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
-      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band. */
+      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band; `atMember` for a bot of its village, at any score (owner 2026-12-26). */
       take: z.strictObject({
-        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5),
-      }).refine((t) => t.atFriend <= t.atTop, "take must not fall: atFriend <= atTop").prefault({}),
+        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5), atMember: z.number().min(0).max(1).default(1),
+      }).refine((t) => t.atFriend <= t.atTop && t.atTop <= t.atMember, "take must not fall: atFriend <= atTop <= atMember").prefault({}),
       /** Minutes a request waits for any answer before it counts as ignored. */
       requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
     }).prefault({}),

@@ -275,6 +275,7 @@ test("reports the observed clock without predicting daylight outside the Overwor
       result.situation.clock,
       {
         timeOfDay: 11934,
+        worldAge: 24000,
         phase: null,
         ticksUntilChange: null,
         minutesUntilChange: null,
@@ -308,6 +309,7 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
   assert.deepEqual(situation.vitals, { health: 18.1, food: 12, saturation: 0.4, airSupplyTicks: null, burning: null, burn: null, armour: null, armourToughness: null });
   assert.deepEqual(situation.clock, {
     timeOfDay: 13826,
+    worldAge: 24000,
     phase: "night",
     ticksUntilChange: 9633,
     minutesUntilChange: 8,

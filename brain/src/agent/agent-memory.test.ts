@@ -2,18 +2,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { recallWallBuilt } from "../apart-notes.ts";
+import { readOnce } from "./start-reads.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm, type KnownHerd,type KnownPen, type PenCensus } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
-import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { areaKey, type BotSnapshot, type KnownContainer, type Position, type ProtectedArea, type SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
+import { villageRowsSeenBy } from "../testing-land.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
-import { AgentMemory } from "./agent-memory.ts";
+import { AgentMemory, HOME_AREA_READ_MS } from "./agent-memory.ts";
+import { cellsIn, DIM, EAST_WALL, HOME, HOST, MEMBER_HOME, plotRow, wallUp, world } from "../village/wall-fixtures.test.ts";
+import { wallSite } from "../village/wall-site.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
+import { keepNoteIds } from "../test-support/fake-note-ids.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
 import { censusNow } from "./pen-census.ts";
+import { opportunitiesFor } from "./house-opportunities.ts";
 import { queryBotData } from "../../../src/actions/query-bot-data/query-bot-data.ts";
 import { QUERY_BOT_DATA_MAX_ROWS } from "../../../src/bot-data/query-result.ts";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
@@ -126,6 +134,36 @@ test("a stage-less tend keeps no old estimate, restarts the tally and leaves mis
   for (let i = 1; i <= 4; i++) memory.learnFarm({ ...farm, centre: { ...farm.centre, x: i * 20 } });
   assert.equal(memory.farms.length, 4);
   assert.equal(memory.nearMinutes(old), null, "a trimmed farm's tally is dropped");
+});
+
+test("after a release and a restart, recall names no farm of the old land and keeps the farm beside it", async () => {
+  const runtime = new FakeRuntime();
+  const farmAt = (x: number): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre: { x, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", state: { planted: 8, ripe: 0, empty: 0 } });
+  const old = { x: 0, y: 64, z: 0 };
+  runtime.notes = [
+    memoryNote({ kind: "farm", farm: farmAt(17) }),
+    memoryNote({ kind: "farm", farm: farmAt(30) }),
+    memoryNote({ kind: "haul", oldDoor: old, carried: [], released: { doors: [old], centres: [old, { x: 17, y: 64, z: 0 }] } }),
+  ];
+  const restarted = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.farms.map((farm) => farm.centre.x), [30]);
+});
+
+test("after a release and a restart, set_home names no house of the old land: its home and its noted place are not recalled", async () => {
+  const runtime = new FakeRuntime();
+  const old = { x: 0, y: 64, z: 0 };
+  const oldHome: HomeRecord = { ...homeA, door: old, house: { ...homeA.house, door: old, dimension: "overworld" } };
+  const oldPlace: KnownPlace = { name: "the old house", detail: "door 0 64 0 facing north", own: true, house: oldHome.house };
+  runtime.notes = [
+    memoryNote({ kind: "home", home: oldHome }),
+    memoryNote({ kind: "place", place: oldPlace }),
+    memoryNote({ kind: "haul", oldDoor: old, carried: [], released: { doors: [old], centres: [old] } }),
+  ];
+  const restarted = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.equal(restarted.home, null);
+  assert.deepEqual(restarted.places.filter((place) => place.house !== undefined), []);
 });
 
 test("a cancelled tend keeps all 25 near-minutes and the next reading continues that tally", async () => {
@@ -259,9 +297,10 @@ test("memories an earlier run saved as notes come back: places, its own last obj
   const prompt = planner.requests[0]?.[1]?.content ?? "";
   assert.match(prompt, /the old hut \(door 1 64 1 facing south\); the small medieval house you built for Steve/u);
   assert.match(prompt, /collect 16 oak_log: done/u);
-  // The memories, then the newest shelter note (none saved here), then its activity notes, to forget those older than its last hour of play.
+  // The memories, then the newest shelter note (none saved here), then the wall cells it placed (none either: the start's own
+  // read of them, `recallWallCells`), then its activity notes, to forget those older than its last hour of play.
   // Then the home survey's two site reads: the no-house line shows with an unfinished normal house too (spec 2026-12-24-small-homes D2, O8).
-  assert.equal(runtime.queries.length, 5);
+  assert.equal(runtime.queries.length, 6);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).unfinished, house);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).places.map((place) => place.name), ["the small medieval house you built for Steve"]);
 });
@@ -307,6 +346,16 @@ test("what a use gave is noted, comes back in the next run, and the newest use o
   assert.deepEqual(restarted.animalLearned(), { sheep: "shears gave white_wool", cow: "bucket gave milk_bucket" });
   restarted.learnAnimalUse({ animal: "sheep", item: "iron_axe", gained: [{ item: "mutton", count: 1 }] });
   assert.deepEqual(restarted.animalLearned().sheep, "iron_axe gave mutton", "the newest use of the kind");
+});
+
+test("the wall cells it placed are recalled after a restart, so the next note keeps them", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const cells = [{ x: -10, y: 64, z: -10, block: "cobblestone" }, { x: -10, y: 65, z: -10, block: "cobblestone" }];
+  runtime.notes = [memoryNote({ kind: "village_built", cells })];
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.wall.built, cells);
 });
 
 test("the same item on the same animal is kept once, newest; eight uses are kept and a ninth forgets the oldest (T10)", () => {
@@ -376,6 +425,16 @@ test("an own objective carries the purpose the goal tier gave; every step under 
   assert.equal(own?.kind === "objective" ? own.purpose : "missing", "building");
   const step = events.find((event) => event.kind === "step");
   assert.ok(step?.kind === "step" && step.purpose === "building" && step.activity === "woodcutting", "cut for building");
+});
+
+test("a wall step the open-wall hint leads to records activity building and the purpose its objective gave (walls Task 15 step 2)", async (t) => {
+  const runtime = new FakeRuntime();
+  const { events, planner, action } = journaledAgent(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "close the gap in the village wall", for: "building" }, { objective: "rest", for: "none" });
+  action.reply({ step: { skill: "wall", stretch: "north 40,12", block: "cobblestone" } }, { done: "placed a stretch" });
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "finished"));
+  const step = events.find((event) => event.kind === "step");
+  assert.ok(step?.kind === "step" && step.activity === "building" && step.purpose === "building", "the wall step counts as building for the objective's purpose");
 });
 
 test("an objective that runs a house or farm step is for that work from then on, whatever the goal tier labelled it (run 11)", async (t) => {
@@ -515,6 +574,84 @@ function tomsHouse(runtime: FakeRuntime): SignClaimFact {
   const { x, y, z } = runtime.snapshot.position;
   return { owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom", "keep out"] };
 }
+
+test("refreshClaims writes the village row of a member's house on the bot's home land, and releases no row", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  memory.home = { ...homeA, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, house: { ...homeA.house, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, claim: PLACED_CLAIM } };
+  const dirksHouse: SignClaimFact = { owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } };
+  runtime.claims = [dirksHouse];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "Dirk's house is written as a village row");
+  const rows = runtime.areas.length;
+  runtime.claims = [];
+  await memory.refreshClaims({ ...snapshot, dimension: "minecraft:the_nether" });
+  assert.equal(runtime.areas.length, rows, "a Nether snapshot, with no claim left, removes no row");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false);
+});
+
+/** The claim of a home whose sign is placed (what claim-visit learns once the sign is written). */
+const PLACED_CLAIM = { position: { x: 19, y: 65, z: 0 }, facing: "north" as const, attach: "wall" as const, placed: true };
+
+test("refreshClaims: an unsigned home writes no village row, and the row comes once its claim sign is learned", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  const door = { x: 0, y: 64, z: 0 };
+  memory.home = { ...homeA, door, dimension: snapshot.dimension, house: { ...homeA.house, door, dimension: snapshot.dimension } };
+  runtime.claims = [{ owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } }];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk").length, 0, "the home's sign is not placed yet: no row");
+  memory.learnPlace({ name: homeA.name, detail: "door 0 64 0 facing north", own: true, home: true, house: { ...homeA.house, door, dimension: snapshot.dimension, claim: PLACED_CLAIM } });
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "the learned placed claim signs the home: the row is written");
+});
+
+/** Dirk's house on the home at (0,64,0), as `signClaims` answers it in `dimension`. */
+function dirksHouseIn(dimension: string): SignClaimFact {
+  return { owner: "Dirk", kind: "structure", pending: false, dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } };
+}
+
+/** An agent whose home on (0,64,0) is signed, with Dirk's house written as a village row by a first read. */
+async function memberRowWritten(runtime: FakeRuntime): Promise<{ memory: AgentMemory; snapshot: BotSnapshot }> {
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  memory.home = { ...homeA, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, house: { ...homeA.house, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, claim: PLACED_CLAIM } };
+  runtime.claims = [dirksHouseIn(snapshot.dimension)];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "the first read writes Dirk's village row");
+  runtime.submitted.length = 0;
+  return { memory, snapshot };
+}
+
+test("a failed claim read removes no village row: Dirk's row stays and no unprotect is sent", async () => {
+  const runtime = new FakeRuntime();
+  const { memory, snapshot } = await memberRowWritten(runtime);
+  const read = runtime.signClaims.bind(runtime);
+  runtime.signClaims = async () => { throw new Error("database is locked"); };
+  await memory.refreshClaims(snapshot);
+  await memory.refreshClaims(snapshot);
+  runtime.signClaims = read;
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "a failed read leaves Dirk's village row");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false, "and it releases nothing");
+});
+
+test("200 nearer claims that leave out a member's house remove none of its row", async () => {
+  const runtime = new FakeRuntime();
+  const { memory, snapshot } = await memberRowWritten(runtime);
+  // The read answers at most 200 claims, nearest first: a member's house beyond them is not in the list, and no other claim touches the land.
+  runtime.claims = Array.from({ length: 200 }, (_, i) => ({ owner: `Nearer${i}`, kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 1000 + i, y: 64, z: 0 }, max: { x: 1002 + i, y: 66, z: 2 }, sign: { x: 999 + i, y: 65, z: 0 }, lines: [`Nearer${i}`, "keep out"], door: { x: 1001 + i, y: 64, z: 0 } }));
+  assert.equal((await memory.refreshClaims(snapshot)).length, 200, "the read answers the 200 nearer claims");
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "Dirk's village row stays");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false, "and it releases nothing");
+});
 
 test("a failed claim read keeps the last list and logs once", async () => {
   const runtime = new FakeRuntime();
@@ -767,6 +904,10 @@ test("newer places drop other places, never a house of its own; a house's older 
   const improved: KnownPlace = { ...placeA, detail: "improved", house: { ...placeA.house!, materials: {}, dimension: "minecraft:overworld" } };
   memory.learnPlace(improved);
   assert.deepEqual(memory.places, [sameNameB, ...[3, 4, 5, 6, 7, 8].map(hut), improved]);
+  // A later note of that door that is no kept one (another player's, say) takes no house of its own out of the list.
+  const { own: _own, ...theirs } = improved;
+  memory.learnPlace(theirs);
+  assert.deepEqual(memory.places.filter((place) => place.house?.door.x === placeA.house!.door.x), [improved, theirs]);
 });
 
 test("with more houses of its own than the places it keeps, none is dropped and the newest place is still learned", () => {
@@ -817,6 +958,15 @@ test("a finished home is no house to improve: the temporary own house is", () =>
   memory.learnPlace(temporary);
   assert.deepEqual(memory.houseToImprove(), temporary);
   assert.equal(memory.hasOwnHome(), true);
+});
+
+test("an improved house does not hide a temporary one of its name at another door", () => {
+  const memory = memoryWith();
+  const temporary: KnownPlace = { ...placeB, name: "the hut you built", house: { ...MEDIEVAL, door: DOOR_B, materials: { wall: "dirt" }, dimension: "overworld" } };
+  const improved: KnownPlace = { ...temporary, house: { ...MEDIEVAL, door: { ...DOOR_B, x: 40 }, materials: {}, dimension: "overworld" } };
+  memory.learnPlace(temporary);
+  memory.learnPlace(improved);
+  assert.deepEqual(memory.temporaryHouse(), temporary);
 });
 
 test("a learned copy of the home's door is the home's place only in the home's dimension", () => {
@@ -912,6 +1062,108 @@ test("the home's chests are read at most once per 30 s, the first read at once",
   memory.setHome({ ...homeA, name: "the hut you built", door: DOOR_B, house: { ...homeA.house, door: DOOR_B } });
   await memory.refreshHome(runtime, snapshot, monotonicNow());
   assert.equal(runtime.containerQueries.length, 3, "a new home read at once, not after the old home's 30 s");
+});
+
+/** A member's land: the bot's own home plot on DOOR_A, and Dirk's farm against its south side (a village row, as its store holds another's). */
+function memberRows(): ProtectedArea[] {
+  const row = (regionId: number, kind: "home" | "farm", owner: string, centre: Position): ProtectedArea => ({ regionId, label: `${owner} ${kind}`, owner, ...plotBox(kind, centre), plot: { kind, centre }, landId: 1, dimension: "overworld" });
+  const self = testPersona().username;
+  return villageRowsSeenBy(self, [row(1, "home", self, DOOR_A), row(2, "farm", "Dirk", { ...DOOR_A, z: DOOR_A.z + 17 })]);
+}
+
+test("a member's village wall is read on the home's refresh: a failed read goes to the memory's log, a good one saves a village_wall note", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  const read = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = async () => { throw new Error("view_blocks failed"); };
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await memory.recallAreas(readOnce);
+  memory.setHome(homeA);
+  // A whole start time: a fraction of the running clock plus 300 s can round to a hair under the period.
+  const now = 1_000;
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, now);
+  assert.ok(lines.includes("could not read your village wall: Error: view_blocks failed"));
+  runtime.blocksIn = read;
+  // The wall's next pass is due 300 s later (HOME_AREA_READ_MS).
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, now + 300_000);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_wall ")), "the wall's note is saved");
+});
+
+test("a member's open village wall reaches the goal hints once the home's refresh has read it (walls Task 15)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await memory.recallAreas(readOnce);
+  memory.setHome(homeA);
+  const houseFacts = { smallHome: null, temporaryHouse: null };
+  const source = { memory, runtime, facts: undefined as never, style: undefined, self: testPersona().username, log: () => undefined };
+  const wallLines = async (wallSkill = true) => opportunitiesFor(source, await runtime.status(), [], { needs: [], houseFacts, carriedPen: { fences: 0, gates: 0 } }, undefined, wallSkill).filter((hint) => hint.text.startsWith("your village's wall is open"));
+  assert.deepEqual(await wallLines(), [], "no wall read yet");
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  assert.equal((await wallLines()).length, 1, "the open wall's line");
+  assert.deepEqual(await wallLines(false), [], "a persona without the wall skill gets no wall line");
+});
+
+test("a member's work call names the wall stretches it can build, whatever its own taste for building (walls Task 16)", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA })];
+  // Enough cobblestone for any stretch and a gate for any gap: the list says so (walls plan Task 18b).
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 640 }, { name: "oak_fence_gate", count: 8 }] };
+  runtime.blockTags = { oak_fence_gate: ["fence_gates"] };
+  runtime.blockKindOverrides = { oak_fence_gate: { fullCube: false } };
+  const dislikes = { loves: [], likes: [], dislikes: ["building" as const], hates: [] };
+  const { agent, planner, action } = journaledAgent(t, runtime, { goal: "live well", preferences: dislikes });
+  // The goal call is held until the home's refresh has read the wall, so the work call comes after it.
+  const release = planner.hold();
+  planner.reply({ objective: "close the gap in the village wall", for: "building" }, { objective: "rest", for: "none" });
+  action.reply({ done: "nothing to do" });
+  await until(() => agent["memory"].wall.facts !== undefined);
+  release();
+  await until(() => action.requests.length > 0);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .*"[^"]+" \(\d+ long, takes \d+ (?:blocks?|fence gates?), nothing to fetch\), step for a /mu);
+  assert.doesNotMatch(action.requests[0]?.[1]?.content ?? "", /more to fetch/u);
+});
+
+test("wall cells a step could not see are read on the home's refresh and saved as the bot's own", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await memory.recallAreas(readOnce);
+  memory.setHome(homeA);
+  const cell = { x: DOOR_A.x, y: DOOR_A.y, z: DOOR_A.z - 4, block: "cobblestone" };
+  runtime.world.set(areaKey(cell.x, cell.y, cell.z), "cobblestone");
+  memory.wall.unsettled = [cell];
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  assert.deepEqual(memory.wall.built, [cell]);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_built ")), "the note of the bot's cells is saved");
+});
+
+test("from the rows the store gives two members to a build's keep: the bot's own home, the member's house written from its claim, the wall read (Task 24)", async () => {
+  const runtime = new FakeRuntime();
+  // The fake's own name is "self": it refuses a village row of it as the store does, so the bot is called so too.
+  const persona = testPersona({ username: "self" });
+  const snapshot = await runtime.status();
+  await runtime.protectPlot({ kind: "home", centre: DOOR_A, label: "home", reason: "test" });
+  // Dirk's house 21 blocks east of the bot's door: its home plot touches the bot's.
+  const door = { ...DOOR_A, x: DOOR_A.x + 21 };
+  runtime.claims = [{ owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { ...door, x: door.x - 1 }, max: { x: door.x + 1, y: door.y + 3, z: door.z + 1 }, sign: { ...door, x: door.x - 2 }, lines: ["Dirk", "keep out"], door }];
+  runtime.world.set(areaKey(0, 64, -8), "cobblestone");
+  runtime.world.set(areaKey(0, 65, -8), "cobblestone");
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona }, body);
+  await memory.recallAreas(readOnce);
+  memory.setHome({ ...homeA, house: { ...homeA.house, claim: PLACED_CLAIM } });
+  assert.deepEqual(body.wallCells?.(), [], "no wall read yet: no cells");
+  await memory.refreshClaims(snapshot);
+  assert.deepEqual(runtime.areas.map((area) => [area.owner, area.village ?? false]), [["self", false], ["Dirk", true]], "the rows as the store holds them");
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  await body.act("build_structure", { blocks: [{ x: 5, y: 64, z: 5, block_name: "stone" }] }, "test");
+  const keep = runtime.submitted.find((call) => call.tool === "build_structure")?.input.keep as Position[] | undefined;
+  for (const y of [64, 65]) assert.ok(keep?.some((cell) => cell.x === 0 && cell.y === y && cell.z === -8), `the standing cell at y ${y} is kept`);
 });
 
 test("the home's entry names its bed and chests once read, keeps the last read when a read fails, and logs one line per failure streak", async () => {
@@ -1098,6 +1350,70 @@ test("a pen dropped while its note fails to save stays in the list, and the fail
   assert.ok(logs.some((line) => line.startsWith("could not save the note of your pen")), logs.join("\n"));
 });
 
+/** A bot with a home, then moved to `door` (200 blocks east), its old home's rows kept, and a member's farm beside the new one. */
+function movedMemory(): { readonly memory: AgentMemory; readonly runtime: FakeRuntime } {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 63, z: 0 }], owner: "Ayla" });
+  const door = { x: 200, y: 64, z: 0 };
+  runtime.seedLand({ home: door, owner: "Ayla" });
+  const landId = runtime.areas.at(-1)!.regionId;
+  runtime.areas.push({ regionId: 300, label: "Theo's farm", owner: "Theo", min: { x: 211, y: 59, z: -6 }, max: { x: 223, y: 73, z: 6 }, plot: { kind: "farm", centre: { x: 217, y: 63, z: 0 } }, landId, dimension: "overworld", village: true });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  memory.home = { ...homeA, door, dimension: "overworld", moved: true };
+  return { memory, runtime };
+}
+
+const notedAt = (x: number): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre: { x, y: 63, z: 0 }, madeAt: "t0", tendedAt: new Date(0).toISOString(), dimension: "minecraft:overworld", state: { planted: 8, ripe: 2, empty: 0 } });
+
+test("after a move, the known places and the hints name no old farm, and a member's farm is told as theirs (move-in Task 7)", async () => {
+  const { memory, runtime } = movedMemory();
+  memory.farms.push(notedAt(17), notedAt(217));
+  const farms = memory.knownPlaces().filter((place) => place.name.includes("farm"));
+  assert.deepEqual(farms.map((place) => place.name), [`"Theo"'s wheat_seeds farm`]);
+  const houseFacts = { smallHome: null, temporaryHouse: null };
+  const source = { memory, runtime, facts: undefined as never, style: undefined, self: "Ayla", log: () => {} };
+  const hints = opportunitiesFor(source, await runtime.status(), ["farming"], { needs: [], houseFacts, carriedPen: { fences: 0, gates: 0 } }).map((hint) => hint.text).filter((text) => text.includes("farm"));
+  assert.equal(hints.length, 1, hints.join("\n"));
+  assert.match(hints[0]!, /^"Theo"'s wheat_seeds farm /u);
+});
+
+test("a member's farm noted never pushes one of four own farms out of mind, in the run or after a restart (move-in Task 7)", async () => {
+  const runtime = new FakeRuntime();
+  const own = [-17, -34, -51, -68].map((x) => ({ x, y: 63, z: 0 }));
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: own, owner: "Ayla" });
+  const member = { x: 17, y: 63, z: 0 };
+  runtime.areas.push({ regionId: 300, label: "Theo's farm", owner: "Theo", min: { x: 11, y: 59, z: -6 }, max: { x: 23, y: 73, z: 6 }, plot: { kind: "farm", centre: member }, landId: runtime.areas[0]!.regionId, dimension: "overworld", village: true });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  for (const centre of [...own, member]) memory.learnFarm({ ...notedAt(centre.x), dimension: "overworld" });
+  const held = (farms: readonly KnownFarm[]) => farms.map((farm) => farm.centre.x).sort((a, b) => a - b);
+  assert.deepEqual(held(memory.farms), [-68, -51, -34, -17, 17]);
+  await until(() => runtime.notes.length >= 5);
+  const restarted = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  await restarted.recallAreas(readOnce);
+  assert.deepEqual(held(restarted.farms), [-68, -51, -34, -17, 17]);
+  restarted.learnFarm({ ...notedAt(-85), dimension: "overworld" });
+  assert.deepEqual(held(restarted.farms), [-85, -68, -51, -34, 17], "an own farm over the four drops the oldest own one");
+});
+
+test("after a restart, members' farms tended since never push an own farm out (move-in Task 7 review)", async () => {
+  const runtime = new FakeRuntime();
+  const own = [-17, -34, -51, -68];
+  const theirs = [17, 34, 51, 68, 85];
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: own.map((x) => ({ x, y: 63, z: 0 })), owner: "Ayla" });
+  const landId = runtime.areas[0]!.regionId;
+  theirs.forEach((x, index) => runtime.areas.push({ regionId: 300 + index, label: "Theo's farm", owner: "Theo", min: { x: x - 6, y: 59, z: -6 }, max: { x: x + 6, y: 73, z: 6 }, plot: { kind: "farm", centre: { x, y: 63, z: 0 } }, landId, dimension: "overworld", village: true }));
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  for (const x of [...own, ...theirs]) memory.learnFarm({ ...notedAt(x), dimension: "overworld" });
+  await until(() => runtime.notes.length >= 9);
+  const restarted = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.farms.map((farm) => farm.centre.x).filter((x) => x < 0).sort((a, b) => a - b), [-68, -51, -34, -17]);
+});
+
 test("dropping a pen that is not in the list answers true and writes no note (plan 2026-12-21-several-pens D1 row o)", async () => {
   const runtime = fencedRuntime();
   const { memory } = penMemory(runtime);
@@ -1118,4 +1434,122 @@ test("a pen is dropped by its key: the pen named is taken out, the other stays i
   assert.equal(await memory.dropPen(far), true, "a release drops the pen it names");
   assert.deepEqual(memory.pens, [building], "only the pen named is dropped, the other stays");
   assert.deepEqual(recall([runtime.notes.at(-1)?.context ?? ""], CENSUS_LIMITS).pens, [building], "and the note on disk holds it alone");
+});
+
+/** A wall cell of the bot's own, `dx` blocks east of its door. */
+const wallCell = (dx: number) => ({ x: DOOR_A.x + dx, y: DOOR_A.y, z: DOOR_A.z - 4, block: "cobblestone" });
+const builtNotes = (runtime: FakeRuntime) => runtime.notes.filter((note) => note.context.startsWith("brain memory: village_built "));
+const builtSaves = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "note_save" && String(call.input.context).startsWith("brain memory: village_built ")).length;
+/** The cells of the newest wall-cells note, west first. */
+const notedCells = (runtime: FakeRuntime) => [...recallWallBuilt([[1, builtNotes(runtime).at(-1)?.context ?? ""]])].sort((a, b) => a.x - b.x);
+
+/** A member's memory, started from `runtime`'s notes, whose home refresh saves each wall cell `place` puts in the world. */
+async function wallMember(runtime: FakeRuntime) {
+  runtime.areas = memberRows();
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  keepNoteIds(runtime);
+  await memory.recallMemory();
+  await memory.recallAreas(readOnce);
+  memory.setHome(homeA);
+  const place = async (dx: number) => {
+    const cell = wallCell(dx);
+    runtime.world.set(areaKey(cell.x, cell.y, cell.z), cell.block);
+    memory.wall.unsettled = [cell];
+    await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  };
+  return { memory, lines, place };
+}
+
+/** Makes the next `times` queries whose SQL holds `part` fail; returns how to end the failures. */
+function failQueries(runtime: FakeRuntime, part: string, times: number): () => void {
+  const query = runtime.queryBotData.bind(runtime);
+  let left = times;
+  runtime.queryBotData = async (sql) => {
+    if (left > 0 && sql.includes(part)) {
+      left -= 1;
+      throw new Error("database is locked");
+    }
+    return query(sql);
+  };
+  return () => { left = 0; };
+}
+
+test("a start whose wall-cells read failed reads the note again before the next save, which holds old and new cells", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  // The one query of a start that names village_built is the read of the notes kept apart.
+  failQueries(runtime, "village_built", 1);
+  const { place } = await wallMember(runtime);
+  const asked: string[] = [];
+  const query = runtime.queryBotData.bind(runtime);
+  runtime.queryBotData = async (sql) => {
+    asked.push(sql);
+    return query(sql);
+  };
+  await place(0);
+  await until(() => builtSaves(runtime) === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0)]);
+  assert.equal(asked.some((sql) => sql.includes("brain memory: shelter ")), false, "the save reads the wall cells alone");
+});
+
+test("while the wall-cells note cannot be read nothing is saved over it; the cells are kept and saved once it reads", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  const readAgain = failQueries(runtime, "", Number.POSITIVE_INFINITY);
+  const { lines, place } = await wallMember(runtime);
+  const unread = () => lines.filter((line) => line.startsWith("could not read the note of your wall cells")).length;
+  await place(0);
+  await until(() => unread() === 1 || builtSaves(runtime) > 0);
+  await place(1);
+  await until(() => unread() === 2 || builtSaves(runtime) > 1);
+  assert.equal(builtSaves(runtime), 0, "nothing is written over the unread list");
+  assert.deepEqual(notedCells(runtime), [wallCell(-2)]);
+  readAgain();
+  await place(2);
+  await until(() => builtSaves(runtime) === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0), wallCell(1), wallCell(2)]);
+});
+
+test("three saves of the wall cells leave one note, holding them all", async () => {
+  const runtime = new FakeRuntime();
+  const { place } = await wallMember(runtime);
+  for (const dx of [0, 1, 2]) {
+    await place(dx);
+    await until(() => builtSaves(runtime) === dx + 1 && builtNotes(runtime).length === 1);
+  }
+  assert.deepEqual(notedCells(runtime), [wallCell(0), wallCell(1), wallCell(2)]);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: home ")), "no other note is deleted");
+});
+
+test("a save of the wall cells that fails deletes no older note; the next save holds its cells and forgets the old ones", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-3)] }), memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  const { lines, place } = await wallMember(runtime);
+  await until(() => runtime.notes.some((note) => note.context.startsWith("brain memory: home ")));
+  runtime.failNext.note_save = { error: "disk full" };
+  await place(0);
+  await until(() => lines.includes("could not save a memory (failed): disk full"));
+  assert.equal(runtime.submitted.some((call) => call.tool === "note_delete"), false);
+  await place(1);
+  await until(() => builtNotes(runtime).length === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0), wallCell(1)]);
+});
+
+test("a recalled village_built note gives a cut gate in the wall's facts through the home's refresh (walls Task 28)", async () => {
+  const self = testPersona().username;
+  const runtime = world();
+  runtime.areas = [plotRow(self, "home", HOST, 1, 1, false), MEMBER_HOME];
+  const read = { source: runtime, self, dimension: DIM, at: HOST, home: HOME, areas: runtime.areas, claims: [], lightBlock: "torch" };
+  const own = [...wallSite(read)!.line.filter((column) => column.x <= 9), ...EAST_WALL];
+  wallUp(runtime, own);
+  runtime.notes = [memoryNote({ kind: "village_built", cells: cellsIn(own) })];
+  const memory = memoryWith(runtime);
+  await memory.recallMemory();
+  await memory.recallAreas(readOnce);
+  memory.setHome(HOME);
+  const snapshot = { ...runtime.snapshot, position: HOST, dimension: DIM };
+  for (let pass = 0; pass < 12 && memory.wall.facts?.complete !== true; pass += 1) await memory.refreshHome(runtime, snapshot, pass * HOME_AREA_READ_MS);
+  assert.deepEqual(memory.wall.facts?.gates.filter((gate) => gate.cut === true).map((gate) => gate.id), ["gate north 0,-10"]);
 });

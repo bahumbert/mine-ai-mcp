@@ -21,7 +21,7 @@ import { crowdedSnapshotAndAreas, filler, workWorst } from "./prompt-fixtures.ts
  * trade may name, of 30-character item ids. The store caps neither the said items, the held trades nor a failed give's
  * own words, so no longest line exists past these: four said of each, one held, the "did not take" words.
  */
-function fullRelationLine(partner: string): string {
+export function fullRelationLine(partner: string): string {
   const scoring = testScoring();
   const side = (seed: string, count = 64) => [1, 2, 3, 4].map((index) => ({ item: `${seed}_entry_${index}`.padEnd(30, "x"), count }));
   // An agreed trade the partner paid half of; `at` is its id, so each is a trade of its own.

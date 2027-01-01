@@ -4,13 +4,16 @@ import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { wallLine } from "./building/plan.ts";
 import { starterUsage } from "./building/small-home.ts";
 import { STRUCTURE_IDS, STRUCTURE_NOUNS } from "./building/structures.ts";
-import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
+import { BUILD_AS, CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type BuildAs, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
 import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
+import type { Position } from "./runtime-client.ts";
+import { ASK_FACTS, ASK_HOW, PUT_FACTS } from "./relations/chest-lines.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
-import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
+import { CHEST_REACH, HOME_STORE, INVENTORY_SLOTS, STORE_HEAD } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
+import { claimUsage } from "./village/offer.ts";
 import { WALL_FIRST_CLAUSE } from "./work-rules.ts";
 import { cutText, saidName, saidText } from "./said-text.ts";
 
@@ -50,6 +53,12 @@ const placeName = z.string().trim().min(1).max(96).regex(/^[^\p{Cc}]*$/u, "a pla
 const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
 const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
 const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
+/** The `wall` step's take-down form, in its usage line and in the refusal of `"stretch":"take_down"`. */
+const TAKE_DOWN_FORM = '{"skill":"wall","stretch":"<old id>","take_down":true}';
+/** What the work prompt's wall line adds while an old stretch is due. */
+export const WALL_TAKE_DOWN_USAGE = `${TAKE_DOWN_FORM} takes an old stretch down.`;
+/** A `build`'s `beside`: a partner's plot with its owner ("Ayla_the_builder's farm 2", `village/partner-land.ts`): 1 to 40 characters (a farm's or a pen's place name takes up to 96). */
+const partnerPlotField = z.preprocess(noneIsNotGiven, z.string().trim().min(1).max(40).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters").optional()).optional();
 
 /**
  * The runtime's `fight_player` `stop_when` ranges (src/actions/fight-player/contract.ts): `target_farther_than` starts
@@ -93,6 +102,22 @@ const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: read
 
 /** The build step's refusal when it gives both `own` and `for`: which half fits which order (live stage 1d: both retries kept the wrong one). */
 export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you were asked to build yourself one, or it is for your own goal), or "for":"<player>" when it is for a player who is not the one asking; never both`;
+/** The build step's refusals of a step with `as` that also names an owner, or a structure other than a house. */
+const AS_OWNER_REFUSAL = `with "as" you are its builder: leave "own" and "for" out`;
+const AS_HOUSE_REFUSAL = `with "as" the structure is a house: leave "structure" out`;
+
+/** Why a build step may not name `template` as it does; null when it may. A warehouse design is no home, free house or ordered house. */
+export function warehouseStepIssue(template: Template, as: BuildAs | undefined): string | null {
+  if (template.warehouse !== true || as === "warehouse") return null;
+  // A non-member is refused `as`, so both ways out are named.
+  return `the template ${template.id} is a village warehouse: a village member builds it with "as":"warehouse"; for a house of your own name another "template"`;
+}
+
+/** The items a step asks another bot for: one or two kinds, each 1 to 64. */
+const askedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2);
+/** The whisper that asks for them: the model's own words, no longer than {@link ASKING_WORDS_MAX}. */
+const ASKING_WORDS_MAX = 100;
+const askingWords = z.string().min(1).max(ASKING_WORDS_MAX);
 
 /**
  * The basic functions the models compose (ADR-008, ADR-011): one is chosen at a time, validated here and run in code
@@ -112,6 +137,19 @@ export const stepSchema = z.discriminatedUnion("skill", [
   }),
   z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional(), ignore_claims: ignoreClaims }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1), in_return: wantedBack }),
+  // Asks a bot of this brain for items out of its chest, or ("put") to keep items in it (spec 2026-12-23-collab-s2a-chests D3, D11): the whisper `say` asks, the answer comes later.
+  z.strictObject({
+    skill: z.literal("ask_chest"),
+    owner: playerName,
+    op: z.enum(["take", "put"]),
+    items: askedItems,
+    say: askingWords,
+  }),
+  // Asks the village members that like a work to fetch items of it, or stops asking (spec 2026-12-23-collab-s2b-needs D4): no usage line offers it.
+  z.strictObject({ skill: z.literal("ask_help"), items: askedItems.optional(), say: askingWords.optional(), cancel: z.literal(true).optional() })
+    .refine((step) => (step.cancel === undefined ? step.items !== undefined && step.say !== undefined : step.items === undefined && step.say === undefined), { message: `ask_help takes "items" and "say", or "cancel": true alone` }),
+  // One trip from the old house's chests to the new home after a move (spec 2026-12-23-collab-s2b-needs D8).
+  z.strictObject({ skill: z.literal("move_things") }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
     skill: z.literal("drop_item"),
@@ -119,7 +157,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     item: minecraftId.optional(),
     count: z.number().int().min(1).max(2304).optional(),
   }).refine((step) => (step.items === undefined) !== (step.item === undefined), { message: "drop_item takes items: [{item, count}, ...]" }),
-  z.strictObject({ skill: z.literal("store_items"), items: movedItems }),
+  z.strictObject({ skill: z.literal("store_items"), items: movedItems, to: z.enum(["home", "warehouse"]).optional() }),
   z.strictObject({ skill: z.literal("craft_item"), item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   z.strictObject({
     skill: z.literal("get_items"),
@@ -181,20 +219,32 @@ export const stepSchema = z.discriminatedUnion("skill", [
     own: z.boolean().optional(),
     /** The player the house is for when it is not the one asking (a step a result gives keeps it). */
     for: playerName.optional(),
+    /** While moving beside a village partner (spec D6), or with `as`: a plot and its side, from the room line. */
+    beside: partnerPlotField,
+    side: sideField,
+    /** A house for the village, not a home: the shared warehouse or a free house (plan 2026-12-23-collab-s3-warehouse). */
+    as: z.enum(BUILD_AS).optional(),
     ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both")
-    .refine((step) => !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
+    .refine((step) => step.as !== undefined || !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
+    .refine((step) => step.as === undefined || (step.own === undefined && step.for === undefined), AS_OWNER_REFUSAL)
     .superRefine((step, context) => {
       const template = step.template === undefined ? undefined : TEMPLATES.get(step.template);
       if (template !== undefined && template.structure !== step.structure) context.addIssue({ code: "custom", message: `the template ${template.id} is a ${template.structure}: give "structure":"${template.structure}"` });
       if (step.structure !== "house" && step.template === undefined) context.addIssue({ code: "custom", message: `a ${step.structure} names its template: "template":"<id>"` });
       if (step.structure !== "house" && step.size !== undefined) context.addIssue({ code: "custom", message: `"size" is for a house: give "template"` });
+      if (step.structure !== "house" && step.as !== undefined) context.addIssue({ code: "custom", message: AS_HOUSE_REFUSAL });
+      const designIssue = template === undefined ? null : warehouseStepIssue(template, step.as);
+      if (designIssue !== null) context.addIssue({ code: "custom", message: designIssue });
     }),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
   z.strictObject({ skill: z.literal("list_houses"), family: z.string().trim().min(1).max(40) }),
   z.strictObject({ skill: z.literal("wait"), seconds: z.number().int().min(5).max(60), for: z.preprocess(noneIsNotGiven, playerName.optional()).optional() }),
   z.strictObject({ skill: z.literal("set_home") }),
+  // The door of a free house to make this bot's home (spec 2026-12-23-collab-s3-warehouse D6): offered only with a claim to make (`village/offer.ts`).
+  // `say`: the words to the members, when its village votes on the claim (S4 D5).
+  z.strictObject({ skill: z.literal("claim_house"), x: coordinate, y: z.number().int().min(-64).max(320), z: coordinate, say: z.string().trim().min(1).max(100).optional() }),
   // No spacing key: the grid's spacing is code, from the light of the block placed (owner 2026-12-11, spec 2026-12-11-l6-light-at-home O2).
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
   // No count, no box: the runtime's own limits (4 animals, 16 blocks) apply; a pen's box joins with the pen (plan 2026-12-14-animal-farm-shearing f4 review).
@@ -214,6 +264,16 @@ export const stepSchema = z.discriminatedUnion("skill", [
     }),
   z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
   z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
+  // One stretch or gate of the village wall, or an old stretch taken down (spec 2026-12-23-collab-s5-walls D6, D9).
+  z.strictObject({ skill: z.literal("wall"), stretch: z.string().trim().min(1).max(40).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "a wall id has no control characters"), block: minecraftId.optional(), gate: minecraftId.optional(), take_down: z.literal(true).optional() })
+    .superRefine((step, ctx) => {
+      // The field's name sent as the id (first bench, 2026-12-25: 20 of 40 take-down answers): one advice, the right form.
+      if (step.stretch === "take_down") {
+        ctx.addIssue({ code: "custom", path: ["stretch"], message: `"take_down" is no wall id: "stretch" names one from your wall list; an old stretch is taken down with ${TAKE_DOWN_FORM}` });
+      } else if (step.take_down === true ? step.block !== undefined || step.gate !== undefined : (step.block === undefined) === (step.gate === undefined)) {
+        ctx.addIssue({ code: "custom", message: `wall takes "stretch" with "block" (a stretch) or "gate" (a gate), or with "take_down": true alone` });
+      }
+    }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -290,7 +350,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "ask_help", "move_things", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "claim_house", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight", "wall",
 ] as const satisfies readonly SkillName[];
 
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
@@ -299,13 +359,24 @@ export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const sat
 /** The reason a situation stops a step with: a hand-off's drop goes on under it to its answer; every other reason cuts it. */
 export const SITUATION_STOP = new DOMException("stopped for a situation", "AbortError");
 
-/** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
-export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
-  eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
-  combat_stance: { finishesInPlace: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
-  fight_player: {}, call_off_fight: {},
+/** A skill the chat and goal tiers name among what the bot can do. */
+const NAMED = { offeredOnly: false } as const;
+/** A skill only the work tier shows, in the states that call for it: the chat and goal tiers never name it. */
+const OFFERED = { offeredOnly: true } as const;
+
+/**
+ * What each skill is: `offeredOnly` (required, so a new skill says it); how a situation's answer may treat a running step, spec
+ * 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep).
+ */
+export const SKILL_TRAITS: Record<SkillName, { readonly offeredOnly: boolean; readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
+  follow_player: NAMED, go_to_player: NAMED, go_to: NAMED, recover_items: NAMED, explore: NAMED, collect_block: NAMED, give_item: NAMED,
+  ask_chest: { ...OFFERED, finishesInPlace: true }, ask_help: { ...OFFERED, finishesInPlace: true }, move_things: OFFERED,
+  drop_item: NAMED, store_items: NAMED, craft_item: NAMED, get_items: NAMED,
+  eat: { ...NAMED, finishesInPlace: true }, equip: { ...NAMED, finishesInPlace: true }, sleep: { ...NAMED, finishesInPlace: true, endsForChoice: true }, dig_shelter: { ...NAMED, answersNight: true },
+  combat_stance: { ...NAMED, finishesInPlace: true },
+  hunt: NAMED, protect_area: NAMED, release_area: NAMED, level_area: NAMED, build: NAMED, improve_house: NAMED, abandon_house: NAMED, list_houses: NAMED, set_home: NAMED,
+  claim_house: OFFERED, light_zone: NAMED, farm: NAMED, use_on: OFFERED, pen: OFFERED, breed: OFFERED, wait: NAMED,
+  fight_player: NAMED, call_off_fight: NAMED, wall: OFFERED,
 };
 
 /** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
@@ -323,7 +394,7 @@ function wallsUsage(templates: ReadonlyMap<string, Template>): string {
  * (`list_houses`, which reads any family, the character's own included), then the other families and the step that
  * reads their houses. The details are not in this line: one line per house made the work tier over its budget.
  */
-function buildUsage(family: string, templates: ReadonlyMap<string, Template>): string {
+function buildUsage(family: string, templates: ReadonlyMap<string, Template>, asHouse: string): string {
   const own = housesOf(templates).filter((template) => template.family === family);
   const others = familiesOf(templates).filter((other) => other !== family);
   const lookup = (lead: string) => `${lead} house families you know: ${others.join(", ")}: {"skill":"list_houses","family":"<family>"} shows their houses.`;
@@ -331,15 +402,33 @@ function buildUsage(family: string, templates: ReadonlyMap<string, Template>): s
   const houses = own.length > 0
     ? `Your ${family} houses: ${own.map((template) => template.id).join(", ")}; ${details}${others.length > 0 ? ` ${lookup("Other")}` : ""}`
     : `You know no ${family} houses${others.length > 0 ? `; ${lookup("other")}` : "."}`;
-  return `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary, its parts swappable later; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`;
+  return `{"skill":"build","template":"<id>"}  build a house near you, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses}${asHouse} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary, its parts swappable later; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`;
+}
+
+/**
+ * The `move_things` line: what the step does by itself, so no walk is sent before it, and the old house's door when known
+ * (spec 2026-12-23-collab-s2b-needs D8; measured 2026-12-25: without it every answer sent `go_to`).
+ */
+export function moveThingsUsage(oldDoor?: Position): string {
+  const door = oldDoor === undefined ? "" : ` (door ${oldDoor.x} ${oldDoor.y} ${oldDoor.z})`;
+  return `{"skill":"move_things"}  get your things from your old house${door}: no need to walk there first, it walks to your chests there by itself, takes a load, walks home and stores it; once they are empty, a trip gives the old land up`;
+}
+
+/** The `ask_chest` line for the ops its offers call for: "take" (goods), "put" (room in their chest), or both. */
+export function askChestUsage(ops: readonly ("take" | "put")[] = ["take"]): string {
+  const op = ops.map((entry) => `"${entry}"`).join("|");
+  const does = ops.length > 1 ? `ask them for items from their chest ("take"), or to keep items of yours in it ("put"), ${ASK_HOW}; after their yes, get_items takes them from that chest and store_items puts them there`
+    : ops[0] === "put" ? `ask them to keep items in their chest ${PUT_FACTS}` : `ask them for items from their chest ${ASK_FACTS}`;
+  return `{"skill":"ask_chest","owner":"<username>","op":${op},"items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most ${ASKING_WORDS_MAX} characters>"}  ${does}`;
 }
 
 /**
  * One line per skill for the prompts: exact JSON shape, then what it does. `family` is the character's own family of
  * houses: the `build` line lists the ids of its houses, and names the families of `templates` besides it. `noFarm`: the bot
- * keeps no farm and has no farm plot, so the farm line says only how to send a new one (`noFarmOffered`).
+ * keeps no farm and has no farm plot, so the farm line says only how to send a new one (`noFarmOffered`). `asHouse` is a
+ * house step for a use besides a home (the village warehouse's): it ends the `build` line's house part.
  */
-export function skillUsage(skill: SkillName, family: string, templates: ReadonlyMap<string, Template> = TEMPLATES, stances: readonly CombatStance[] = BUILT_IN_STANCES, noFarm = false): string {
+export function skillUsage(skill: SkillName, family: string, templates: ReadonlyMap<string, Template> = TEMPLATES, stances: readonly CombatStance[] = BUILT_IN_STANCES, noFarm = false, asHouse = ""): string {
   switch (skill) {
     case "follow_player": return `{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long (${FOLLOW_OWN_MINUTES} without it)`;
     case "go_to_player": return `{"skill":"go_to_player","player":"<username>"}  walk up to that player once`;
@@ -348,8 +437,13 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it stops at wide water unless you carry a boat (it then crosses by boat); you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>,"in_return":"<what you want for it, or nothing>"}  walk to the player and hand over items you carry`;
+    case "ask_chest": return askChestUsage();
+    // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
+    case "ask_help": return "";
+    // Shown only while a moved home leaves old land and no situation event decides (spec 2026-12-23-collab-s2b-needs D8).
+    case "move_things": return moveThingsUsage();
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
-    case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
+    case "store_items": return `${STORE_HEAD}}  ${HOME_STORE}`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
     case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel, crafts a furnace); keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw such blocks or animals (up to ${FAR_TRIES}); knowing none, it says so (explore for it); takes minutes; item "food" gets the nearest food there is; optional "caves":"avoid"|"accept" (omit for your own caution; accept enters caves)`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
@@ -361,13 +455,15 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block (it fetches the tools and fill it needs); add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block; when a player placed markers, use "markers" so they stay); at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side}; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
     case "protect_area": return `{"skill":"protect_area","player":"<username>","label":"<short name>"}  keep your own digging and placing out of another player's home: a 21 x 21 plot around where they stand; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting another player's area, a box of yours that is no part of your land, or your home plot with no house, so you may dig and place blocks there again: what it protects can then be dug up; your other plots and boxes stay with their builds (a pen: pen do:"release"); another player's area is released only when they say so`;
-    case "farm": return `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; ${noFarm ? `send it alone: the step finds the place beside your land, walks there and levels it; a place of your own choice goes in "beside" (home) and "side" (a direction from it)` : `farming one of your farms again harvests what is ripe and replants it, then grows it with the crop item left, then, on an objective of your own, makes a new one close by (add "grow":false to only tend it): within ${FARM_RANGE} blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2"); a new farm somewhere else also takes "beside" and "side" of a place of the room line`}`;
-    case "build": return buildUsage(family, templates) + wallsUsage(templates) + starterUsage(family, templates);
+    case "farm": return `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; ${noFarm ? `send it alone: the step finds the place beside your land, walks there and levels it; a place of your own choice goes in "beside" (home) and "side" (a direction from it)` : `farming one of your farms again harvests what is ripe and replants it, then grows it with the crop item left, then, on an objective of your own, makes a new one close by (add "grow":false to only tend it): within ${FARM_RANGE} blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2"); a new farm somewhere else also takes "beside" and "side" of a place of the room line`}; what you reap on another member's farm is that member's`;
+    case "build": return buildUsage(family, templates, asHouse) + wallsUsage(templates) + starterUsage(family, templates);
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap your home's swappable temporary parts (else your latest temporary house's) for the house's own blocks, in place: the roles listed, or all but a small home's door; carry every block first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
     case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
     case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
+    // Offered only with a claim to make (`claimOffered`), its line then naming the doors.
+    case "claim_house": return claimUsage([]);
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
@@ -376,6 +472,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
     case "fight_player": return`{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
     case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
+    // Offered only to a member with a stretch to build (`offeredLines`, plan 2026-12-23-collab-s5-walls Task 16).
+    case "wall": return 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".';
   }
 }
 
@@ -395,7 +493,8 @@ function stanceUsage({ name, combat }: CombatStance): string {
  * are the same step, and a list's order does not matter.
  */
 export function stepKey(step: Step): string {
-  const amounts = new Set(["count", "chunks", "distance"]);
+  // `say` is free model text (ask_chest's whisper): a reworded ask is the same step, as a recount is.
+  const amounts = new Set(["count", "chunks", "distance", "say"]);
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map((entry) => JSON.stringify(canonical(entry))).sort();
     if (value === null || typeof value !== "object") return value;
@@ -417,6 +516,20 @@ export function targetItems(step: Step): readonly { readonly item: string; reado
   }
 }
 
+/** The items one bot asks another for, as its steps and their results say them: `3 bread and 2 oak_log`. */
+export function describeItemList(items: readonly { readonly item: string; readonly count: number }[]): string {
+  return items.map(({ count, item }) => `${count} ${item}`).join(" and ");
+}
+
+const BUILD_AS_WORDS: Readonly<Record<BuildAs, string>> = { warehouse: "the village warehouse", free: "a free house" };
+
+/** Who or what a built house is for, as {@link describeStep} says it. */
+function describeBuildFor({ as, own, for: player }: Extract<Step, { skill: "build" }>): string {
+  if (as !== undefined) return ` as ${BUILD_AS_WORDS[as]}`;
+  if (own === true) return " for yourself";
+  return player === undefined ? "" : ` for ${player}`;
+}
+
 /** One line for logs and prompts, e.g. `collect 5 oak_log`. */
 export function describeStep(step: Step): string {
   switch (step.skill) {
@@ -427,8 +540,11 @@ export function describeStep(step: Step): string {
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;
+    case "ask_chest": return step.op === "put" ? `ask ${step.owner} to keep ${describeItemList(step.items)} in their chest` : `ask ${step.owner} for ${describeItemList(step.items)} out of their chest`;
+    case "ask_help": return step.items === undefined ? "stop asking the village for help" : `ask the village for ${describeItemList(step.items)}`;
+    case "move_things": return "carry my things from my old house home";
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;
-    case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} at home`;
+    case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} ${step.to === "warehouse" ? "in the shared warehouse" : "at home"}`;
     case "craft_item": return `craft ${step.count} ${step.item}`;
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;
@@ -445,17 +561,19 @@ export function describeStep(step: Step): string {
       const parts = [...(step.size === undefined ? [] : [`${step.size}x${step.size}`]), ...(step.grow === false ? ["only tend"] : [])];
       return `farm ${step.crop ?? "the crop it has"}${parts.length === 0 ? "" : ` (${parts.join(", ")})`}${describePlace(step)}`;
     }
-    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}`;
+    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${describeBuildFor(step)}${describePlace(step)}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;
     case "wait": return step.for === undefined ? `wait up to ${step.seconds} s` : `wait up to ${step.seconds} s for ${step.for} to move`;
     case "set_home": return "make this house your home";
+    case "claim_house": return `claim the free house at ${step.x} ${step.y} ${step.z}`;
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
     case "use_on": return `use ${step.item} on ${step.animal}`;
     case "pen": return step.do === "release" ? `release your ${step.animal === undefined ? "" : `${step.animal} `}pen` : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}${step.animal === undefined ? "" : ` animal ${step.animal}`}${describePlace(step)}`;
     case "fight_player": return `fight ${step.player} until ${describeStops(step.stop_when)}`;
     case "call_off_fight": return `call off the fight with ${step.player}`;
+    case "wall": return step.take_down === true ? `take down the old wall ${step.stretch}` : step.gate === undefined ? `build the wall stretch ${step.stretch} with ${step.block}` : `put ${step.gate} in ${step.stretch}`;
   }
 }
 

@@ -3,6 +3,7 @@
 // so a plain deposit lands on a renamed stack, the server swaps the two (contract check `variant-transfer-clicks`) and the cursor keeps a stack.
 import type { Bot } from "mineflayer";
 import { isPlainItem, itemVariantKey } from "../../world/item-variant.js";
+import { type PutCount, tallyPuts } from "./put-tally.js";
 import { type ClickAnswerWatch, type ClickWaitTiming, ClickAnswerTimeout, watchClickAnswer } from "./window-answer.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
@@ -11,7 +12,7 @@ type Operation = "deposit" | "withdraw";
 
 /**
  * Longest a `transferByVariant` call goes on the monotonic wall clock without a source stack settling: the bound renews at each
- * answer, so a 27-stack transfer on a slow server (each stack waits 40 ticks) goes on while the stacks keep settling, and a
+ * answer, so a 27-stack transfer on a slow server (each stack waits 40 ticks, twice with `confirmPickUp`) goes on while the stacks keep settling, and a
  * stall inside one stack's wait is bounded by the click's own `CLICK_STALL_MS` and `CLICK_WALL_MS`. It is a guard against a hang
  * (clicks that take long to write, rounds of recovery), not the transfer's total time: the caller's abort ends a transfer sooner.
  */
@@ -25,6 +26,22 @@ export interface VariantTransferOptions {
   /** The clock of the waits for the server's answers (a test passes the fake clock's); the monotonic wall clock by default. */
   readonly timing?: ClickWaitTiming;
   readonly wallMs?: number;
+  /** Called as each click is sent: a caller tells a refusal before any click (nothing moved) from one after clicks. */
+  readonly onClick?: () => void;
+  /**
+   * Called when a stack's placing failed (a full destination) and the server then answered its clicks: what moved is
+   * known. For a deposit, and a take with `confirmPickUp`.
+   */
+  readonly onAnsweredFailure?: () => void;
+  /** For a deposit: what each source stack put in, told once per stack, also when it failed. */
+  readonly onPut?: (put: PutCount) => void;
+  /**
+   * For a transfer that must not pass its count (a grant's, a take or a put): each pick-up waits for the server's answer
+   * before anything is put down, so the placing counts what the hand holds, not what the client believed the slot held
+   * (another player may have filled or swapped the slot, a floor pick-up may have joined it). Costs one more answer wait
+   * per source stack.
+   */
+  readonly confirmPickUp?: boolean;
 }
 
 /** What the cursor holds, as the transfer knows it: the client's own copy of a stack in hand may have lost its components (Prismarine rebuilds a split half without them), so the variant comes from the stack it was taken from. */
@@ -61,6 +78,15 @@ class VariantTransfer {
   private deadline: number;
   private readonly wallMs: number;
   private held: Held | null = null;
+  /** Clicks written to the window since the transfer began: a failure after one waits for its answer (`moveFromSource`). */
+  private clicksSent = 0;
+  /** Items the clicks written so far put on a destination, as the client predicted each. */
+  private placed = 0;
+  /**
+   * What the server's answer said of the current stack's placing clicks: nothing against them, the whole window again (a
+   * stale click), or a correction, a closed window or no answer yet.
+   */
+  private heard: "as_sent" | "resent" | "doubted" = "doubted";
   private readonly sourceStart: number;
   private readonly sourceEnd: number;
   private readonly destStart: number;
@@ -117,6 +143,8 @@ class VariantTransfer {
   private async click(slot: number, mouseButton: number, rescue = false): Promise<void> {
     const stop = this.stopReason(rescue);
     if (stop) throw stop;
+    this.options.onClick?.();
+    this.clicksSent += 1;
     await this.bot.clickWindow(slot, mouseButton, 0);
   }
 
@@ -137,27 +165,125 @@ class VariantTransfer {
     return `Can't find ${name} in ${where} (slots ${this.sourceStart} - ${this.sourceEnd}, item id ${itemType})${moved > 0 ? ` after moving ${moved}` : ""}: read what it holds before asking for more.`;
   }
 
-  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. Returns what the destination gained. */
+  /** Move up to `wanted` of one source stack, and return what moved: a deposit by `putFromSource`, a withdraw by the bag's gain. */
   private async moveFromSource(source: WindowStack, wanted: number): Promise<number> {
-    const sourceSlot = source.slot;
     const key = itemVariantKey(source);
-    const destinationBefore = this.destinationCount(key);
-    const answer = watchClickAnswer(this.bot, this.window, this.options.timing);
+    const destBefore = this.countIn(this.destStart, this.destEnd, key);
+    const moved =
+      this.operation === "deposit"
+        ? await this.putFromSource(source, key, wanted)
+        : await this.clickStack(source, key, wanted).then(() => this.countIn(this.destStart, this.destEnd, key) - destBefore);
+    // With the window gone nothing is judged here: `run` stops on it, and the count is read once the inventory is resent.
+    if (moved <= 0 && this.bot.currentWindow === this.window) {
+      throw new Error(`The server took none of the ${source.name} taken from slot ${source.slot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
+    }
+    return moved;
+  }
+
+  /** Deposit up to `wanted` of one source stack and count what it put in ({@link putCount}), telling `onPut` however the stack ended. */
+  private async putFromSource(source: WindowStack, key: string, wanted: number): Promise<number> {
+    using tally = tallyPuts(this.bot, source.name);
+    const placedBefore = this.placed;
+    this.heard = "doubted";
+    let finished = false;
+    let count = (): number => tally.moved();
+    try {
+      await this.clickStack(source, key, wanted);
+      finished = true;
+    } finally {
+      count = this.putCount(count, this.placed - placedBefore, finished && this.bot.currentWindow === this.window);
+      this.options.onPut?.({ itemName: source.name, count });
+    }
+    return count();
+  }
+
+  /**
+   * A stack's count as it ends. When the server took the clicks as sent, what they `placed`. Else (a refused or corrected
+   * click, a closed window, no answer) what left the bag (`left`): read now when `readable` (the stack finished, the window
+   * open), else (it is its item's last) once the window is done with and the inventory resent. A stale click is the larger
+   * of the two, however the stack ended: a pick-up that joined the stack puts more in than placed, and one the tally cannot
+   * see (a partial pick-up) must not lower the count.
+   */
+  private putCount(left: () => number, placed: number, readable: boolean): () => number {
+    if (this.heard === "as_sent") return () => placed;
+    const least = this.heard === "resent" ? placed : 0;
+    const count = (): number => Math.max(least, left());
+    if (!readable) return count;
+    const known = count();
+    return () => known;
+  }
+
+  /** Take one source stack in hand, place up to `wanted` of it, put the rest back, and wait once for the server's answer to all of it. */
+  private async clickStack(source: WindowStack, key: string, wanted: number): Promise<void> {
+    const sourceSlot = source.slot;
+    const sentAtStart = this.clicksSent;
+    let answer = watchClickAnswer(this.bot, this.window, this.options.timing);
     try {
       this.held = { key, name: source.name, stackSize: source.stackSize, count: 0 };
       await this.click(sourceSlot, 0);
       this.held.count = source.count;
-      await this.placeAndReturn(sourceSlot, wanted);
-      await this.settleAnswer(answer, sourceSlot);
+      if (this.options.confirmPickUp) {
+        await this.confirmPickUp(sourceSlot, answer);
+        // A settled watch hears no more: the clicks to come get their own.
+        answer = watchClickAnswer(this.bot, this.window, this.options.timing);
+      }
+      try {
+        await this.placeAndReturn(sourceSlot, wanted);
+      } catch (cause) {
+        if (this.clicksSent > sentAtStart) await this.settleFailedPlacing(answer, sourceSlot);
+        throw cause;
+      }
+      await this.settlePlacing(answer, sourceSlot);
     } finally {
       answer.stop();
     }
     await this.settleCursor(sourceSlot);
-    const moved = this.destinationCount(key) - destinationBefore;
-    if (moved <= 0) {
-      throw new Error(`The server took none of the ${source.name} taken from slot ${sourceSlot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
+  }
+
+  /**
+   * After a placing that failed, wait for the answer to the clicks already written, so a grant gets back what the answer
+   * shows was not moved. A deposit's answer that never comes is the timeout, which reaches the caller in place of the
+   * failure. A granted take keeps its failure then (its own close is the unanswered step, `withdraw-result.test.ts`) and
+   * stays in doubt. A plain withdraw and an abort wait for nothing.
+   */
+  private async settleFailedPlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
+    const deposit = this.operation === "deposit";
+    if ((!deposit && !this.options.confirmPickUp) || this.options.signal?.aborted) return;
+    const answered = this.settlePlacing(answer, slot).then(() => this.options.onAnsweredFailure?.());
+    await (deposit ? answered : answered.catch(() => {}));
+  }
+
+  /** Wait for the answer to a stack's placing clicks, and note what it said of them. */
+  private async settlePlacing(answer: ClickAnswerWatch, slot: number): Promise<void> {
+    await this.settleAnswer(answer, slot);
+    if (answer.corrected() || this.bot.currentWindow !== this.window) this.heard = "doubted";
+    else this.heard = answer.resent() ? "resent" : "as_sent";
+  }
+
+  /**
+   * Wait for the server's answer to the pick-up, then count what the hand really holds. A hand without the stack asked for
+   * (the slot was emptied or changed under the click) goes back and fails the call; a cut wait puts the stack back too.
+   */
+  private async confirmPickUp(sourceSlot: number, pickUp: ClickAnswerWatch): Promise<void> {
+    const held = this.held!;
+    try {
+      await this.settleAnswer(pickUp, sourceSlot);
+    } catch (cause) {
+      // The hand's count is unknown here, so none is assumed: one left click on an empty slot puts down all of it, whatever it
+      // is, and does nothing with an empty hand. The slot just picked up from is empty unless it was filled since, and is the
+      // one left to try when the container has no empty slot.
+      const empty = this.window.slots[sourceSlot] ? this.window.firstEmptySlotRange(this.sourceStart, this.sourceEnd) : sourceSlot;
+      // A closed window takes no click (the server gave the stack to the inventory): the cause thrown is the one the model reads.
+      await this.click(empty ?? sourceSlot, 0, true).catch(() => {});
+      throw cause;
     }
-    return moved;
+    const cursor = this.window.selectedItem;
+    if (cursor && itemVariantKey(cursor) === held.key) {
+      held.count = cursor.count;
+      return;
+    }
+    await this.settleCursor(sourceSlot);
+    throw new Error(`The ${held.name} in slot ${sourceSlot} changed before the bot took it: nothing was taken from that slot. Reopen the container and read what it holds.`);
   }
 
   /** Place `wanted` of the stack in hand, then put what is left back; whatever stops the placing (an abort, a full destination, a close) still puts the stack back first. */
@@ -184,15 +310,22 @@ class VariantTransfer {
     if (placement.kind === "whole") {
       await this.click(destination, 0);
       held.count -= placement.moved;
+      this.placed += placement.moved;
     } else if (placement.kind === "half") {
       await this.placeByHalfPickup(destination, sourceSlot, placement);
     } else {
-      for (let placed = 0; placed < placement.moved; placed += 1) {
-        await this.click(destination, 1);
-        held.count -= 1;
-      }
+      await this.placeSingles(destination, placement.moved);
     }
     return placement.moved;
+  }
+
+  /** Right-click `count` single items from the hand onto `destination`. */
+  private async placeSingles(destination: number, count: number): Promise<void> {
+    for (let single = 0; single < count; single += 1) {
+      await this.click(destination, 1);
+      this.held!.count -= 1;
+      this.placed += 1;
+    }
   }
 
   /**
@@ -203,14 +336,13 @@ class VariantTransfer {
     const held = this.held!;
     const together = Math.min((this.window.slots[destination]?.count ?? 0) + held.count, held.stackSize);
     await this.click(destination, 0);
+    this.placed += held.count - placement.afterLeftClick;
     held.count = placement.afterLeftClick;
     if (held.count > 0) await this.putBack(sourceSlot, true);
     await this.click(destination, 1, true);
     held.count = Math.ceil(together / 2);
-    for (let single = 0; single < placement.rights; single += 1) {
-      await this.click(destination, 1);
-      held.count -= 1;
-    }
+    this.placed -= held.count;
+    await this.placeSingles(destination, placement.rights);
   }
 
   private destinationSlot(held: Held): number | null {
@@ -228,10 +360,10 @@ class VariantTransfer {
     return best;
   }
 
-  /** How many of the variant the destination range holds. */
-  private destinationCount(key: string): number {
+  /** How many of the variant the slots from `start` to `end` hold. */
+  private countIn(start: number, end: number, key: string): number {
     let total = 0;
-    for (let slot = this.destStart; slot < this.destEnd; slot += 1) {
+    for (let slot = start; slot < end; slot += 1) {
       const item = this.window.slots[slot];
       if (item && itemVariantKey(item) === key) total += item.count;
     }

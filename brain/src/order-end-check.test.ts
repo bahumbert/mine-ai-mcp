@@ -36,6 +36,8 @@ test("an own goal's check runs only after a step that ended done whole, not one 
   assert.equal(orderCheckRuns(own, false, { ...whole, goesOn: "stage 2" }), false, "whole, but it goes on");
   assert.equal(orderCheckRuns(own, false, { ...whole, partly: true }), false, "whole, but partly");
   assert.equal(orderCheckRuns(own, true, whole), false, "whole, but a situation event");
+  const errand: Objective = { ...own, needErrand: { needId: "n1", poster: "Ayla", items: [{ item: "wheat", count: 4 }] } };
+  assert.equal(orderCheckRuns(errand, false, whole), false, "whole, but an errand for a member's need: its goods given end it");
 });
 
 test("the system prompt is the persona and then the check's rules; an own goal's prompt has its own rules", () => {

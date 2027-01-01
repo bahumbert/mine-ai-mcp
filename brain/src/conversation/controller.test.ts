@@ -1,25 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatLine, GistPartner, OpeningDecision } from "../mind.ts";
+import type { ChatLine, GistPartner, OpeningDecision, OpeningInput } from "../mind.ts";
 import type { ChatModel } from "../chat-model.ts";
 import { LlmMind } from "../llm-mind.ts";
 import { ModelQueue } from "../model-queue.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { controlledModel, FakeRuntime, listenerCounted, scriptedMind, testPersona } from "../testing.ts";
+import { controlledModel, FakeRuntime, listenerCounted, scriptedMind, testPersona, until } from "../testing.ts";
 import { ConversationBudget, ConversationController, maxConversations, type ControllerDeps, type ConversationEvent, type ConversationMemory } from "./controller.ts";
 import type { SlotNotices } from "./open-wait.ts";
 
 const signal = new AbortController().signal;
-const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
+const OPEN: OpeningDecision = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
 
-function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; mind?: ControllerDeps["mind"]; shutdown?: AbortSignal; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; /** The names that are bots of this brain; the others are players. */ bots?: readonly string[]; declineCooldownMinutes?: number } = {}) {
+function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; mind?: ControllerDeps["mind"]; waitForModel?: ControllerDeps["waitForModel"]; shutdown?: AbortSignal; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; memorize?: ControllerDeps["memorize"]; village?: ControllerDeps["village"]; seen?: OpeningInput[]; decisions?: OpeningDecision[]; /** The names that are bots of this brain; the others are players. */ bots?: readonly string[]; declineCooldownMinutes?: number } = {}) {
   const { chat, mind: scripted } = scriptedMind();
   const base = testPersona();
   const persona = options.declineCooldownMinutes === undefined ? base
     : { ...base, settings: { ...base.settings, conversation: { ...base.settings.conversation, declineCooldownMinutes: options.declineCooldownMinutes } } };
-  const mind = options.mind ?? (options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision }));
+  // The openings the mind is asked for are kept in `seen`; `decisions` (in order), then `decision`, is what it answers.
+  const mind = options.mind ?? (options.decision === undefined && options.seen === undefined && options.decisions === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async (input: OpeningInput, abort: AbortSignal) => { options.seen?.push(input); return options.decisions?.shift() ?? options.decision ?? scripted.openConversation(input, abort); } }));
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
   const clock = { now: 1_000_000, wallOffset: 0 };
   const spoken: { text: string; to: readonly string[]; whisperTo: string | null; shout: boolean; place?: Position }[] = [];
@@ -29,10 +30,10 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
   const budget = options.budget ?? new ConversationBudget(2);
   const draw = { value: options.random ?? 0.1 };
   const controller = new ConversationController({
-    self: "Ayla", persona, mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.shutdown !== undefined && { shutdown: options.shutdown }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
+    self: "Ayla", persona, mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.waitForModel !== undefined && { waitForModel: options.waitForModel }), ...(options.shutdown !== undefined && { shutdown: options.shutdown }), ...(options.relations !== undefined && { relations: options.relations }), ...(options.village !== undefined && { village: options.village }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout, place) => { spoken.push({ text, to, whisperTo, shout, ...(place !== undefined && { place }) }); await options.sent; },
-    journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
+    journal: (event) => journal.push(event), memorize: options.memorize ?? ((memory) => memories.push(memory)), log: (line) => logs.push(line),
     history: () => options.history ?? [], isAgent: (name) => isListedAgent({ names: () => options.bots ?? [] }, name),
   });
   const snapshotWith = (players: BotSnapshot["players"]): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: { x: 0, y: 64, z: 0 }, players });
@@ -169,6 +170,19 @@ test("said with close ends the conversation as goodbye, and journals it with the
   assert.deepEqual(t.memories[0]?.talk.members, ["Theo"], "the memory holds the others only");
   assert.match(t.chat.requests[0]?.[1]?.content ?? "", /Theo: "Ayla, hi"/u);
   assert.doesNotMatch(t.chat.requests[0]?.[1]?.content ?? "", /see you/u, "a member's line of the chat history is not the conversation's: only the lines heard here are");
+});
+
+test("a talk whose memory cannot be saved is logged, and finished() still resolves without throwing", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = setup({ memorize: () => Promise.reject(new Error("disk full")) });
+  t.chat.reply({ gist: "Talked about nothing much." });
+  t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  t.clock.now += 5_000;
+  t.controller.said(true);
+  assert.equal(t.controller.current, null);
+  await clock.settle(t.controller.finished(), 10_000);
+  assert.ok(t.logs.some((line) => line.startsWith("conversation: could not save the talk: ") && line.includes("disk full")), t.logs.join("\n"));
 });
 
 test("after the cap, her next line ends it as cap", async () => {
@@ -350,6 +364,121 @@ test("a social opening skips the draw, calls out of earshot with a shout when lo
   assert.equal(plain.spoken[0]?.shout, false);
 });
 
+// Move-in plan Task 5f: an opening that proposes a move to its partner posts it and whispers it, or is not said.
+const PROPOSE: OpeningDecision = { open: true, to: ["Dirk"], topic: "living together", length: "short", say: "Dirk, shall we live together?", village: { action: "propose" } };
+const DIRK_FACTS = "Dirk's facts.";
+const RELATIONS_ASKED: string[] = [];
+const relationsAsking = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[]) => { RELATIONS_ASKED.push(...names); }, talked: () => {}, ended: () => {} };
+
+/** A village that offers Dirk a move: its line is posted (`whisper`) or the board refuses it (`plain`). */
+function villageOffering(answer: "whisper" | "plain", offer: { proposable: boolean } = { proposable: true }) {
+  const speaking: string[] = [];
+  const village = {
+    chatInput: (name: string) => (name === "Dirk" ? { facts: DIRK_FACTS, offered: false, proposable: offer.proposable } : undefined),
+    speaking: (decision: { say: string; village?: { action: string } }, speaker: string) => { speaking.push(`${speaker}:${decision.village?.action ?? ""}`); return { say: decision.say, whisper: answer === "whisper" }; },
+    underVote: () => undefined,
+    silentByVote: () => null,
+  };
+  return { village, speaking };
+}
+
+test("a proposal to a bot goes without a place the model copied into it, as any opening line to a bot does", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ bots: ["Dirk"], village, decision: { ...PROPOSE, say: "Dirk, shall we live together? (I am at 9 64 9)" } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.spoken[0]?.text, "Dirk, shall we live together?");
+  assert.equal(t.chat.checks.length, 0, "no family check on a line to a bot");
+});
+
+test("an opening that proposes a move to its partner posts it: one whisper to Dirk, a whisper record, no item asked", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const seen: OpeningInput[] = [];
+  RELATIONS_ASKED.length = 0;
+  const t = setup({ localized: true, village, seen, relations: relationsAsking, decision: { ...PROPOSE, asksOf: ["Dirk"], asksWhat: "a fence" } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.deepEqual(speaking, ["Dirk:propose"], "the board is asked once, for the partner's line");
+  assert.deepEqual(seen[0]?.village, { facts: DIRK_FACTS }, "the opening is given the partner's facts");
+  assert.deepEqual(t.spoken, [{ text: PROPOSE.say, to: ["Dirk"], whisperTo: "Dirk", shout: false }], "whispered, not shouted on a localized server");
+  assert.equal(t.controller.current?.whisper, true);
+  assert.deepEqual(t.controller.current?.members, ["Ayla", "Dirk"]);
+  assert.deepEqual(RELATIONS_ASKED, [], "a proposal asks for no item");
+});
+
+test("a proposal the board will not take is not said: no line, no record, the budget slot free again", async () => {
+  const { village, speaking } = villageOffering("plain");
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual(speaking, ["Dirk:propose"]);
+  assert.deepEqual(t.spoken, []);
+  assert.equal(t.controller.current, null);
+  assert.equal(t.budget.active, 0);
+  assert.equal(t.controller.openRefusal, "the proposal to live together was not sent");
+});
+
+const UNFIT = { job_unfit: false, say_unfit: true, why: "an insult" };
+
+for (const path of ["opening", "own turn"] as const) {
+  test(`a proposal to a player in this bot's ${path} that is not fit is not sent, and the board is told nothing`, async () => {
+    const { village, speaking } = villageOffering("whisper");
+    const t = setup({ village, decisions: path === "opening" ? [PROPOSE] : [DIRK_OPENING, PROPOSE] });
+    if (path === "own turn") await talkWithDirk(t);
+    const before = { spoken: t.spoken.length, active: t.budget.active };
+    t.chat.checkReply(UNFIT);
+    if (path === "opening") {
+      assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal), false);
+      assert.equal(t.controller.openRefusal, "the proposal to live together was not sent: my line was not fit for children, say it another way");
+      assert.equal(t.controller.current, null);
+    } else await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+    assert.deepEqual(speaking, []);
+    assert.deepEqual({ spoken: t.spoken.length, active: t.budget.active }, before);
+  });
+}
+
+test("an invitation the village votes on first is not said, and reads as put to the vote, not refused", async () => {
+  const village = { ...villageOffering("plain").village, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual([t.spoken, t.controller.current, t.budget.active], [[], null, 0]);
+  assert.deepEqual([t.controller.openPutToVote, t.controller.openRefusal], [true, null]);
+});
+
+test("a plain opening to a friend the village still votes on inviting is not said, and no talk opens", async () => {
+  const village = { ...villageOffering("whisper").village, underVote: (names: readonly string[]) => names.find((name) => name === "Dirk") };
+  const t = setup({ village, decision: { ...PROPOSE, village: undefined } });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual([t.spoken, t.controller.current, t.budget.active], [[], null, 0]);
+  assert.equal(t.controller.openRefusal, "the line was not sent: your village is still voting on inviting Dirk");
+});
+
+test("a proposal whose line does not name its partner is dropped: the line is said as today, the board is not asked", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const t = setup({ village, decision: { ...PROPOSE, to: ["Theo"], say: "Theo! Shall we live together?" } });
+  const near = t.snapshotWith([{ username: "Dirk", position: { x: 10, y: 64, z: 0 } }, { username: "Theo", position: { x: 2, y: 64, z: 0 } }]);
+  assert.equal(await t.controller.maybeOpen(t.facts(near), signal), true);
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.deepEqual(t.spoken, [{ text: "Theo! Shall we live together?", to: ["Theo"], whisperTo: null, shout: false }]);
+});
+
+test("an opening that does not open, or that carries a trade intent, asks the board for nothing", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const closed = setup({ village, decision: { ...PROPOSE, open: false } });
+  assert.equal(await closed.controller.openSocial("Dirk", null, closed.facts(closed.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  const seen: OpeningInput[] = [];
+  const trading = setup({ village, seen, decision: PROPOSE });
+  const intent = { kind: "trade" as const, want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] };
+  assert.equal(await trading.controller.openSocial("Dirk", null, { ...trading.facts(trading.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), intent }, signal), true);
+  assert.deepEqual(speaking, [], "no board call");
+  assert.equal(seen[0]?.village, undefined, "a trading opening is given no village facts");
+  assert.deepEqual(trading.spoken, [{ text: PROPOSE.say, to: ["Dirk"], whisperTo: null, shout: false }], "said as a plain line");
+});
+
+test("without a village, the opening input has no village key", async () => {
+  const seen: OpeningInput[] = [];
+  const t = setup({ seen, decision: OPEN });
+  await t.controller.openSocial("Theo", null, t.facts(t.snapshotWith([{ username: "Theo", position: { x: 2, y: 64, z: 0 } }])), signal);
+  assert.equal("village" in (seen[0] ?? {}), false);
+});
+
 test("--max-conversations: default 2, 0 accepted, a negative or fractional value is refused", () => {
   assert.equal(maxConversations(undefined), 2);
   assert.equal(maxConversations("0"), 0);
@@ -389,6 +518,29 @@ test("simultaneous openings: the username that sorts first keeps its record and 
   assert.equal(t.controller.current?.opener, "Ayla");
   assert.equal(t.budget.active, 1);
   assert.equal(t.controller.current?.lines, 2);
+});
+
+test("simultaneous openings: the partner's line answering Ayla's call keeps Ayla as opener, topic and plan", async () => {
+  const t = setup({ decision: { ...OPEN, to: ["Abe"], say: "Abe, a word?" } });
+  assert.equal(await t.controller.openSocial("Abe", null, t.facts(t.snapshotWith([])), signal), true);
+  assert.notEqual(t.controller.current?.waitUntil, null, "a call waits for its answer");
+  t.controller.heard("Abe", "Ayla, coming!", ["Ayla"], "chat");
+  assert.equal(t.controller.current?.opener, "Ayla");
+  assert.equal(t.controller.current?.topic, "the mine");
+  assert.equal(t.controller.current?.planned, "short");
+  assert.equal(t.budget.active, 1, "the call's budget slot is held");
+});
+
+test("simultaneous openings: the partner's whisper answering Ayla's whispered proposal keeps Ayla as opener, topic and plan", async () => {
+  const village = { chatInput: (name: string) => (name === "Abe" ? { facts: "Abe's facts.", offered: false, proposable: true } : undefined), speaking: (decision: { say: string }) => ({ say: decision.say, whisper: true }), underVote: () => undefined, silentByVote: () => null };
+  const t = setup({ village, decision: { ...PROPOSE, to: ["Abe"], topic: "living together", say: "Abe, shall we live together?" } });
+  assert.equal(await t.controller.openSocial("Abe", { x: 40, y: 64, z: 0 }, t.facts(t.snapshotWith([{ username: "Abe", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.controller.current?.whisper, true);
+  t.controller.heard("Abe", "Ayla, yes!", ["Ayla"], "whisper");
+  assert.equal(t.controller.current?.opener, "Ayla");
+  assert.equal(t.controller.current?.topic, "living together");
+  assert.equal(t.controller.current?.planned, "short");
+  assert.equal(t.budget.active, 1, "the whispered proposal's budget slot is held");
 });
 
 test("a nameless line from someone within talk range joins; from farther away or unknown, it does not", () => {
@@ -814,6 +966,28 @@ test("openings in line hold no talk, leave it when the cap fills and stay out wh
   await clock.settle(Promise.all([...five, more]), 5_000, 500);
   assert.equal(budget.active, 2);
   assert.equal(clock.pendingGlobalTimers(), 0, "no deadline or look is left");
+});
+
+test("a proposal whose opening finds the conversation cap full is not posted and not put to the vote: the cap comes first (the join of main's waiting opening and the village's proposal)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const budget = new ConversationBudget(1);
+  const { mind } = scriptedMind();
+  const { village, speaking } = villageOffering("whisper");
+  const t = setup({ budget, village, mind: Object.assign(Object.create(mind) as typeof mind, { openConversation: async () => { budget.tryTake(); return PROPOSE; } }) });
+  const facts = t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }]));
+  assert.equal(await clock.settle(t.controller.openSocial("Dirk", null, facts, signal, OPENING_MS), 0), false);
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.deepEqual([t.controller.openRefusal, t.controller.openPutToVote], ["conversation limit", false]);
+  assert.deepEqual([t.spoken, t.controller.current], [[], null]);
+});
+
+test("a whispered proposal is noted as a deliberate opening to its partner, as a said opening is (the join of main's closed talks and the village's proposal)", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(t.budget.notedSince("Ayla", "Dirk", 0), false);
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.budget.notedSince("Ayla", "Dirk", 0), true);
 });
 
 test("a waiting opening whose model call tells no grant takes its slot when it opens, and none past the cap", async () => {
@@ -1274,6 +1448,246 @@ test("an own line from before the talk stays out of it: the history's wall time 
   const text = await gistedLines(t);
   assert.match(text, /after hello/u);
   assert.doesNotMatch(text, /before the talk/u);
+});
+
+// Collaboration move-in, Task 9e: the bot's own turn in a talk with a partner who is near (ownTurn).
+const AT_DIRK = { x: 40, y: 64, z: 0 };
+const DIRK_OPENING: OpeningDecision = { ...OPEN, to: ["Dirk"], say: "Dirk! How's the mine?" };
+
+/** The bot opens a talk with Dirk (a plain line), so the controller holds a record with him as a member. */
+async function talkWithDirk(t: ReturnType<typeof setup>): Promise<void> {
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal), true);
+}
+
+test("the bot's own turn beside a called partner: one opening asked with the lines said so far, and the proposal whispered to him", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const seen: OpeningInput[] = [];
+  const t = setup({ village, seen, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  const budget = t.budget.active;
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), true, signal);
+  assert.equal(seen.length, 2, "the opening and one own turn");
+  assert.equal(seen[0]?.called, undefined, "the opening is not a call");
+  assert.equal(seen[1]?.called, true, "the own turn after a call says so");
+  assert.deepEqual(seen[1]?.said, [{ speaker: "Ayla", text: DIRK_OPENING.say }], "the lines said so far are given");
+  assert.deepEqual(speaking, ["Dirk:propose"]);
+  assert.deepEqual(t.spoken.at(-1), { text: PROPOSE.say, to: ["Dirk"], whisperTo: "Dirk", shout: false });
+  assert.equal(t.budget.active, budget, "an own turn takes no budget slot");
+});
+
+for (const path of ["opening", "own turn"] as const) {
+  // A player's invitation is followed by code's own place line, which must not reach them before the line it follows.
+  test(`the village is told when the proposal of an ${path} is out, not before`, async () => {
+    let release!: () => void;
+    const sent = new Promise<void>((resolve) => { release = resolve; });
+    const followed: number[] = [];
+    const { village } = villageOffering("whisper");
+    const t = setup({
+      sent, decisions: path === "opening" ? [PROPOSE] : [DIRK_OPENING, PROPOSE],
+      village: { ...village, speaking: (decision) => ({ say: decision.say, whisper: true, said: (line: Promise<void>) => { void line.then(() => followed.push(t.spoken.length)); } }) },
+    });
+    if (path === "opening") await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), signal);
+    else {
+      await talkWithDirk(t);
+      await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+    }
+    await flush();
+    assert.deepEqual(followed, [], "the line is not sent yet");
+    release();
+    await flush();
+    assert.deepEqual(followed, [path === "opening" ? 1 : 2]);
+    assert.equal(t.spoken.at(-1)?.text, PROPOSE.say);
+  });
+}
+
+test("a turn whose answer does not name its partner says nothing, logs why, and the talk goes on", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village, decisions: [DIRK_OPENING, { ...PROPOSE, say: "Hello there" }] });
+  await talkWithDirk(t);
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (the line does not name them)"));
+  assert.equal(t.controller.isMember("Dirk"), true);
+});
+
+test("a turn whose model call fails says nothing and logs why", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village });
+  t.chat.reply(DIRK_OPENING);
+  await talkWithDirk(t);
+  t.chat.unavailable();
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (the call failed)"));
+});
+
+test("a turn during which the bot is said to in the talk says nothing: the answer came too late", async () => {
+  const { village, speaking } = villageOffering("whisper");
+  const t = setup({ village, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  t.controller.said(false);
+  await turn;
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (the talk was said in during the call)"));
+});
+
+test("a turn whose talk ends during the call says nothing", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village, decisions: [DIRK_OPENING, PROPOSE] });
+  t.chat.reply({ gist: "Dirk and the mine." });
+  await talkWithDirk(t);
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  t.controller.end("silence");
+  await turn;
+  await t.controller.finished();
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (the talk ended)"));
+});
+
+test("a turn whose proposal the board does not whisper says nothing: no whisper, the talk goes on", async () => {
+  const { village, speaking } = villageOffering("plain");
+  const t = setup({ village, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  assert.deepEqual(speaking, ["Dirk:propose"], "the board is asked");
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (the proposal was not whispered)"));
+  assert.equal(t.controller.isMember("Dirk"), true);
+});
+
+test("a turn with a trade intent asks the model for nothing", async () => {
+  const { village } = villageOffering("whisper");
+  const seen: OpeningInput[] = [];
+  const t = setup({ village, seen, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  const intent = { kind: "trade" as const, want: ["iron_ingot"], offer: [{ item: "oak_log", count: 32 }] };
+  await t.controller.ownTurn("Dirk", AT_DIRK, { ...t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), intent }, false, signal);
+  assert.equal(seen.length, 1, "only the opening");
+  assert.equal(t.spoken.length, 1);
+});
+
+/** The fake clock's step while a test waits for an own turn's 45 s wait (`clock.advance`). */
+const WAIT_SLICE_MS = 50;
+
+test("a turn whose model frees at 44.9 s of its 45 s wait is said: the wait is counted on the clock", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { village } = villageOffering("whisper");
+  let free = true;
+  const t = setup({ village, modelFree: () => free, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  free = false;
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  await clock.advance(44_900, WAIT_SLICE_MS);
+  free = true;
+  await clock.settle(turn, 5_000);
+  assert.equal(t.spoken.length, 2, "the opening and the turn's whispered proposal");
+  assert.equal(t.logs.some((line) => line.includes("own turn: nothing said")), false, "no reason is logged");
+});
+
+test("a turn whose model stays busy through its 45 s wait is logged at 45 s, with no call", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { village } = villageOffering("whisper");
+  let free = true;
+  const seen: OpeningInput[] = [];
+  const t = setup({ village, modelFree: () => free, seen, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  free = false;
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  await clock.advance(44_900, WAIT_SLICE_MS);
+  assert.equal(t.logs.some((line) => line.includes("own turn: nothing said")), false, "still waiting at 44.9 s");
+  await clock.settle(turn, 5_000);
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (model busy)"));
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.equal(seen.length, 1, "no call: only the opening asked the model");
+});
+
+test("a turn aborted while the model is busy says nothing and logs why", async () => {
+  const { village } = villageOffering("whisper");
+  let free = true;
+  const t = setup({ village, modelFree: () => free, decisions: [DIRK_OPENING, PROPOSE] });
+  await talkWithDirk(t);
+  free = false;
+  const stop = new AbortController();
+  stop.abort();
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, stop.signal);
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (aborted)"));
+});
+
+test("a turn taken 58 s after the last line and answered 5 s later: its own clock restart keeps the talk from a silence", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village });
+  t.chat.reply(DIRK_OPENING, DIRK_OPENING);
+  await talkWithDirk(t);
+  const snapshot = t.snapshotWith([{ username: "Dirk", position: AT_DIRK }]);
+  const release = t.chat.hold();
+  t.clock.now += 58_000;
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(snapshot), false, signal);
+  await until(() => t.chat.requests.length === 2);
+  t.clock.now += 5_000;
+  await t.controller.tick(snapshot, signal);
+  assert.notEqual(t.controller.current, null, "63 s after the opening line but 5 s after the turn began: not a silence");
+  release();
+  await turn;
+  assert.equal(t.spoken.length, 2, "the answer is said");
+});
+
+test("a turn aborted while its call is pending says nothing: the answer that comes later is dropped", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village });
+  t.chat.reply(DIRK_OPENING, DIRK_OPENING);
+  await talkWithDirk(t);
+  const release = t.chat.hold();
+  const stop = new AbortController();
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, stop.signal);
+  await until(() => t.chat.requests.length === 2);
+  stop.abort();
+  release();
+  await turn;
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (aborted)"));
+});
+
+test("a turn whose move stops being proposable while its call is pending says nothing: the board is not asked", async () => {
+  const offer = { proposable: true };
+  const { village, speaking } = villageOffering("whisper", offer);
+  const t = setup({ village });
+  t.chat.reply(DIRK_OPENING, PROPOSE);
+  await talkWithDirk(t);
+  const release = t.chat.hold();
+  const turn = t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  await until(() => t.chat.requests.length === 2);
+  offer.proposable = false;
+  release();
+  await turn;
+  assert.deepEqual(speaking, [], "the board is not asked");
+  assert.equal(t.spoken.length, 1, "only the opening");
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (no move can be proposed)"));
+});
+
+test("a turn's plain line that asks its partner for something is said to him alone, and the ask goes to the relations", async () => {
+  RELATIONS_ASKED.length = 0;
+  const { village } = villageOffering("whisper");
+  const ask: OpeningDecision = { ...OPEN, to: ["Dirk"], say: "Dirk, could you spare a torch?", asksOf: ["Dirk"], asksWhat: "a torch" };
+  const t = setup({ village, relations: relationsAsking, decisions: [DIRK_OPENING, ask] });
+  await talkWithDirk(t);
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  assert.deepEqual(t.spoken.at(-1), { text: ask.say, to: ["Dirk"], whisperTo: null, shout: false });
+  await flush();
+  assert.deepEqual(RELATIONS_ASKED, ["Dirk"]);
+});
+
+test("a turn in a talk held by whisper: its plain line is whispered to him", async () => {
+  const { village } = villageOffering("whisper");
+  const t = setup({ village, decisions: [DIRK_OPENING] });
+  t.controller.heard("Dirk", "Ayla, psst", ["Ayla"], "whisper");
+  assert.equal(t.controller.isMember("Dirk"), true);
+  await t.controller.ownTurn("Dirk", AT_DIRK, t.facts(t.snapshotWith([{ username: "Dirk", position: AT_DIRK }])), false, signal);
+  assert.deepEqual(t.spoken.at(-1), { text: DIRK_OPENING.say, to: ["Dirk"], whisperTo: "Dirk", shout: false });
 });
 
 // Wild trade (plan 2026-12-24-wild-trade, Task 3): on a server with no chat distance words carry to our bots.

@@ -213,8 +213,8 @@ function worldSpot(cell: Position, anchor: Position, at: Position, facing: Facin
   return { x: at.x + dx, y: at.y + cell.y - anchor.y, z: at.z + dz };
 }
 
-/** Whether the cell at `x,y,z` is read as air, with the cell above it too: a chest fits there. */
-function isOpenColumn(area: BlockArea, spot: Position): boolean {
+/** Whether the cell at `x,y,z` is read as air, with the cell above it too: a chest fits there, and a bot walks through. */
+export function isOpenColumn(area: BlockArea, spot: Position): boolean {
   return area.blocks.get(areaKey(spot.x, spot.y, spot.z)) === "air" && area.blocks.get(areaKey(spot.x, spot.y + 1, spot.z)) === "air";
 }
 
@@ -248,8 +248,39 @@ export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing,
   return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
 }
 
-/** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a home. */
-function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
+/**
+ * The open cells joined to `start` at its height, strictly inside `box`'s x and z. None when they run to the box's edge:
+ * no walls closed them in.
+ */
+function closedFloor(box: { readonly min: Position; readonly max: Position }, start: Position, area: BlockArea): Position[] {
+  const floor = new Map<string, Position>();
+  const next: Position[] = [start];
+  for (let at = next.pop(); at !== undefined; at = next.pop()) {
+    const key = areaKey(at.x, at.y, at.z);
+    if (floor.has(key) || !isOpenColumn(area, at)) continue;
+    if (at.x <= box.min.x || at.x >= box.max.x || at.z <= box.min.z || at.z >= box.max.z) return [];
+    floor.set(key, at);
+    next.push({ ...at, x: at.x + 1 }, { ...at, x: at.x - 1 }, { ...at, z: at.z + 1 }, { ...at, z: at.z - 1 });
+  }
+  return [...floor.values()];
+}
+
+/**
+ * Where a chest may go in a house whose plan is not known, a player's claimed one: the cells with a solid floor of the
+ * closed room behind its door, none beside the door or a `taken` cell. The room is read from the world: the claim's box
+ * (`home`) is that room joined with the home plot, yard and all (`claimOfSign`). Farthest from the door first, then x,
+ * then z. None with no closed room, or for a box of one cell (a claim with no room read).
+ */
+export function roomChestSpots(home: { readonly min: Position; readonly max: Position }, door: Position, facing: Facing, taken: readonly Position[], area: BlockArea): Position[] {
+  const behindDoor = worldSpot({ x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 0 }, door, facing);
+  const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
+  return closedFloor(home, behindDoor, area)
+    .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z) && !isBesideTaken(spot, [door, ...taken]))
+    .sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
+}
+
+/** The blueprint's `air` cells at the door's height, strictly inside its walls, in the world frame: the room of a house. */
+export function roomCells(blueprint: Blueprint, door: Position, facing: Facing): Position[] {
   const anchor = anchorOf(blueprint);
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
   return blueprint.cells
@@ -297,7 +328,9 @@ function sameCell(a: Position, b: Position): boolean {
  * Where a chest may go beside the house (w3 Task 15), when the inside has none left: the cells at the door's height one
  * cell outside the walls (the ring round the footprint), inside the home `plot`, with air at the cell and above it and
  * ground below. Never the door's 3 x 3 columns (the three cells in front of the door, as the runtime's placing rule
- * refuses them), nor a cell beside a `taken` chest. Nearest the door first, then x, then z.
+ * refuses them), nor the lane those columns make in front of the door, however far out the ring is (a porch puts the
+ * ring past them, and a chest there shuts its way in), nor a cell beside a `taken` chest. Nearest the door first,
+ * then x, then z.
  */
 export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: Facing, plot: Plot, taken: readonly Position[], area: BlockArea): Position[] {
   const anchor = blueprint.cells.find((cell) => cell.role === "door");
@@ -313,8 +346,11 @@ export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: F
       if (onRing) ring.push(worldSpot({ x, y: anchor.y, z }, anchor, door, facing));
     }
   }
+  const [outX, outZ] = FACING_VECTOR[facing];
+  // Within a column of the door sideways, from one cell behind it outwards: the door's 3 x 3 columns and the lane before them.
+  const inDoorLane = (spot: Position) => Math.abs((spot.x - door.x) * outZ - (spot.z - door.z) * outX) <= 1 && (spot.x - door.x) * outX + (spot.z - door.z) * outZ >= -1;
   const spots = ring
-    .filter((spot) => Math.abs(spot.x - door.x) > 1 || Math.abs(spot.z - door.z) > 1)
+    .filter((spot) => !inDoorLane(spot))
     .filter((spot) => spot.x >= plot.min.x && spot.x <= plot.max.x && spot.z >= plot.min.z && spot.z <= plot.max.z)
     .filter((spot) => isOpenColumn(area, spot))
     .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z))

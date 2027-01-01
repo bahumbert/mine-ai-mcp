@@ -3,10 +3,11 @@ import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
 import type { ActivityChance, FeelingMultipliers } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
+import type { LendNo } from "./relations/chest-board.ts";
 import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
 import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
-import type { RelationEvent, TradeEvent } from "./relations/types.ts";
+import type { ItemCount, RelationEvent, TradeEvent } from "./relations/types.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
@@ -15,6 +16,7 @@ import type { StepCaves } from "./cave-evidence.ts";
 import type { BoldnessValue } from "../../src/world/risk-score.ts";
 import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
+import type { NeedJournalEvent, VoteJournalEvent } from "./village/notes.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -168,6 +170,14 @@ export type BrainEvent =
   | { readonly kind: "stop"; readonly speaker: string; readonly text: string; readonly channel: "chat" | "whisper" }
   /** A request not taken because its speaker already holds the most open requests (spec 2026-11-18-chat-flood-bounds D4). */
   | { readonly kind: "order_refused"; readonly speaker: string; readonly text: string; readonly reason: "open_orders"; readonly open: number; readonly max: number }
+  /**
+   * An ask of a speaker that ends in a no: to take from my chests (`lend`), or to fetch items (`help`). `why`: the
+   * roll turned the speaker down, or the code's no (`LendNo`). `by`: `model` when the model said the no, `code` when the code
+   * said it (the model said yes, or was not asked).
+   */
+  | { readonly kind: "ask_refused"; readonly speaker: string; readonly ask: "lend" | "help"; readonly why: "rolled" | LendNo; readonly by: "model" | "code" }
+  /** Goods this bot put in another's chest on its yes (`back` false), or took back out of it (plan 2026-12-23-collab-s2a-chests-a2 Task 33c). */
+  | { readonly kind: "chest_left"; readonly owner: string; readonly items: readonly ItemCount[]; readonly back: boolean }
   /** A conversation (spec 2026-10-18-conversations-design): opened, a member joined or left, ended. */
   | {
     readonly kind: "conversation";
@@ -187,6 +197,25 @@ export type BrainEvent =
   /** A step of a trade, and a feeling the model set (spec 2026-10-19-relations-trading-design). */
   | TradeEvent
   | RelationEvent
+  /** A step of a village move (collaboration S1): offered, answered, ended or done, with the other bot. */
+  | { readonly kind: "village"; readonly event: "proposed" | "invited" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved" | "player_invited" | "player_yes" | "player_no" | "player_lapsed" | "player_built" | "neighbour"; readonly partner: string; readonly detail?: string }
+  /** The warehouse this bot built (collaboration S3), with its door. */
+  | { readonly kind: "village"; readonly event: "warehouse_built"; readonly detail: string }
+  | { readonly kind: "village"; readonly event: "free_built"; readonly detail: string }
+  /** The warehouse this bot dropped, its builder gone for good: whose it was and its door. */
+  | { readonly kind: "village"; readonly event: "warehouse_dropped"; readonly detail: string }
+  /** The free house this bot claimed (collaboration S3), with its door. */
+  | { readonly kind: "village"; readonly event: "claimed"; readonly detail: string }
+  /** What this bot stored in the village warehouse. */
+  | { readonly kind: "village"; readonly event: "stored_warehouse"; readonly detail: string }
+  /** What this bot gave a member of its village as a care (collaboration S3 D8), and the family of the need it answered. */
+  | { readonly kind: "village"; readonly event: "cared"; readonly member: string; readonly family: string; readonly detail: string }
+  /** What `move_things` carried from the old house to the home (S2b D9), and the old land given back once all of it is (D8 step 4). */
+  | { readonly kind: "village"; readonly event: "hauled" | "old_land_released"; readonly detail: string }
+  /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */
+  | VoteJournalEvent
+  /** A need's line (collaboration S2b): posted, taken, declined, its goods left or stored, or over, with the poster and the need's id. */
+  | NeedJournalEvent
   /** What it is doing now: the stack (top last), the step running, if any. */
   | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }
   /** Written once when the brain starts: who the character is (the monitor's character card; the session starts here). */

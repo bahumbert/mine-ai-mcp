@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-support-lost-10
+tags:
+  - contract
+  - exclusive
+description: "A dug support takes down the door, torch, wall torch, ladder and wall sign that rested on it, and a torch clicked on a side face becomes a wall torch, at tick rate 10. Contract check tests/minecraft/contract/checks/support-lost.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: support-lost-10
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 2 -60 0 dirt
+  - setblock 2 -59 0 oak_door[facing=west,half=lower,hinge=left,open=false,powered=false]
+  - setblock 2 -58 0 oak_door[facing=west,half=upper,hinge=left,open=false,powered=false]
+  - setblock 0 -60 2 dirt
+  - setblock 0 -59 2 torch
+  - setblock -2 -60 0 dirt
+  - setblock -2 -60 1 wall_torch[facing=south]
+  - setblock -1 -60 0 ladder[facing=east,waterlogged=false]
+  - setblock -2 -60 -1 oak_wall_sign[facing=north,waterlogged=false]
+  - setblock 0 -60 -2 stone
+  - tick rate 10
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+    inventory:
+      - item: torch
+        count: 1
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

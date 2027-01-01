@@ -21,6 +21,12 @@ export interface ProtectedArea {
   readonly landId?: number | null;
   /** The dimension the row is in, as the store keeps it; absent on an old row. */
   readonly dimension?: string;
+  /** A village row (collaboration S1): its plot is touchable by any member's plot; absent on an ordinary row. */
+  readonly village?: boolean;
+  /** A seen row (collaboration S1c): the zone pass saw this plot or box, it is not the bot's own claim; absent on an ordinary row. */
+  readonly seen?: true;
+  /** A village row of a neighbour, a player no member said yes to (spec players-in-villages D1). The brain's mark: never stored, never sent. */
+  readonly neighbour?: true;
 }
 
 export interface AreaRequest {
@@ -32,6 +38,8 @@ export interface AreaRequest {
   readonly reason: string;
   /** A built box that joins the land of this plot (its region id): the box must lie inside the plot. */
   readonly land?: number;
+  /** A village box (collaboration S1): it needs `owner`, another member's name (the store refuses its own); the row is flagged. */
+  readonly village?: true;
 }
 
 /** A plot to reserve on a centre (`protect_region` with `plot`, ADR-035); the runtime runs the plot rule. */
@@ -44,6 +52,8 @@ export interface PlotRequest {
   readonly owner?: string;
   readonly label: string;
   readonly reason: string;
+  /** A village plot (collaboration S1): it needs `owner`, another member's name (the store refuses its own); the row is flagged. */
+  readonly village?: true;
 }
 
 export type AreaOutcome =

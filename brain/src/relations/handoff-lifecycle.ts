@@ -6,7 +6,7 @@ import { takeBackUnpayableOffers, whyUnpayable } from "./payable.ts";
 import { EARLIER_GIVE_MS } from "./earlier.ts";
 import { type Clocks, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 import type { HandoffEnd } from "./handoff.ts";
-import { countLateToss, giveToHeldTrades } from "./held.ts";
+import { countLateToss, giveToHeldTrades, heldWanted } from "./held.ts";
 import { sideText } from "./items.ts";
 import type { PartnerRecord } from "./partner-record.ts";
 import { cancelTrade, failTrade, isOpen, markGave } from "./trade.ts";
@@ -115,8 +115,21 @@ async function cancelledUnpayable(host: HandoffHost, trade: Trade, carried: BotS
   return true;
 }
 
+/**
+ * How much of a give of `count` `item` to `partner` outside a hand-off the trades take: what `gaveOutside` below counts it
+ * to (the open trade, else the held ones), or what the partner's standing offer to me asks, not yet a trade of mine. A read.
+ */
+export function wantedByTrades(host: HandoffHost, partner: string, item: string, count: number): number {
+  const trade = host.outsideGiveTarget(partner, item, false);
+  const booked = trade === undefined ? heldWanted(host.deps.book.trades(), partner, item, count, host.heldWindow())
+    : host.gives.leftOf(trade)?.find((left) => left.item === item)?.count ?? 0;
+  const asked = host.deps.board?.offerFrom(partner, host.deps.self)?.get.find((want) => want.item === item)?.count ?? 0;
+  return Math.min(count, Math.max(booked, asked));
+}
+
 /** A `give_item` the partner took, outside the trade's hand-off, counts toward my side of the oldest open trade with them whose side has the item (a proposed one too; capped at what is lacking); the side covered and agreed, the trade is given. */
 export async function gaveOutside(host: HandoffHost, partner: string, item: string, count: number): Promise<void> {
+  if (count <= 0) return;
   const trade = host.outsideGiveTarget(partner, item, false);
   if (trade === undefined) {
     const left = await giveToHeldTrades(host.deps.book, partner, item, count, host.heldWindow(), host.deps.log);

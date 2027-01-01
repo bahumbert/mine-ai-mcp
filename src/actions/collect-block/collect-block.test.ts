@@ -11,7 +11,9 @@ import { blockDropsData, ordinaryDrops, sourcesOf } from "../../world/block-drop
 import { blockMatchesSelector } from "./collection-facts.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
-import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { type FakeCell, type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
+import { ROOM_FRAME_CELLS, holdRoomClaim } from "../../test-support/sign-claim-room.js";
 import { type MineRun, holdingNavigation, shoreNavigation, untouchedNavigation } from "../../test-support/collection-navigation.js";
 import { liveBlockReader, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
@@ -21,6 +23,7 @@ import { caveReader } from "../../world/cave.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { plotBox } from "../../world/plots.js";
 import type { RequestEvidence } from "../../session/request.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
@@ -699,6 +702,75 @@ test("sealed collection names missing tools or protection without walking", asyn
       assert.equal(result.sealed?.toolClass, "pickaxe");
       assert.match(formatCollectBlockResult(result), /stone.*pickaxe/u);
     }
+  }
+});
+
+/** Theo's room (the frame of sign-claim-room.ts) with his chest at (1,64,0) inside it. */
+const COLLECT_ROOM: Record<string, FakeCell> = { ...ROOM_FRAME_CELLS, "1,64,0": "chest" };
+
+test("collect_block leaves another owner's chest, sign and door, with or without ignore_claims and at an exact target", async (t) => {
+  const cases = [
+    { request: { block_name: "chest" }, block: "chest", at: new Vec3(1, 64, 0) },
+    { request: { block_name: "chest", ignore_claims: true }, block: "chest", at: new Vec3(1, 64, 0) },
+    { request: { block_name: "chest", x: 1, y: 64, z: 0 }, block: "chest", at: new Vec3(1, 64, 0) },
+    { request: { block_name: "oak_wall_sign", ignore_claims: true }, block: "oak_wall_sign", at: new Vec3(0, 65, -2) },
+    { request: { block_name: "oak_door", ignore_claims: true }, block: "oak_door", at: new Vec3(0, 64, -1) },
+  ];
+  for (const { request, block, at } of cases) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: COLLECT_ROOM, carried: { iron_axe: 1 } });
+    await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+    const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+      parseCollectBlockRequest(request), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+    assert.equal(result.collected.blocksBroken, 0, JSON.stringify(request));
+    assert.equal(harness.bot.blockAt(at)?.name, block, JSON.stringify(request));
+  }
+});
+
+test("collect_block gives another owner's chest the guard's refusal, with no ignore_claims offer", async (t) => {
+  for (const request of [{ block_name: "chest" }, { block_name: "chest", ignore_claims: true }, { block_name: "chest", x: 1, y: 64, z: 0 }]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: COLLECT_ROOM, carried: { iron_axe: 1 } });
+    await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+    const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+      parseCollectBlockRequest(request), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+    const text = JSON.stringify(result);
+    assert.ok(text.includes(`it is \\"Theo\\"'s chest: leave it`), JSON.stringify(request) + " " + text);
+    assert.ok(!text.includes("set ignore_claims"), JSON.stringify(request) + " " + text);
+  }
+});
+
+test("collect_block keeps a member off Theo's chest in his village warehouse: the guard's refusal, the chest stands", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: COLLECT_ROOM, carried: { iron_axe: 1 } });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+  // The row a member holds: its chests are open to use, never to a break.
+  const centre = { x: 1, y: 64, z: 1 };
+  setProtectedRegionsProvider(harness.bot, () => [{ regionId: 4, dimension: "overworld", owner: "Theo", label: "warehouse", village: true, ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre } }]);
+  const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+    parseCollectBlockRequest({ block_name: "chest", ignore_claims: true }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+  const text = JSON.stringify(result);
+  assert.ok(text.includes(`it is \\"Theo\\"'s chest: leave it`), text);
+  assert.equal(harness.bot.blockAt(new Vec3(1, 64, 0))?.name, "chest", text);
+});
+
+test("a claimed block that a protected row holds is answered by the row, with no ignore_claims offer", async (t) => {
+  for (const held of [false, true]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: { ...ROOM_FRAME_CELLS, "1,64,1": "gravel" } });
+    await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+    const row = { regionId: 1, dimension: "overworld", min: { x: 0, y: 63, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Theo", label: "home" };
+    setProtectedRegionsProvider(harness.bot, () => (held ? [row] : []));
+    const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+      parseCollectBlockRequest({ block_name: "gravel" }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+    const text = JSON.stringify(result);
+    assert.equal(result.collected.blocksBroken, 0, text);
+    assert.equal(text.includes("set ignore_claims"), !held, text);
+    assert.equal(text.includes("inside protected region"), held, text);
   }
 });
 

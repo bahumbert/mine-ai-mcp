@@ -1,6 +1,6 @@
 import { sleepMs } from "./wall-timers.ts";
 import { placeBuilt } from "./testing-build.ts";
-import { containerSuccess } from "./testing-containers.ts";
+import { countsOf, settleDefaultTransfer } from "./testing-containers.ts";
 import { standingSign } from "./testing-signs.ts";
 import { namesSeenWithin, placesOf } from "./testing-seen.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
@@ -8,18 +8,22 @@ import { type KnowledgeRead } from "./runtime-client.ts";
 import type { SurfaceArea } from "./runtime-types.ts";
 import { fakeSurface } from "./test-support/fake-surface.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
+import type { ChestAccess } from "./runtime-side-calls.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { hurtsOf, type CombatEvent } from "./runtime-events.ts";
 import { bareDimension } from "./land/plots.ts";
-import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
+import { afterRemoval, boxAnswer, plotAnswer, refusalText,seededLand, villageOwnNameRefusal, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
 import { UNKNOWN_BOX_KIND } from "./testing-block-facts.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
+import { parseViewItemFamilyRequest } from "#src/actions/view-item-family/contract.ts";
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
+import { MAX_CELLS } from "#src/actions/view-blocks/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
+import { NeighbourMarking } from "./village/neighbour-mark.ts";
 
 export { vanillaItemFamilies, type PlotRefusal, type SeededPlot };
 export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, listenerCounted, testScoring, type ReplyCounts } from "./testing-model.ts";
@@ -82,7 +86,7 @@ export const MEDIEVAL_SMALL_HIGH_ROOF: Template = (() => {
 export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([...TEMPLATES, [MEDIEVAL_SMALL_HIGH_ROOF.id, MEDIEVAL_SMALL_HIGH_ROOF]]);
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
-export class FakeRuntime implements BotRuntime {
+export class FakeRuntime extends NeighbourMarking implements BotRuntime {
   fights: FightRecord[] = [];
   recentFights(): readonly FightRecord[] { return [...this.fights]; }
   async loadFights(_username: string): Promise<void> { this.answer(); }
@@ -121,13 +125,19 @@ export class FakeRuntime implements BotRuntime {
   itemFamilies: Readonly<Record<string, readonly string[]>> = {};
 
   async itemFamily(family: string): Promise<readonly string[]> {
+    parseViewItemFamilyRequest({ family }); // a name the tool does not take is refused, as by the runtime
     return this.itemFamilies[family] ?? [];
   }
 
   /** Scripted sign readings, keyed by cell; reads are recorded for callers' tests. */
   signs: readonly SignReading[] = [];
   readonly signReads: Position[] = [];
-  async readSigns(at: Position): Promise<readonly SignReading[]> {
+  async readSigns(at: Position | number): Promise<readonly SignReading[]> {
+    // `read_signs` with no cell (`src/actions/read-signs/read-signs.ts`): the signs within that distance of the bot.
+    if (typeof at === "number") {
+      const here = this.snapshot.position;
+      return this.signs.filter(({ position }) => Math.hypot(position.x - here.x, position.y - here.y, position.z - here.z) <= at);
+    }
     this.signReads.push(at);
     return this.signs.filter(({ position }) => position.x === at.x && position.y === at.y && position.z === at.z);
   }
@@ -180,10 +190,10 @@ export class FakeRuntime implements BotRuntime {
   /** The action result a failing tool settles with (e.g. a `build_structure` audit). */
   failureResults: Partial<Record<ForegroundTool, Readonly<Record<string, unknown>>>> = {};
   /** What each next `drop_item` settles with (the runtime's `drop.dropped` counts); none queued: a bare success. */
-  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean; readonly takenByOthers?: readonly string[] }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
+  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean; readonly takenByOthers?: readonly string[]; readonly position?: { readonly x: number; readonly y: number; readonly z: number } }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it; `lasting`: by every submit until set to null (a reflex holds the body). */
   refuseNext: (Extract<ForegroundState, { state: "refused" }> & { readonly lasting?: true }) | null = null;
-  /** The next call settles once with this error/status after `effect`; `cancelled` is a reflex's cut, whose result holds only `kind`, `status` and `error` (`action-runner.ts`; rvg1 Lena 22.53). */
+  /** The next call settles once with this error/status after `effect` (what it got done before stopping); `cancelled` with no cancel of the caller's (the body was taken) is a reflex's cut, whose result holds only `kind`, `status` and `error` (`action-runner.ts`; rvg1 Lena 22.53). */
   failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial" | "cancelled"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
   /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
@@ -377,6 +387,20 @@ export class FakeRuntime implements BotRuntime {
     return this.callOffAnswers.shift() ?? { wasMarked: false, fightEnded: false };
   }
 
+  /** Every `chestAccess` call, in order (the ones that throw too). */
+  readonly chestAccesses: ChestAccess[] = [];
+  /** `chestAccess` throws these, one a call, as the client does when the runtime is down; none left: it answers. */
+  readonly chestAccessFails: string[] = [];
+  /** `chestAccess` answers `failed` with this error while set (a refusal the runtime returns). */
+  chestAccessRefusal: string | null = null;
+
+  async chestAccess(access: ChestAccess): Promise<{ readonly status: "succeeded" | "failed"; readonly error: string | null }> {
+    this.chestAccesses.push(access);
+    const thrown = this.chestAccessFails.shift();
+    if (thrown !== undefined) throw new Error(thrown);
+    return this.chestAccessRefusal === null ? { status: "succeeded", error: null } : { status: "failed", error: this.chestAccessRefusal };
+  }
+
   /** The `fight` evidence a successful `fight_player` settles with (`src/actions/fight-player/contract.ts` `fightEvidenceSchema`); none: a bare success. */
   fightEvidence: Readonly<Record<string, unknown>> | null = null;
 
@@ -510,6 +534,7 @@ export class FakeRuntime implements BotRuntime {
   readonly cellsRead: (readonly Position[])[] = [];
 
   async cellsAt(positions: readonly Position[]): Promise<readonly BlockCell[]> {
+    if (positions.length > MAX_CELLS) throw new Error(`view_blocks takes at most ${MAX_CELLS} cells in one read, not ${positions.length}`);
     this.cellsRead.push(positions);
     return positions.map(({ x, y, z }) => {
       const key = `${x},${y},${z}`;
@@ -674,6 +699,8 @@ export class FakeRuntime implements BotRuntime {
 
   /** Protected areas, oldest first; a test may seed them to stand for an earlier run. Own areas are owned by "self". */
   areas: ProtectedArea[] = [];
+  /** The storing bot's name, as the real store passes it to the plot rule (`setup.ts`): its own boxes block no told plot. */
+  botName = "self";
   /** Every `protectPlot` call, refused or not, oldest first: what the brain asked for. */
   plotRequests: PlotRequest[] = [];
   private nextRegionId = 1;
@@ -684,11 +711,9 @@ export class FakeRuntime implements BotRuntime {
     this.refusePlot = code;
   }
 
-  /**
-   * One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
-   * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order.
-   */
-  seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string }): SeededPlot[] {
+  /** One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
+   * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order. */
+  seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string; readonly seen?: boolean }): SeededPlot[] {
     const seeded = seededLand(land, land.owner ?? "self", bareDimension(land.dimension ?? this.snapshot.dimension), this.nextRegionId);
     this.areas.push(...seeded.rows);
     this.nextRegionId += seeded.rows.length;
@@ -696,41 +721,36 @@ export class FakeRuntime implements BotRuntime {
   }
 
   /**
-   * The store's `protect_region` for a box: the same box again is the row already stored (`created: false`), `land` joins a
-   * plot's land. Not modelled (no test relies on them): `[REGION_TOO_LARGE]`, `[LAND_LIMIT_REACHED]` for a plain box, and a
-   * plain box's `landId: null`.
+   * The store's `protect_region` for a box ({@link boxAnswer}): the same box again is the row already stored (`created:
+   * false`), `land` joins a plot's land, and a told box wins over seen rows. Not modelled (no test relies on them):
+   * `[REGION_TOO_LARGE]`, `[LAND_LIMIT_REACHED]` for a plain box, and a plain box's `landId: null`.
    */
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
-    const owner = request.owner ?? "self";
+    const owner = request.owner ?? this.botName;
+    const refused = villageOwnNameRefusal(request, owner);
+    if (refused !== undefined) return refused;
     const dimension = bareDimension(this.snapshot.dimension);
-    const existing = existingBox(this.areas, request, owner, dimension);
-    if (existing !== undefined) return { status: "succeeded", area: existing, created: false };
-    let landId: number | undefined;
-    if (request.land !== undefined) {
-      const joined = builtBoxLand(this.areas, { ...request, land: request.land }, owner, dimension);
-      if ("error" in joined) return { status: "failed", error: joined.error };
-      landId = joined.landId;
-    }
-    const area: ProtectedArea = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }) };
-    this.areas.push(area);
-    return { status: "succeeded", area };
+    const { answer, areas } = boxAnswer(this.areas, request, owner, dimension, this.nextRegionId, this.botName);
+    this.areas = [...areas];
+    if (answer.status === "succeeded" && answer.created !== false) this.nextRegionId += 1;
+    return this.markedOutcome(Promise.resolve(answer));
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
     this.plotRequests.push(request);
+    const refused = villageOwnNameRefusal(request, request.owner ?? "self");
+    if (refused !== undefined) return refused;
     if (this.refusePlot !== null) {
       const code = this.refusePlot;
       this.refusePlot = null;
       return { status: "failed", error: refusalText(code, request.kind) };
     }
-    const answer = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId);
-    if (answer.status === "succeeded" && answer.created === true) {
-      this.nextRegionId += 1;
-      this.areas.push(answer.area);
-    }
-    return answer;
+    const { answer, areas } = plotAnswer(this.areas, request, request.owner ?? this.botName, bareDimension(this.snapshot.dimension), this.nextRegionId, this.botName);
+    this.areas = [...areas];
+    if (answer.status === "succeeded" && answer.created === true) this.nextRegionId += 1;
+    return this.markedOutcome(Promise.resolve(answer));
   }
 
   async unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }> {
@@ -742,7 +762,7 @@ export class FakeRuntime implements BotRuntime {
     return { status: "succeeded" };
   }
 
-  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return [...this.areas]; }
+  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return this.marked(this.areas); }
 
   /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
   peers: ProtectedArea[] = [];
@@ -793,6 +813,11 @@ export class FakeRuntime implements BotRuntime {
     return this.containers.filter((known) => bare(known.dimension ?? "overworld") === bare(dimension) && (known.placedBy ?? owner) === owner);
   }
 
+  /** `knownContainers` answered complete; a test that cuts the read replaces this method. */
+  async readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>> {
+    return { values: await this.knownContainers(owner, near, within, dimension), complete: true };
+  }
+
   /**
    * The chests this bot has opened, whoever owns them, as its last look showed them (`observed_containers`): what a read of the
    * contents of one answers (`seenContentsSql`), matched by its block position only (the dimension is not simulated).
@@ -802,10 +827,23 @@ export class FakeRuntime implements BotRuntime {
   /** Every SQL statement asked of `queryBotData`. */
   readonly queries: string[] = [];
 
-  /** Answers a contents read of `observed_containers` from `observedChests`; any other query with every saved note as `[note_id, context]`, newest first (the SQL is not run). */
+  /** The chest grant rows `queryBotData` answers, as `[item_name, remaining, expires_at]` (the SQL is proved in `chest-grant-rows.test.ts`). */
+  chestGrantRows: (readonly [string, number, string])[] = [];
+
+  /** The free-sign rows `queryBotData` answers, as `[x, y, z, front_json]` (the SQL is proved in `free-signs.test.ts`). */
+  freeSignRows: (readonly [number, number, number, string])[] = [];
+
+  /**
+   * Answers a contents read of `observed_containers` from `observedChests`; any other query with every saved note as
+   * `[note_id, context]`, newest first (the SQL is not run); the claims and this bot's placed containers are none (a test that
+   * judges chests gives its own answer), the chest grants are `chestGrantRows` and the signs with an empty first line `freeSignRows`.
+   */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     this.answer();
     this.queries.push(sql);
+    if (sql.includes("FROM chest_grants")) return this.chestGrantRows;
+    if (sql.includes("FROM observed_signs WHERE") && sql.includes("json_extract(front_json")) return this.freeSignRows;
+    if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     const opened = /^SELECT contents_json FROM observed_containers WHERE block_x = (-?\d+) AND block_y = (-?\d+) AND block_z = (-?\d+) /u.exec(sql);
     if (opened !== null) {
       const [x, y, z] = opened.slice(1).map(Number);
@@ -978,6 +1016,14 @@ export class FakeRuntime implements BotRuntime {
     }
   }
 
+  /** A deposit or a withdrawal no `failNext` or `succeedNext` answers: {@link settleDefaultTransfer}. */
+  private settleTransfer(actionId: string, input: Readonly<Record<string, unknown>>): ForegroundState {
+    const replace = (known: KnownContainer, next: KnownContainer) => { this.containers = this.containers.map((one) => (one === known ? next : one)); };
+    const bag = { containers: this.containers, carriedCounts: () => countsOf(this.snapshot.inventory), addItem: (item: string, delta: number) => this.addItem(item, delta), replace };
+    const { status, error, transfers } = settleDefaultTransfer(bag, input, this.succeedEffects.use_container);
+    return { state: "settled", actionId, status, error, result: { status, ...(error !== null && { error }), container: { operation: String(input.operation), transfers } } };
+  }
+
   private step(actionId: string): ForegroundState {
     const action = this.actions.get(actionId);
     if (action === undefined) return { state: "settled", actionId, status: "succeeded", error: null };
@@ -1014,8 +1060,10 @@ export class FakeRuntime implements BotRuntime {
       success.effect?.();
       return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
+    if (action.tool === "use_container" && action.input.operation !== "inspect") return this.settleTransfer(actionId, action.input);
     this.applyEffects(action.tool, action.input);
-    if (action.tool !== "use_container" || action.input.operation !== "inspect") this.succeedEffects[action.tool]?.(action.input);
+    // Here `use_container` is a look (`inspect`): it moves nothing.
+    if (action.tool !== "use_container") this.succeedEffects[action.tool]?.(action.input);
     const short = this.shortBuild;
     this.shortBuild = null;
     if (short !== null && short.status !== "succeeded") return { state: "settled", actionId, status: short.status, error: short.error, result: short };
@@ -1023,7 +1071,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : containerSuccess(action.tool, action.input);
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : action.tool === "use_container" ? { container: { operation: "inspect" } } : undefined;
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

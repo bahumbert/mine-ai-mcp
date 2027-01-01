@@ -532,12 +532,15 @@ const alwaysDue = { getBackMs: 60 * MIN, stillDue: () => true };
 const crafts = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "craft_item");
 const drops = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "drop_item");
 
-test("a give short of an item gets it back once, then hands it over", async () => {
+test("a give short of an item gets it back once, then hands it over, and leaves no deadline timer", async () => {
+  const fakeClock = createFakeClock({ mode: "mocked" });
+  using _timers = fakeClock.install();
   const runtime = tableGone();
-  const ended = handoffOutcome(await runHandoff(contextFor(runtime), giveTable(), undefined, alwaysDue));
+  const ended = handoffOutcome(await fakeClock.settle(runHandoff(contextFor(runtime), giveTable(), undefined, alwaysDue), 120_000));
   assert.equal(ended.outcome, "done");
   assert.equal(crafts(runtime).length, 1);
   assert.equal(drops(runtime).length, 1);
+  assert.equal(fakeClock.pendingGlobalTimers(), 0, "the get-back's deadline timer is still armed");
 });
 
 test("a give whose get-back fails ends items_gone with what the get-back said", async () => {
@@ -566,13 +569,16 @@ test("a give that is not short makes no get-back", async () => {
 });
 
 test("a give stopped during its get-back is stopped, so the trade stays due", async () => {
+  const fakeClock = createFakeClock({ mode: "mocked" });
+  using _timers = fakeClock.install();
   const runtime = tableGone();
   const controller = new AbortController();
   const context = { ...contextFor(runtime), signal: controller.signal };
   runtime.failNext.craft_item = { error: "stopped", effect: () => controller.abort() };
-  const result = await runHandoff(context, giveTable(), undefined, alwaysDue);
+  const result = await fakeClock.settle(runHandoff(context, giveTable(), undefined, alwaysDue), 120_000);
   assert.equal(handoffOutcome(result).outcome, "dropped");
   assert.equal(drops(runtime).length, 0);
+  assert.equal(fakeClock.pendingGlobalTimers(), 0, "the stopped get-back left its deadline timer armed");
 });
 
 test("a give whose trade ended during the get-back tosses nothing", async () => {

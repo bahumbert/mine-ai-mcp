@@ -1,4 +1,4 @@
-// What the running stack is made of (state, outside dependencies, the snapshot the control server serves) and the wait they share.
+// What the running stack is made of (state, outside dependencies, the snapshot the control server serves), the wait they share, and the other-agents file the one brain reads (written here).
 import { join } from "node:path";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { chatAudience, type ChatAudience } from "./chat/audience.ts";
@@ -7,10 +7,11 @@ import { appRoot } from "./paths.ts";
 import { probeServer } from "./install/probe.ts";
 import { ollamaExeFor } from "./install/ollama.ts";
 import { applyPaperSettings, loadPaperSettings } from "./install/paper-settings.ts";
+import type { BrainProcess } from "./stack-brain.ts";
 import type { Manifest } from "./manifest.ts";
 import { freePort } from "./ports.ts";
 import { listProcesses, type ProcessLister } from "./process-list.ts";
-import { killProcess, type Child, type Children, type KillPid } from "./processes.ts";
+import { killProcess, type Child, type ChildExit, type Children, type KillPid } from "./processes.ts";
 import { settingsFileExists, settingsPath, type Settings } from "./settings.ts";
 
 /** The part of `Children` the stack uses; tests supply a scripted one. */
@@ -77,6 +78,8 @@ export interface RunningBot {
   readonly username: string;
   hostPort: number;
   status: BotStatus;
+  /** The persona file the brain reads the bot from; set when the bot starts (`stack-brain.ts` `addToBrain` needs it). */
+  personaPath?: string;
 }
 
 /** `failed`: a service could not start (`problem` says which) and nothing runs; the launcher stays up until the console has shown it. */
@@ -105,8 +108,14 @@ export interface StackState {
   stopping: Promise<void> | null;
   /** Bot starts run one after the other: two at once could pick the same free port. */
   botQueue: Promise<unknown>;
-  /** The name our chat listener is logged in with while it is joined, else null; the brains must not answer it (`writeOtherAgents`). */
+  /** The name our chat listener is logged in with while it is joined, else null; the brain must not answer it (`writeOtherAgents`). */
   listenerJoined: string | null;
+  /** The brain process that plays every bot of the stack while it runs (`stack-brain.ts`); null when none runs. */
+  brain: BrainProcess | null;
+  /** The last brain stop: the next brain start waits for its child to end. Resolved when no stop is pending. */
+  brainEnding: Promise<unknown>;
+  /** The monotonic time of each brain end nobody asked for (a crash), for the restart limit (`manifest.brain.restartMax`). */
+  brainExits: number[];
   /** The chat command sources while they run (started when the stack is `running`, stopped first by `stopStack`). */
   chatCommands: ChatCommandsHandle | null;
   /** Called with every line the local Minecraft server prints; the chat command console source sets it. */
@@ -115,21 +124,24 @@ export interface StackState {
 
 export const logFile = (state: StackState, name: string): string => join(state.root, "logs", `${name}.log`);
 
+/** How a child ended, for a player's line: the spawn's error for one that never started (it has no code and no signal), else its signal or code. */
+export const describeExit = (exit: ChildExit): string => exit.error ?? (exit.signal !== null ? `signal ${exit.signal}` : `code ${exit.code}`);
+
 export function isStopRequested(state: StackState): boolean {
   return state.phase === "stopping" || state.phase === "stopped";
 }
 
-/** `<root>/run/other-agents.json`: the usernames the brains must not answer (`--other-agents-file`). */
-export const otherAgentsFile = (state: StackState): string => join(state.root, "run", "other-agents.json");
-
 /** Failed writes already said: a failed state is said once, and a write that works makes the next failure news again. */
 const writeFailureSaid = new WeakSet<StackState>();
 
+/** The file the one brain reads for the other agents (`--other-agents-file`): `<root>/run/other-agents.json`. */
+export const otherAgentsFile = (state: StackState): string => join(state.root, "run", "other-agents.json");
+
 /**
- * Writes `<root>/run/other-agents.json` `{ "usernames": [...] }` (temporary file, then rename) for the brains
+ * Writes `<root>/run/other-agents.json` `{ "usernames": [...] }` (temporary file, then rename) for the brain
  * (`--other-agents-file`): the bots starting, running or stopping, plus the listener while it is joined. Called on every
- * bot status change; a brain re-reads the file, so two bots never answer each other. A failed write is said to the
- * player once, never thrown: running brains keep their last list, a brain started since has none.
+ * bot status change; the brain re-reads the file, so no bot takes the listener for a player (the brain knows its own
+ * bots by their adds). A failed write is said to the player once, never thrown: a running brain keeps its last list.
  */
 export function writeOtherAgents(state: StackState, listenerName: string | null = state.listenerJoined): void {
   const usernames = [...state.bots.values()].filter((bot) => bot.status !== "ended").map((bot) => bot.username);
@@ -143,7 +155,7 @@ export function writeOtherAgents(state: StackState, listenerName: string | null 
   } catch (error) {
     if (writeFailureSaid.has(state)) return;
     writeFailureSaid.add(state);
-    state.deps.say(`Could not write ${file} (${(error as Error).message}). A bot started now does not know the other bots and may answer each other. Delete or fix ${join(state.root, "run")}, then stop and start the bots.`);
+    state.deps.say(`Could not write ${file} (${(error as Error).message}). If the chat command listener (${state.settings.commands.listenerName}) is on the server, a bot may answer it as if it were a player. Delete or fix ${join(state.root, "run")}, then stop and start the bots.`);
   }
 }
 

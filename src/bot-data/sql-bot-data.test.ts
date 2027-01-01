@@ -12,6 +12,7 @@ import type { BotDataScope } from "./bot-data-identity.js";
 import { closeSqlDatabase, SQL_BOT_DATA_SCHEMA_VERSION, SqlBotData, sqlWrite } from "./sql-bot-data.js";
 import { ProtectedRegionStore } from "./protected-regions.js";
 import { commitGate, persistentBotData, persistentFile, recordChunk, tmpfsDirectory } from "../test-support/bot-data.js";
+import { runInFreshProcess } from "../test-support/fresh-process.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
 
@@ -277,7 +278,7 @@ test("an old database gets the plot columns and keeps its rows", async (t) => {
     assert.equal(row !== undefined && "plot" in row, false, "a row without a plot has no plot key");
     assert.throws(() => migrated.transaction((db) => db.exec(
       "INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind) VALUES ('overworld', 0, 64, 0, 1, 64, 1, 'Ayla', 'x', 'r', 'Ayla', 't', 'mine')",
-    )), "plot_kind takes home, farm or pen only");
+    )), "plot_kind takes home, farm, pen or warehouse only");
   }
 });
 
@@ -646,28 +647,42 @@ test("a path with a space and a # attaches the right file", (t) => {
 });
 
 test("a refused bot file closes the world it had opened", (t) => {
-  const storage = persistentBotData(t);
-  const original = storage.open("refused-world");
-  const file = persistentFile(original);
-  original.close();
-  const future = new DatabaseSync(file);
-  future.exec("PRAGMA user_version = 99");
-  future.close();
-  const events: string[] = [];
+  // A fresh process: after many test files in one process, Bun can keep a closed connection's WAL until a later
+  // collection (reports/2026-12-21-lock-test-analysis.md), so the shared test process cannot assert this.
+  const { root } = persistentBotData(t);
+  const script = `
+    const { existsSync } = await import("node:fs");
+    const path = await import("node:path");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { SqlBotData } = await import(${JSON.stringify(new URL("./sql-bot-data.ts", import.meta.url).href)});
+    const options = {
+      storage: { kind: "persistent", root: ${JSON.stringify(root)} },
+      identity: { worldId: "refused-world", scope: { kind: "shared" } },
+    };
+    const original = SqlBotData.create(options);
+    const file = original.location.file;
+    original.close();
+    const future = new DatabaseSync(file);
+    future.exec("PRAGMA user_version = 99");
+    future.close();
+    const events = [];
+    const startWorldWalCheckpointer = () => ({ [Symbol.dispose]: () => void events.push("world checkpointer stopped") });
+    let refusal = "";
+    try {
+      SqlBotData.create({ ...options, startWorldWalCheckpointer });
+    } catch (error) {
+      refusal = String(error);
+    }
+    const worldFile = path.join(path.dirname(path.dirname(file)), "world", "world-data.sqlite");
+    process.stdout.write(JSON.stringify({ refusal, events, world: existsSync(worldFile), wal: existsSync(worldFile + "-wal") }));
+  `;
 
-  assert.throws(
-    () =>
-      SqlBotData.create({
-        storage: { kind: "persistent", root: storage.root },
-        identity: { worldId: "refused-world", scope: { kind: "shared" } },
-        startWorldWalCheckpointer: () => ({ [Symbol.dispose]: () => void events.push("world checkpointer stopped") }),
-      }),
-    /BOT_DATA_TOO_NEW/,
-  );
+  const { refusal, events, world, wal } = JSON.parse(runInFreshProcess(script));
 
+  assert.match(refusal, /BOT_DATA_TOO_NEW/);
+  assert.equal(world, true, "the world file the refused open had opened");
+  assert.equal(wal, false, "a closed world connection leaves no WAL behind");
   assert.deepEqual(events, ["world checkpointer stopped"]);
-  const worldFile = path.join(path.dirname(path.dirname(file)), "world", "world-data.sqlite");
-  assert.equal(existsSync(`${worldFile}-wal`), false, "a closed world connection leaves no WAL behind");
 });
 
 test("the world checkpointer is stopped at close", (t) => {

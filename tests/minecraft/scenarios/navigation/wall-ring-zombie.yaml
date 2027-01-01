@@ -1,0 +1,44 @@
+template: ../../templates/hostile-night.yaml
+name: wall-ring-zombie
+tags: [acceptance, exclusive]
+description: >-
+  A closed 9x9 ring of cobblestone 2 high keeps a chasing zombie out. The Actor stands at the centre with no runtime
+  reflexes (the bare bot, so it does not move away); a zombie is summoned south of the ring, and the Actor hurts it at
+  the summon and every 100 server ticks, so it chases though the wall hides the Actor. Over 600 server ticks its feet
+  never enter the ring's interior (x and z in [-3, 4)) and it ends within 6 blocks of the Actor (at the wall).
+  Expected outcome: outside. It differs from the control wall-gate-open-zombie only by the gate column's two cells.
+  A red here is a finding (D2: the 2-high ring is not a barrier to a zombie); the scenario is not changed to pass.
+
+geometry:
+  # The floor, then a closed ring of cobblestone 2 high around the centre cell (x -4..4, z -4..4, y -59..-58).
+  - fill: { block: stone, from: [-10, -60, -10], to: [10, -60, 10] }
+  - fill: { block: cobblestone, from: [-4, -59, -4], to: [4, -58, -4] }
+  - fill: { block: cobblestone, from: [-4, -59, 4], to: [4, -58, 4] }
+  - fill: { block: cobblestone, from: [-4, -59, -3], to: [-4, -58, 3] }
+  - fill: { block: cobblestone, from: [4, -59, -3], to: [4, -58, 3] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+
+client:
+  command: bun
+  cwd: ../..
+  # --without-runtime: the reflexes would move the Actor away from the zombie; the zombie test needs the bot where it stands.
+  args: [client-host.ts, drivers/wall-zombie.ts, --without-runtime]
+
+params:
+  summonAt: [0.5, -59, 7.5]
+  serverTicks: 600
+  interiorFrom: [-3, -59, -3]
+  interiorTo: [4, -59, 4]
+  provokeEveryTicks: 100
+  chaseWithin: 6
+  expect: outside
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

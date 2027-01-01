@@ -1,14 +1,15 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
-import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
+import { claimCentre, describeClaim, sameNameIn } from "./claim-text.ts";
 import { sameDimension } from "./bot-data-sql.ts";
+import { livesWith } from "./village/shared-lands.ts";
 import { ownPlots } from "./land/plots.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
-import { describeWay } from "./gathering/fetch-farther.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
 import { stayPart } from "./prompt-parts-stay.ts";
 import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
+import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -19,9 +20,9 @@ import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, stepDetailWithHint, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
-import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
+import { capLines, cut, HINTS, shownAt, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
-import { isOwnPlot } from "../../src/world/protected-regions.ts";
+import { areasByHolder, ownerWords } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
@@ -55,7 +56,7 @@ const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"],
+  work: ["chest_left", "room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "claims", "hints", "stay"],
   chat: ["players", "areas", "claims", "history"],
   narrate: ["history"],
@@ -64,19 +65,9 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
   check: ["steps"],
 };
 
-/** The level's cap on a list (the last level's value for a level past the table). */
-function shownAt(table: readonly number[], level: number): number {
-  return table[Math.min(level, table.length - 1)] ?? Infinity;
-}
-
 /** "and N more" after the shown entries, when some were left out. */
 function andMore(left: number, suffix = ""): string {
   return left > 0 ? `and ${left} more${suffix}` : "";
-}
-
-/** Whether `names` has `name`, ignoring case (player names are compared that way throughout the brain). */
-function sameNameIn(names: readonly string[], name: string): boolean {
-  return names.some((other) => other.toLowerCase() === name.toLowerCase());
 }
 
 // ---- the situation block --------------------------------------------------------------------------------------------
@@ -133,11 +124,13 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 /**
  * Her own area as `#4 "the patch" (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
  * may write a label): `"Tom's house" of another bot (held by Tom, owner Tom, 1 60 0 to 9 80 8)`. A label is one line, cut and quoted.
+ * A seen or village row's owner is a sign's text, so it stays quoted as one (`ownerWords`).
  */
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
   if (area.holder !== undefined) return `${saidText(area.label, 80)} of another bot (held by ${saidName(area.holder)}, owner ${saidName(area.owner)}, ${box})`;
-  return `#${area.regionId} ${saidText(area.label, 80)} (owner ${saidName(area.owner)}, ${box})`;
+  const owner = area.seen === true || area.village === true ? ownerWords(area) : saidName(area.owner);
+  return `#${area.regionId} ${saidText(area.label, 80)} (owner ${owner}, ${box})`;
 }
 
 /**
@@ -149,11 +142,11 @@ function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[], self:
   const render = (level: number): string => {
     const shown = ordered.slice(0, shownAt(AREAS_SHOWN, level));
     const more = andMore(ordered.length - shown.length, ", farther away");
-    const land = shown.filter((area) => isOwnPlot(area, self));
-    const others = shown.filter((area) => !isOwnPlot(area, self));
+    const { land, community, others } = areasByHolder(shown, self); // a village farm is shared land, not on the protected list
     const lines: string[] = [];
     // The "more" goes on the protected line, so hidden areas never read as the bot's own land; with none shown it says so.
     if (land.length > 0) lines.push(`- Your land (you may level, build and shelter there, not gather): ${joined(land.map(describeLand), "")}.`);
+    if (community.length > 0) lines.push(`- Shared land, you may farm there: ${joined(community.map(describeAreaForModel), "")}.`);
     const protectedText = others.length > 0 ? joined(others.map(describeAreaForModel), more) : more === "" ? "none" : `none shown, ${more}`;
     lines.push(`- Protected areas (you never dig or place blocks there): ${protectedText}.`);
     return lines.join("\n");
@@ -169,36 +162,20 @@ function joined(items: readonly string[], more: string): string {
 
 const describeLand = (area: ProtectedArea) => `#${area.regionId} ${saidText(area.label, 80)} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
-/** The middle of a claim's box, across the ground. */
-function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {
-  return { x: (claim.min.x + claim.max.x) / 2, z: (claim.min.z + claim.max.z) / 2 };
-}
-
-/** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
-function quotedSignText(text: string): string {
-  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
-}
-
-/** One claim: what, whose, where, the sign's words and whether its owner is here, every player word inside quotes. */
-function describeClaim(claim: SignClaimFact, snapshot: BotSnapshot): string {
-  const owner = quotedSignText(claim.owner);
-  const lines = claim.lines.filter((line) => line.trim() !== "").map(quotedSignText).join(" / ");
-  const online = sameNameIn(snapshot.players.map((player) => player.username), claim.owner) ? "is online" : "is not around now";
-  const pending = claim.pending ? " (its building not seen yet)" : "";
-  return `${claim.kind === "structure" ? "house" : "spot"} claimed by ${owner} ${describeWay(snapshot.position, claimCentre(claim))} (sign: ${lines}; ${owner} ${online})${pending}`;
-}
-
 /**
  * Others' sign claims, nearest box centre first (spec 2026-11-25-sign-claims D7): facts the model weighs, said to be
- * the writer's word; no line when it knows none.
+ * the writer's word; no line when it knows none. Each names the other owners of its land (collaboration S4 D7), left
+ * out at the last shrink level and while a situation event decides.
  */
-export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[]): PromptPart {
+export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[], situationEvent = false, areas: readonly ProtectedArea[] = []): PromptPart {
   const away = (claim: SignClaimFact) => Math.hypot(claimCentre(claim).x - snapshot.position.x, claimCentre(claim).z - snapshot.position.z);
   // Only the dimension it stands in: a situation raised after a portal shows the last list read, from the other side.
   const ordered = claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension)).sort((a, b) => away(a) - away(b));
+  const lives: ReadonlyMap<SignClaimFact, readonly string[]> = situationEvent ? new Map() : livesWith(claims, areas);
   const render = (level: number): string => {
     if (ordered.length === 0) return "";
-    const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot));
+    const showLives = level < CLAIMS_SHOWN.length - 1;
+    const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot, showLives ? lives.get(claim) : undefined));
     const more = andMore(ordered.length - shown.length, ", farther away");
     return `- Places claimed by signs (a sign says who claims it; it may be false): ${[...shown, ...(more === "" ? [] : [more])].join("; ")}.`;
   };
@@ -223,13 +200,15 @@ export interface KnownGround {
   readonly areas: readonly ProtectedArea[];
   readonly self: string;
   readonly claims: readonly SignClaimFact[];
+  /** A situation event decides this prompt: the claims then leave out who lives with whom. */
+  readonly situationEvent?: boolean;
 }
 
 /**
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
  * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView, home?: string): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims, situationEvent }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView, home?: string): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
@@ -238,7 +217,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
     areasPart(snapshot, areas, self),
-    claimsPart(snapshot, claims),
+    claimsPart(snapshot, claims, situationEvent === true, areas),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }
@@ -401,17 +380,20 @@ export function noFarmOffered(input: Pick<WorkInput, "snapshot" | "farms" | "are
   return input.farms !== undefined && input.farms.length === 0 && !ownPlots(input.areas, input.persona.username, input.snapshot.dimension).some((plot) => plot.kind === "farm");
 }
 
-/** The skill lines of the animal skills the work system prompt shows (`use_on`, `pen` and `breed`, each only when its flag is true); `noFarm` picks the farm line without a farm. */
+/**
+ * The skill lines the work system prompt shows only when this input's facts call for them (`use_on`, `pen`, `breed`, `ask_chest`,
+ * `wall`, `move_things`), each only when its flag is true; `noFarm` picks the farm line without a farm.
+ */
 export interface OfferedLines {
   readonly useOn?: boolean;
-  readonly pen?: boolean;
-  readonly breed?: boolean;
+  readonly pen?: boolean; readonly moveThings?: boolean; // moveThings: the old house's land is left to empty and no situation event decides
+  readonly breed?: boolean; readonly askChest?: boolean; readonly askOps?: readonly ("take" | "put")[]; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: a chest offer in the chest lines, for askOps
   readonly noFarm?: boolean;
 }
 
-/** The skill lines this input's work prompt picks from: the three animal lines (`offersUseOn`, `offersPen`, `offersBreed`) and the farm line (`noFarmOffered`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "farms" | "areas" | "persona">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), noFarm: noFarmOffered(input) };
+/** The fact-called skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`, `offersAskChest`, the wall list, the old land), and which farm line it shows (`noFarmOffered`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "chestLines" | "wall" | "oldHouseDoor" | "farms" | "areas" | "persona">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), askChest: offersAskChest(input), askOps: askedOps(input), wall: input.wall !== undefined, moveThings: input.oldHouseDoor !== undefined && input.situation === undefined, noFarm: noFarmOffered(input) };
 }
 
 /**
@@ -497,8 +479,8 @@ function roomPart(room: string | undefined): PromptPart[] {
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
-  const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
-  const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] };
+  const whose = input.situation !== undefined ? "an event" : objective.requester === null && objective.needErrand === undefined ? "your own goal" : `asked by ${objective.requester ?? objective.needErrand?.poster}`;
+  const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [], situationEvent: input.situation !== undefined };
   const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance, input.situation === undefined ? input.houseStep : undefined);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
@@ -506,7 +488,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...roomPart(input.room),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
-    penPart(input),
+    penPart(input), chestPart(input), leftPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),

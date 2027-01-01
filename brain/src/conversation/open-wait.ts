@@ -31,6 +31,16 @@ export class OpeningSlot {
   }
 }
 
+/** Whether a model slot came free within `ms` (`waitForModel`: the model queue's wait); false on time-out, abort or a failed wait. */
+export function modelSlotWithin(waitForModel: (ms: number, signal: AbortSignal) => Promise<boolean>, ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (signal.aborted) return resolve(false);
+    const onAbort = (): void => resolve(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    waitForModel(ms, signal).then(resolve, () => resolve(false)).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /** What called a queued opening off: the limit passed with no model slot, a talk began, or the conversation cap is full; null when nothing did. */
 export type CalledOff = "no model slot" | "a talk began" | "no conversation slot" | null;
 

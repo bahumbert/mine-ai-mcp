@@ -1,6 +1,7 @@
-// What a click between two stacks of one item waits for: the server's answer to it, which is the world age moving on 40 ticks.
+// What a click between two stacks of one item waits for (the server's answer to it, the world age moving on 40 ticks), and the inventory resend after a close.
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
+import { sleepMs } from "../../utils/wall-timers.js";
 import { waitForServerAnswer } from "../../world/world-age.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
@@ -46,6 +47,31 @@ export interface ClickWaitTiming {
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
+/** The patched Mineflayer's full window resend, outside its public types (`inventory.js` `syncWindow`). */
+type SyncingBot = Bot & { _syncWindow(window: Bot["inventory"], signal?: AbortSignal): Promise<void> };
+
+/**
+ * Ask the server for the whole player inventory after a container window closed (`bot._syncWindow`, a click with an
+ * impossible state id): false when the resend did not come within `CLICK_WALL_MS`. It takes no action signal: an aborted
+ * attempt still reads what it got.
+ */
+export async function resyncInventory(bot: Bot, timing?: ClickWaitTiming): Promise<boolean> {
+  const expired = new AbortController();
+  const answered = new AbortController();
+  const bound = timing ? timing.sleep(CLICK_WALL_MS, answered.signal) : sleepMs(CLICK_WALL_MS, answered.signal);
+  // The bound's own end by `answered` is not a failure.
+  bound.then(() => expired.abort(), () => {});
+  try {
+    await (bot as SyncingBot)._syncWindow(bot.inventory, expired.signal);
+    return true;
+  } catch (cause) {
+    if (!expired.signal.aborted) throw cause;
+    return false;
+  } finally {
+    answered.abort();
+  }
+}
+
 export interface ClickAnswerWatch {
   /**
    * Resolve once the world age has moved 40 ticks past the send: the server has then answered the click or stays quiet
@@ -55,6 +81,18 @@ export interface ClickAnswerWatch {
   settle(slot: number, signal?: AbortSignal): Promise<void>;
   /** Stop listening (a settled watch has already). */
   stop(): void;
+  /**
+   * Whether the server, since the watch began, sent the hand (`set_cursor_item`: not what a click claimed) or a slot of the
+   * container itself (another player wrote it, or a click did not do to it what was claimed): then a click may not have
+   * moved what the client predicted.
+   */
+  corrected(): boolean;
+  /**
+   * Whether the server, since the watch began, sent the whole window again: a click was stale. A floor pick-up makes it so
+   * and writes only the player's slots (contract check `window-pickup-answers`); one that joined the stack being clicked
+   * changes what the click moved.
+   */
+  resent(): boolean;
 }
 
 /**
@@ -65,13 +103,26 @@ export interface ClickAnswerWatch {
  */
 export function watchClickAnswer(bot: Bot, window: ContainerWindow, timing?: ClickWaitTiming): ClickAnswerWatch {
   const sentAtAge = bot.time?.age;
+  let corrected = false;
   const onCursor = (packet: { contents: unknown }) => {
+    corrected = true;
     window.selectedItem = loadItem(bot.registry).fromNotch(packet.contents);
   };
+  const onSlot = (packet: { windowId: number; slot: number }) => void (corrected ||= packet.windowId === window.id && packet.slot < window.inventoryStart);
+  let resent = false;
+  const onItems = (packet: { windowId: number }) => void (resent ||= packet.windowId === window.id);
   bot._client.on("set_cursor_item", onCursor);
-  const stop = () => void bot._client.off("set_cursor_item", onCursor);
+  bot._client.on("set_slot", onSlot);
+  bot._client.on("window_items", onItems);
+  const stop = () => {
+    bot._client.off("set_cursor_item", onCursor);
+    bot._client.off("set_slot", onSlot);
+    bot._client.off("window_items", onItems);
+  };
   return {
     stop,
+    corrected: () => corrected,
+    resent: () => resent,
     async settle(slot, signal) {
       try {
         const waited = await waitForServerAnswer(bot, sentAtAge, { wallMs: CLICK_WALL_MS, stallMs: CLICK_STALL_MS, ...(signal && { signal }), ...(timing && { now: timing.now, sleep: (ms: number) => timing.sleep(ms, signal) }) });

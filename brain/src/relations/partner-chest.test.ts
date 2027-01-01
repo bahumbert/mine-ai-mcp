@@ -1,75 +1,27 @@
 // A side of a trade left in the partner's own chest when the partner walked off (private ticket #27): Finn owes Ayla 8 bread and cannot see her.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
+import { Body } from "../body.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { partialDeposits, transfersOf } from "../testing-containers.ts";
-import { AgentRelations } from "./agent-relations.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
+import { atNextDeposit, partialDeposits, transfersOf, whenSubmitted } from "../testing-containers.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
-import { type ChestOfPartner, type ChestResult, leaveInChest } from "./partner-chest.ts";
+import { bread, character, type Chest, chestAt, logs, walkedOff } from "./partner-chest-fixtures.test.ts";
+import { type ChestOfPartner, type ChestResult, leaveInChest, type UnansweredDeposit } from "./partner-chest.ts";
 import { agreed, BREAD, look, spotAt, tradeOf } from "./trade-pair-fixtures.test.ts";
 import type { ItemCount } from "./types.ts";
 
-type Chest = FakeRuntime["containers"][number];
 type Moved = { item_name: string; count: number }[];
 
-const bread: ItemCount[] = [{ item: "bread", count: 8 }];
-const logs: ItemCount[] = [{ item: "oak_log", count: 4 }];
-const chestAt = (x: number, more: Partial<Chest> = {}): Chest => ({ x, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 0, items: [], ...more });
-
-/** A character whose `use_container` moves items between its bag and nothing: `keeps` cuts what a deposit takes (a chest that fills up). */
-function character(name: string, partner: string, board: TradeBoard, bag: ItemCount[], o: { readonly at?: Position; readonly keeps?: number } = {}) {
-  const runtime = new FakeRuntime();
-  runtime.simulateInventory = true;
-  const clock = { now: 1_000_000 };
-  const setPartner = (position: Position | null): void => { runtime.snapshot = { ...runtime.snapshot, players: [{ username: partner, position }] }; };
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: bag.map(({ item, count }) => ({ name: item, count })) };
-  setPartner({ x: 2, y: 64, z: 0 });
-  runtime.succeedEffects.use_container = (input) => {
-    for (const { item_name: item, count } of input.items as Moved) runtime.addItem(item, input.operation === "deposit" ? -count : count);
-  };
-  // A deposit into a chest that keeps only part of it settles as the game answers a part (`partialDeposits`).
-  if (o.keeps !== undefined) partialDeposits(runtime, o.keeps);
-  const handoffs: Handoff[] = [];
-  const lines: string[] = [];
-  const relations = new AgentRelations({
-    persona: { ...testPersona(), username: name }, mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => void handoffs.push(h), isAgent: () => true, lacks: () => [], shortOfObjective: () => [],
-    journal: () => undefined, log: (line) => lines.push(line), board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, monotonic: () => clock.now,
-  });
-  const context = (signal = new AbortController().signal): SkillContext => ({ runtime, body: new Body(runtime, () => undefined), signal, self: name });
-  const calls = (tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
-  const trade = () => relations.book.trades().at(-1)!;
-  const tick = () => relations.trades.tick(runtime.snapshot, new Set(), new AbortController().signal);
-  return { relations, runtime, handoffs, lines, context, calls, trade, tick, setPartner, clock };
-}
-
-/** Finn agreed to give 8 bread first for Ayla's 4 logs, then she walked `aylaAt` away, out of sight; `chests` are hers. */
-async function walkedOff(chests: Chest[], o: { readonly aylaAt?: Position; readonly keeps?: number } = {}) {
-  const board = new TradeBoard();
-  const finn = character("Finn", "Ayla", board, bread, o.keeps === undefined ? {} : { keeps: o.keeps });
-  const ayla = character("Ayla", "Finn", board, logs);
-  await finn.relations.trades.onDecision({ action: "propose", give: bread, get: logs, first: "me" }, "Ayla", finn.runtime.snapshot);
-  await ayla.relations.trades.onDecision({ action: "accept", give: logs, get: bread, first: "them" }, "Finn", ayla.runtime.snapshot);
-  await finn.relations.trades.settled();
-  finn.setPartner(null);
-  ayla.setPartner(null);
-  ayla.runtime.snapshot = { ...ayla.runtime.snapshot, position: o.aylaAt ?? { x: 90, y: 64, z: 0 } };
-  ayla.runtime.containers = chests;
-  const give = finn.handoffs.find((h) => h.kind === "give")!;
-  const run = async (signal?: AbortSignal) => {
-    const end = await finn.relations.runHandoff(give, finn.context(signal));
-    await ayla.relations.trades.settled();
-    return end;
-  };
-  return { finn, ayla, run };
-}
+/** The look a give takes into the partner's chest before it puts anything in it. */
+const INSPECT = { operation: "inspect", x: 60, y: 64, z: 0 };
 
 /** Ayla meets Finn again and hands her logs over. */
-async function handsOver(ayla: ReturnType<typeof character>) {
+async function handsOver(ayla: Awaited<ReturnType<typeof walkedOff>>["ayla"]) {
   ayla.setPartner({ x: 88, y: 64, z: 0 });
   ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_log", dropped: 4 }], recipient: { collected: true, collectedCount: 4 } });
   const end = await ayla.relations.runHandoff(ayla.handoffs.find((h) => h.kind === "give")!, ayla.context());
@@ -94,6 +46,7 @@ test("a side due to a partner out of sight goes into the partner's own chest: bo
   await ayla.tick();
   const [fetch] = fetchOf(ayla.handoffs);
   assert.ok(fetch !== undefined, "she goes to her chest");
+  assert.equal(ayla.runtime.chestAccesses.length, 0, "her own chest needs no grant");
   const fetched = await ayla.relations.runHandoff(fetch, ayla.context());
   assert.equal(fetched.outcome, "done", fetched.detail);
   assert.deepEqual(ayla.calls("use_container"), [{ operation: "inspect", x: 60, y: 64, z: 0 }, { operation: "withdraw", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
@@ -101,6 +54,50 @@ test("a side due to a partner out of sight goes into the partner's own chest: bo
   await ayla.tick();
   assert.equal(fetchOf(ayla.handoffs).length, 1, "fetched once");
   assert.deepEqual(ayla.trade().received, bread, "what she fetched is not counted a second time");
+});
+
+test("the partner naming its chest is its yes: the giver holds a grant to put exactly its side there while it leaves it, and none after", async () => {
+  const granted = { operation: "grant", kind: "put", owner: "Ayla", items: bread, minutes: 10 };
+  const ended = { operation: "revoke", kind: "put", owner: "Ayla" };
+  for (const refused of [false, true]) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    const during: unknown[] = [];
+    const move = finn.runtime.succeedEffects.use_container!;
+    finn.runtime.succeedEffects.use_container = (input) => { during.push(...finn.runtime.chestAccesses); move(input); };
+    if (refused) atNextDeposit(finn.runtime, () => { finn.runtime.failures.use_container = "[ACTION_FAILED] the chest has no more room"; });
+    await run();
+    if (!refused) assert.deepEqual(during, [granted]);
+    assert.deepEqual(finn.runtime.chestAccesses, [granted, ended], `refused: ${refused}`);
+  }
+});
+
+test("a side that names an item twice is one entry of the grant, which names each item once", async () => {
+  const { finn, run } = await walkedOff([chestAt(60)], { give: [{ item: "bread", count: 5 }, { item: "bread", count: 3 }] });
+  const end = await run();
+  assert.equal(end.outcome, "done", end.detail);
+  assert.deepEqual(finn.runtime.chestAccesses[0], { operation: "grant", kind: "put", owner: "Ayla", items: bread, minutes: 10 });
+  assert.deepEqual(finn.calls("use_container"), [INSPECT, { operation: "deposit", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 }] }]);
+});
+
+test("a put grant that cannot be written or taken back never keeps the deposit from being sent, an unwritten one is logged with why, and a deposit that throws still ends its grant", async () => {
+  for (const fault of ["grant", "refused grant", "deposit", "revoke"] as const) {
+    const { finn, run } = await walkedOff([chestAt(60)]);
+    const move = finn.runtime.succeedEffects.use_container!;
+    finn.runtime.succeedEffects.use_container = (input) => {
+      if (fault === "deposit") throw new Error("the connection was lost");
+      move(input);
+      if (fault === "revoke") finn.runtime.chestAccessFails.push("the bot database is locked");
+    };
+    if (fault === "grant") finn.runtime.chestAccessFails.push("the bot database is locked");
+    if (fault === "refused grant") finn.runtime.chestAccessRefusal = "items: each item is named once";
+    const end = await run().then((done) => done.outcome, () => "threw");
+    assert.deepEqual(finn.runtime.chestAccesses.map((access) => access.operation), ["grant", "revoke"], fault);
+    // Ayla's chest is claimed as hers: with no grant written it refuses the put that is sent all the same.
+    if (fault !== "deposit") assert.equal(end, fault === "revoke" ? "done" : "failed", fault);
+    assert.equal(finn.calls("use_container").filter((call) => call.operation === "deposit").length, 1, fault);
+    const why = fault === "grant" ? "the bot database is locked" : fault === "refused grant" ? "items: each item is named once" : undefined;
+    if (why !== undefined) assert.ok(finn.lines.some((line) => line.includes("Ayla's chest may refuse my side") && line.includes(why)), `${fault}: ${finn.lines.join("\n")}`);
+  }
 });
 
 test("a fetch waits while I wait for a partner: a giver walks to the spot I told", async () => {
@@ -139,6 +136,141 @@ test("a deposit a reflex cuts is a give not made: no try counted, nothing credit
   assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
   assert.deepEqual(finn.calls("use_container").map((c) => c.operation), ["inspect", "deposit"], "the look went through, the deposit was cut");
   assert.deepEqual(ayla.trade().received, []);
+});
+
+/** The runtime's answer to a deposit under a put grant that a reflex cut and it resumed: refused, the leave set aside still used. */
+const PUT_CUT = `[CONTAINER_PUT_CUT] a reflex cut in on this deposit, and the leave it had set aside stays used: the chest at 60 64 0 is "Ayla"'s, not yours: nothing is put in it or sorted`;
+
+// The runtime refuses the resumed attempt with what had gone in: as transfers when the put grant refuses the rest, as
+// `alreadyPut` when anything else does (the grant with nothing gone in, the route). The hunger reflex that cut it then ate
+// 2 of the bread: the bag's drop is not what went in.
+const NOTHING_PUT = { alreadyPut: [] };
+const ONE_PUT = { alreadyPut: [{ item: "bread", transferred: 1 }] };
+const ROUTE_CUT = "[CONTAINER_PUT_CUT] a reflex cut in on this deposit: [CONTAINER_UNREACHABLE] Pathfinder could not reach the container: no path.";
+for (const [when, error, status, moved, result] of [
+  ["after 1 of the 8 went in", PUT_CUT, "partial", 1, transfersOf([{ item: "bread", requested: 8, transferred: 1 }])],
+  ["before its first click", PUT_CUT, "failed", 0, NOTHING_PUT],
+  ["after 1 of the 8 went in and then found no way back", ROUTE_CUT, "failed", 1, ONE_PUT],
+] as const) {
+  test(`a chest deposit a reflex cut ${when} counts no try: the retake gives the rest under a fresh grant, and the 8 are counted once`, async () => {
+    const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+    finn.runtime.addItem("bread", 4);
+    // Two cuts in a row: counted as tries they would end the trade.
+    for (let cut = 0; cut < 2; cut += 1) {
+      const gone = cut === 0 ? moved : 0;
+      atNextDeposit(finn.runtime, () => { finn.runtime.failNext.use_container = { error, status, result: cut === 0 ? result : NOTHING_PUT, effect: () => finn.runtime.addItem("bread", -(gone + 2)) }; });
+      const end = await run();
+      assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
+    }
+    assert.notEqual(finn.trade().state, "failed");
+
+    const end = await run();
+
+    assert.equal(end.outcome, "done", end.detail);
+    const rest = [{ item: "bread", count: 8 - moved }];
+    assert.deepEqual(finn.calls("use_container").at(-1), { operation: "deposit", x: 60, y: 64, z: 0, items: [{ item_name: "bread", count: 8 - moved }] });
+    assert.deepEqual(finn.runtime.chestAccesses.filter((access) => access.operation === "grant").at(-1), { operation: "grant", kind: "put", owner: "Ayla", items: rest, minutes: 10 });
+    assert.deepEqual(ayla.trade().received, bread, "what went in is counted once");
+    assert.equal(finn.trade().state, "i_gave");
+  });
+}
+
+/** A deposit whose last click the server did not answer: the runtime says all 8 went in, on the bot's own prediction. */
+const UNANSWERED = {
+  error: "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.",
+  status: "partial",
+  result: transfersOf([{ item: "bread", requested: 8, transferred: 8 }]),
+} as const;
+
+/** Scripts an unanswered deposit: the bag shows the client's guess until the chest is opened again, `wentIn` of the 8 having really gone in. */
+function unanswered(finn: Awaited<ReturnType<typeof walkedOff>>["finn"], wentIn: number) {
+  atNextDeposit(finn.runtime, () => {
+    finn.runtime.failNext.use_container = { ...UNANSWERED, effect: () => finn.runtime.addItem("bread", -8) };
+    finn.runtime.succeedNext.use_container = { result: { container: { operation: "inspect" } }, effect: () => finn.runtime.addItem("bread", 8 - wentIn) };
+  });
+}
+
+/** Scripts a deposit that is not answered, with every look at the chest after it failing with `error`. */
+function unansweredThen(finn: Awaited<ReturnType<typeof walkedOff>>["finn"], error: string) {
+  atNextDeposit(finn.runtime, () => {
+    finn.runtime.failNext.use_container = { ...UNANSWERED, effect: () => finn.runtime.addItem("bread", -8) };
+    finn.runtime.failures.use_container = error;
+  });
+}
+
+test("an unanswered deposit that never reached the chest is not counted: the bread stays due", async () => {
+  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+  unanswered(finn, 0);
+
+  const end = await run();
+
+  assert.equal(end.outcome, "failed", end.detail);
+  assert.deepEqual(ayla.trade().received, []);
+  assert.deepEqual(finn.relations.trades.leftToGive(finn.trade().id), bread);
+});
+
+for (const [really, deposits] of [[8, 0], [0, 1]] as const) {
+  test(`an unanswered deposit the server still gives no answer about counts no try and gives nothing more until my bag is read back (${really} had gone in)`, async () => {
+    const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+    unansweredThen(finn, "[CONTAINER_OPEN_FAILED] no window");
+
+    // Twice: counted as tries they would end the trade.
+    for (const _ of [1, 2]) {
+      const end = await run();
+      assert.deepEqual([end.outcome, end.cut], ["dropped", true], end.detail);
+    }
+    assert.deepEqual(ayla.trade().received, []);
+    assert.equal(finn.calls("use_container").filter((call) => call.operation === "deposit").length, 1, "nothing given again on a guess");
+
+    delete finn.runtime.failures.use_container;
+    finn.runtime.succeedNext.use_container = { result: { container: { operation: "inspect" } }, effect: () => finn.runtime.addItem("bread", 8 - really) };
+    const end = await run();
+
+    assert.equal(end.outcome, "done", end.detail);
+    assert.equal(finn.calls("use_container").filter((call) => call.operation === "deposit").length, 1 + deposits, "given again only what never went in");
+    assert.deepEqual(ayla.trade().received, bread, "paid once");
+    assert.deepEqual(finn.calls("use_container")[2], INSPECT, "the chest is opened again, not guessed");
+    assert.equal(finn.trade().state, "i_gave");
+  });
+}
+
+// Chest broken or claimed since: the give must not wait for it for good.
+test("an unanswered deposit whose chest cannot be looked into is counted from my bag at the third look, and the rest is given by hand", async () => {
+  const { finn, run } = await walkedOff([chestAt(60)]);
+  unansweredThen(finn, "[CONTAINER_NOT_PRESENT] The loaded target block is air");
+
+  const first = await run();
+  assert.deepEqual([first.outcome, first.cut], ["dropped", true], first.detail);
+  assert.match(first.detail, /CONTAINER_NOT_PRESENT/u);
+  finn.runtime.addItem("bread", 8); // none had gone in: the server's bag shows them again
+  finn.setPartner({ x: 2, y: 64, z: 0 });
+  const second = await run();
+  assert.deepEqual([second.outcome, second.cut], ["dropped", true], second.detail);
+  assert.equal(finn.calls("drop_item").length, 0, "nothing given before the third look");
+  await run();
+
+  assert.equal(finn.calls("drop_item").length, 1);
+});
+
+// A put can pass the grant (the chest's slot emptied under a click): my side is what I owe, and no more is told or counted.
+test("a deposit that put more than my side tells the partner of my side only", async () => {
+  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+  finn.runtime.addItem("bread", 56);
+  atNextDeposit(finn.runtime, () => {
+    finn.runtime.failNext.use_container = {
+      error: "[CONTAINER_OVER_GRANT] you put 64 bread in", status: "partial", result: transfersOf([{ item: "bread", requested: 8, transferred: 64 }]), effect: () => finn.runtime.addItem("bread", -64),
+    };
+  });
+
+  const end = await run();
+
+  assert.equal(end.outcome, "done", end.detail);
+  assert.match(end.detail, /^left 8 bread in/u);
+  assert.deepEqual(ayla.trade().received, bread);
+  await ayla.tick();
+  await handsOver(ayla);
+  await ayla.tick();
+  assert.deepEqual(fetchOf(ayla.handoffs).map((fetch) => fetch.items), [bread]);
 });
 
 test("the way back works the same: the trade ends done with the two never meeting again", async () => {
@@ -198,6 +330,13 @@ test("chests at exactly 64 blocks count, and the nearest to the giver with room 
   assert.deepEqual(finn.calls("use_container").map((c) => c.x), [64, 64], "the look, then the deposit, both at the chest at 64");
 });
 
+test("a partner's chest in the village warehouse is not named for its payment: its own chest is", async () => {
+  const { finn, ayla, run } = await walkedOff([chestAt(64), chestAt(30)]);
+  ayla.runtime.areas.push(plotRow(60, "warehouse", { x: 30, y: 64, z: 0 }, "Ayla", { village: true }));
+  await run();
+  assert.deepEqual(finn.calls("use_container").map((c) => c.x), [64, 64], "the look, then the deposit");
+});
+
 test("a partner in another dimension names no chest", async () => {
   const { finn, ayla, run } = await walkedOff([chestAt(60, { dimension: "the_nether" })]);
   ayla.runtime.snapshot = { ...ayla.runtime.snapshot, dimension: "the_nether" };
@@ -206,7 +345,9 @@ test("a partner in another dimension names no chest", async () => {
 });
 
 test("a chest that takes only a part: that part is counted on both sides, the rest stays due", async () => {
-  const { finn, ayla, run } = await walkedOff([chestAt(60)], { keeps: 5 });
+  const { finn, ayla, run } = await walkedOff([chestAt(60)]);
+  // The chest fills up after 5: the runtime answers partial with its own count.
+  partialDeposits(finn.runtime, 5);
   const end = await run();
   assert.equal(end.outcome, "failed");
   assert.deepEqual(finn.relations.trades.leftToGive(finn.trade().id), [{ item: "bread", count: 3 }]);
@@ -450,18 +591,11 @@ function depositRig(bag: ItemCount[], box: Chest = chestAt(60)) {
   const context: SkillContext = { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, self: "Finn" };
   const credited: ItemCount[] = [];
   const told: { at: Position; items: readonly ItemCount[] }[] = [];
-  const chest: ChestOfPartner = { find: async () => ({ x: 60, y: 64, z: 0 }), left: (at, items) => void told.push({ at, items }) };
+  let waiting: UnansweredDeposit | undefined;
+  const unanswered = { get: () => waiting, set: (deposit: UnansweredDeposit | undefined) => { waiting = deposit; } };
+  const chest: ChestOfPartner = { find: async () => ({ x: 60, y: 64, z: 0 }), left: (at, items) => void told.push({ at, items }), unanswered };
   const operations = () => runtime.submitted.filter((call) => call.tool === "use_container").map((call) => call.input.operation);
   return { runtime, context, chest, box, credited, told, operations, credit: (entry: ItemCount) => void credited.push(entry) };
-}
-
-/** Runs `on` with each submit of `operation`'s use_container, before the submit goes on. */
-function whenSubmitted(runtime: FakeRuntime, operation: string, on: () => void): void {
-  const submit = runtime.submit.bind(runtime);
-  runtime.submit = async (tool, input) => {
-    if (tool === "use_container" && input.operation === operation) on();
-    return submit(tool, input);
-  };
 }
 
 /**

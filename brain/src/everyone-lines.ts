@@ -35,6 +35,11 @@ export class EveryoneLines {
     }
   }
 
+  /** A bot leaves the game: its distance goes from every line nobody has claimed yet, so the next nearest bot may answer it. */
+  leave(bot: string): void {
+    for (const line of this.lines.values()) if (line.claimedBy === null) line.distances.delete(bot);
+  }
+
   /** True for the one bot that may answer the line: the nearest of those who heard it, when nobody claimed it yet. */
   claim(speaker: string, text: string, bot: string): boolean {
     const line = this.lineFor(speaker, text);

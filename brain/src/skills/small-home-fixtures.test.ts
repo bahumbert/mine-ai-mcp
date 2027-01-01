@@ -38,7 +38,7 @@ export function agent(runtime: FakeRuntime, extra: Partial<SkillContext> = {}) {
   const { memory, context } = brain(runtime, extra);
   const wired: SkillContext = {
     ...context, remember: (place) => memory.learnPlace(place), setHome: (home) => memory.setHome(home), home: () => memory.home,
-    ownHouses: () => ownHousesOf(memory.places, memory.home), ownHouse: () => memory.houseToImprove(),
+    ownHouses: () => ownHousesOf(memory.places, memory.home), ownHouse: () => memory.houseToImprove(), places: () => memory.places,
   };
   return { memory, context: wired };
 }

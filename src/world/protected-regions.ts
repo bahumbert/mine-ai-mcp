@@ -4,8 +4,11 @@
  * per-bot provider, like the navigation policy, so every route, collect and automatic response obeys the same list.
  */
 import type { Bot } from "mineflayer";
-import { sameOwner, type PlotKind } from "./plots.js";
+import { readSignClaims } from "./claim-provider.js";
+import { isLevelingMargin, plotBox, sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
+import type { Box, PlotBoxes } from "./chest-owner.js";
+import { SIGN_LINE_MAX } from "../actions/place-sign/contract.js";
 
 export interface BlockCorner {
   readonly x: number;
@@ -36,6 +39,27 @@ export interface ProtectedRegion {
    * before lands need no edit; the store always sets it.
    */
   readonly landId?: number | null;
+  /** Set for a village row (collaboration S1): another member's village, whose farm plot is open ground to its members. Absent when not. */
+  readonly village?: boolean;
+  /**
+   * Set for a row the zone pass saw (collaboration S1c) and this bot holds: a plot or a plain box, never a built box.
+   * Absent when not seen, and for a peer's row.
+   */
+  readonly seen?: true;
+  /**
+   * The sign door of a seen plain box, which has no plot middle: the zone pass judges it there (collaboration S1c). Set on
+   * no other row.
+   */
+  readonly door?: BlockCorner;
+}
+
+/** A plot or plain box the zone pass released (`released_seen`): the pass does not store it again. */
+export interface ReleasedSeen {
+  readonly dimension: string;
+  /** The plot's kind; null for a plain box. */
+  readonly kind: PlotKind | null;
+  readonly centre: BlockCorner;
+  readonly owner: string;
 }
 
 const providers = new WeakMap<Bot, () => readonly ProtectedRegion[]>();
@@ -58,9 +82,79 @@ export function isOwnPlot(area: Pick<ProtectedRegion, "owner" | "plot" | "peer">
   return area.plot !== undefined && self !== undefined && !area.peer && sameOwner(area.owner, self);
 }
 
+/**
+ * A village's farm plot (collaboration S1): open ground any member of the village may tend, so no other bot's refusal
+ * or safe zone covers it. Wave 1 opens the farm only; a village pen is refused as any other row.
+ */
+export function isCommunity(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "farm";
+}
+
+/**
+ * A village's home plot of another member (collaboration S3 D6): open only to a sign claim (`place_sign` `claim_free`,
+ * `RegionReadOptions.claimFree`). Every other row on the cell still refuses.
+ */
+export function isVillageHome(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "home";
+}
+
+/**
+ * A village's warehouse of another member (collaboration S3 D5): open to its members for a storage placement only
+ * (`RegionReadOptions.storage`); a dig or any other placement still refuses it.
+ */
+export function isVillageWarehouse(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "warehouse";
+}
+
+/**
+ * The plot boxes the chest judge reads (collaboration S3 D4): `open` holds the village farms and village warehouses, and
+ * `stores` every warehouse. A plain warehouse of one's own is stored, and opens nothing.
+ */
+export function plotBoxesFor(rows: readonly Pick<ProtectedRegion, "min" | "max" | "village" | "plot">[]): PlotBoxes {
+  const boxOf = (row: Pick<ProtectedRegion, "min" | "max">): Box => ({ min: row.min, max: row.max });
+  return {
+    open: rows.filter((row) => isCommunity(row) || isVillageWarehouse(row)).map(boxOf),
+    stores: rows.filter((row) => row.plot?.kind === "warehouse").map(boxOf),
+  };
+}
+
+/** The plot boxes of one dimension (the bot's own unless named), from the regions it reads now. */
+export function plotBoxesAt(bot: Bot, dimension: string = bot.game.dimension): PlotBoxes {
+  return plotBoxesFor(readProtectedRegions(bot).filter((row) => row.dimension === dimension));
+}
+
+/**
+ * Options of the readers that refuse a change at a cell. `claimFree` opens a village home (`isVillageHome`) to a claim;
+ * `storage` opens a village warehouse (`isVillageWarehouse`) to a storage-family placement (a chest, a barrel), and to no
+ * other change.
+ */
+export interface RegionReadOptions {
+  claimFree?: boolean;
+  storage?: boolean;
+}
+
 /** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
 export function withoutOwnPlots<Area extends Pick<ProtectedRegion, "owner" | "plot" | "peer">>(areas: readonly Area[], self: string | undefined): Area[] {
   return areas.filter((area) => !isOwnPlot(area, self));
+}
+
+/**
+ * The areas for the bot named `self`, in three lists that hold each area once, order kept: its own plots (`isOwnPlot`), the
+ * village farm plots of the others (`isCommunity`: shared land it may farm), and the rest (the protected list).
+ */
+export function areasByHolder<Area extends Pick<ProtectedRegion, "owner" | "plot" | "peer" | "village">>(
+  areas: readonly Area[],
+  self: string | undefined,
+): { land: Area[]; community: Area[]; others: Area[] } {
+  const land: Area[] = [];
+  const community: Area[] = [];
+  const others: Area[] = [];
+  for (const area of areas) {
+    if (isOwnPlot(area, self)) land.push(area);
+    else if (isCommunity(area)) community.push(area);
+    else others.push(area);
+  }
+  return { land, community, others };
 }
 
 /** Past this many regions the lookup goes through a chunk-column index instead of walking the array. */
@@ -129,6 +223,10 @@ export function regionIndexSize(regions: readonly ProtectedRegion[]): number | n
 const exempt = (region: ProtectedRegion, exemptOwner: string | undefined) =>
   exemptOwner !== undefined && !region.peer && sameOwner(region.owner, exemptOwner);
 
+/** The bot's own ground among the rows: the plots and boxes it holds as its own, a leveling margin left out. */
+export const ownGroundRows = (regions: readonly ProtectedRegion[], self: string): ProtectedRegion[] =>
+  regions.filter((row) => exempt(row, self) && !isLevelingMargin(row));
+
 /** Whether the region's box holds the cell (its dimension and owner not asked). */
 export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: number): boolean => {
   const { min, max } = region;
@@ -136,8 +234,68 @@ export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: nu
 };
 
 /**
+ * A cell a build names as part of a village wall (`village_wall`): another member's village plot does not refuse it on the
+ * plot's outer columns, except in a column of `houses` (a member's house is private, owner 2026-12-23).
+ */
+export interface WallCell {
+  readonly houses: readonly Pick<ProtectedRegion, "min" | "max">[];
+}
+
+/** A sign claim as a wall reads it (`SignClaim`; a claim of the brain has no door rather than a null one). */
+interface ClaimedRoom {
+  readonly kind: "structure" | "area";
+  readonly door?: BlockCorner | null;
+  readonly min: BlockCorner;
+  readonly max: BlockCorner;
+}
+
+/**
+ * The box of a claimed house a wall keeps out of: a closed room's own box; for a house still open (an `area` claim,
+ * review 2026-12-28 W3) the 9 x 9 plot on its door, which every closed room's box holds too, since the area is only a
+ * reach round the sign, up to the edge of the owner's plot (owner 2026-12-23: the rest of a plot is village ground).
+ */
+export function claimedHouseBox(claim: ClaimedRoom): Pick<ProtectedRegion, "min" | "max"> {
+  return claim.kind === "area" && claim.door ? plotBox("home", claim.door, true) : claim;
+}
+
+/** What a wall cell keeps out of as the bot knows it now: the houses others' sign claims give in this dimension. */
+export function readWallCell(bot: Bot): WallCell {
+  const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
+  return { houses: claims.filter((claim) => !claim.own).map(claimedHouseBox) };
+}
+
+/**
+ * Whether the row is a village plot this bot stored for a member and the cell lies on its outer columns, where the
+ * village wall stands. A village row with no plot is a house box.
+ */
+export function onVillageRing(region: Pick<ProtectedRegion, "village" | "plot" | "peer" | "min" | "max">, cell: Pick<BlockCorner, "x" | "z">): boolean {
+  const { min, max } = region;
+  return region.village === true && region.plot !== undefined && !region.peer
+    && (cell.x === min.x || cell.x === max.x || cell.z === min.z || cell.z === max.z);
+}
+
+/** Whether a wall cell passes this row at the cell's column; false for a cell that is no wall cell. */
+function opensToWall(region: ProtectedRegion, x: number, z: number, wallCell: WallCell | undefined): boolean {
+  return wallCell !== undefined && onVillageRing(region, { x, z })
+    && !wallCell.houses.some(({ min, max }) => x >= min.x && x <= max.x && z >= min.z && z <= max.z);
+}
+
+/**
+ * Whether a village row gives way at the cell to ground of `self`'s own (review 2026-12-28 B1): a member's told plot is
+ * stored over the bot's own box (village run H5, both rows stay), so own ground stays own there and the village row keeps
+ * what lies outside it. A leveling margin is no ground (`isLevelingMargin`). Only a row stored before the village row
+ * counts: the store takes a box over any row, so a later one (a `protect_region` over a member's house) opens nothing.
+ */
+function givesWayToOwn(region: ProtectedRegion, regions: readonly ProtectedRegion[], self: string | undefined, cell: BlockCorner): boolean {
+  return region.village === true && self !== undefined && regionHolds(region, cell.x, cell.y, cell.z)
+    && firstRegionAt(regions, region.dimension, cell.x, cell.y, cell.z,
+      (row) => !exempt(row, self) || isLevelingMargin(row) || row.regionId >= region.regionId) !== null;
+}
+
+/**
  * The first region of this dimension holding the cell, in array order, skipping the regions of `exemptOwner` that this
- * bot stored itself. Above `REGION_INDEX_THRESHOLD` regions a per-array chunk-column index answers it (the same region
+ * bot stored itself, a village row where one of those holds the cell (`givesWayToOwn`) and, for a `wallCell`, a village
+ * plot's outer columns. Above `REGION_INDEX_THRESHOLD` regions a per-array chunk-column index answers it (the same region
  * as the linear walk).
  */
 export function protectedRegionAt(
@@ -147,8 +305,19 @@ export function protectedRegionAt(
   y: number,
   z: number,
   exemptOwner?: string,
+  wallCell?: WallCell,
 ): ProtectedRegion | null {
-  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner));
+  return firstRegionAt(regions, dimension, x, y, z, (region) =>
+    exempt(region, exemptOwner) || givesWayToOwn(region, regions, exemptOwner, { x, y, z }) || opensToWall(region, x, z, wallCell));
+}
+
+/**
+ * Every region that refuses `self` at one of the cells, each judged beside the other rows as `protectedRegionAt` judges
+ * it: its own rows never, nor a village row where its own ground holds the cell (`givesWayToOwn`).
+ */
+export function regionsRefusingAt(regions: readonly ProtectedRegion[], dimension: string, cells: readonly BlockCorner[], self: string): ProtectedRegion[] {
+  return regions.filter((region) => region.dimension === dimension && !exempt(region, self)
+    && cells.some((cell) => regionHolds(region, cell.x, cell.y, cell.z) && !givesWayToOwn(region, regions, self, cell)));
 }
 
 /** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
@@ -198,19 +367,52 @@ export function regionsLeftShut(open: ReadonlySet<string>): (regions: readonly P
   };
 }
 
+/** Sign text as a prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
+export function quotedSignText(text: string): string {
+  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
+}
+
+/** The owner of a row as a text quotes it: a sign's text (a `seen` or a village row) is `quotedSignText`, else as stored. */
+export function ownerWords(row: Pick<ProtectedRegion, "owner" | "seen" | "village">): string {
+  return row.seen === true || row.village === true ? quotedSignText(row.owner) : row.owner;
+}
+
+/**
+ * A row's label and owner as a text quotes them (collaboration S1c). A `seen` or a village row's owner is a sign's
+ * text, so it is `quotedSignText`. A village row's label is too; any other label comes back in single quotes,
+ * `'<label>'`, as the descriptions quote it.
+ */
+export function areaWords(region: Pick<ProtectedRegion, "label" | "owner" | "seen" | "village">): { label: string; owner: string } {
+  return {
+    label: region.village === true ? quotedSignText(region.label) : `'${region.label}'`,
+    owner: ownerWords(region),
+  };
+}
+
 /** What a description needs; a tool result's region carries no `peer` or `heldBy` and is always this bot's own. */
-export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy">>;
+export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy" | "seen" | "village">>;
 
 /** An own region keeps its id (the model may release it); a peer's is named by its holder, never by an id of another file. */
 export function describeProtectedRegion(region: DescribedRegion): string {
+  const { label, owner } = areaWords(region);
   return region.peer === true
-    ? `${region.heldBy ?? "another bot"}'s protected area '${region.label}' (owner ${region.owner})`
-    : `protected region #${region.regionId} '${region.label}' (owner ${region.owner})`;
+    ? `${region.heldBy ?? "another bot"}'s protected area ${label} (owner ${owner})`
+    : `protected region #${region.regionId} ${label} (owner ${owner})`;
 }
 
-/** A region of someone else holding the cell, or null; the bot's own regions never refuse. Read at each call. */
-export function foreignRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
-  return protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z, bot.username);
+/**
+ * A region of someone else holding the cell, or null; the bot's own regions never refuse, nor a village farm plot
+ * (`isCommunity`), nor a village home of another member when `claimFree` (`isVillageHome`), nor for a `wallCell` a village
+ * plot's outer columns. A wall cell is never a claim's cell: with a `wallCell` the claim's pass does not apply, so a
+ * wall cell stays refused in another owner's house, a free one included. Read at each call.
+ */
+export function foreignRegionAt(bot: Bot, cell: BlockCorner, options: RegionReadOptions = {}, wallCell?: WallCell): ProtectedRegion | null {
+  const claimOpens = (region: ProtectedRegion) => options.claimFree === true && wallCell === undefined && isVillageHome(region);
+  const storageOpens = (region: ProtectedRegion) => options.storage === true && wallCell === undefined && isVillageWarehouse(region);
+  const regions = readProtectedRegions(bot);
+  return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => exempt(region, bot.username) || givesWayToOwn(region, regions, bot.username, cell)
+      || isCommunity(region) || claimOpens(region) || storageOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
@@ -219,26 +421,29 @@ export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null
 }
 
 /**
- * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm and pen plots, whose open
- * ground is no shelter (review 2026-12-22 SF1). Their built boxes, the home plot and other owners' rows still count.
+ * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm, pen and warehouse plots, whose open
+ * ground is no shelter (review 2026-12-22 SF1), and a village farm plot (`isCommunity`). Their built boxes, the home
+ * plot and other owners' rows still count.
  */
 export function safeZoneRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => isOwnPlot(region, bot.username) && region.plot?.kind !== "home");
+    (region) => (isOwnPlot(region, bot.username) && region.plot?.kind !== "home") || isCommunity(region));
 }
 
 /**
- * The first row holding the cell that blocks the bot there: another owner's row of any kind, or the bot's own row with
- * no plot (a built box). The bot's own plot never blocks, so its animals and its water are free on its own land.
+ * The first row holding the cell that blocks the bot there: another owner's row of any kind except a village farm plot
+ * (`isCommunity`), or the bot's own row with no plot (a built box). The bot's own plot never blocks, so its animals and
+ * its water are free on its own land.
  */
 export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => isOwnPlot(region, bot.username));
+    (region) => isOwnPlot(region, bot.username) || isCommunity(region));
 }
 
 /**
  * The region that refuses a route's dig or placement at the cell: the first not owned by `exemptOwner`. With
- * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not).
+ * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not). A
+ * `wallCell` also passes a village plot's outer columns.
  */
 export function routeRefusingRegion(
   bot: Bot,
@@ -246,9 +451,11 @@ export function routeRefusingRegion(
   cell: BlockCorner,
   exemptOwner: string | undefined,
   openOwnPlots: boolean | undefined,
+  wallCell?: WallCell,
 ): ProtectedRegion | null {
   return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z, (region) =>
-    openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner));
+    (openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner))
+    || givesWayToOwn(region, regions, exemptOwner, cell) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** The bot's own home plot holding the cell, or null. */
@@ -263,19 +470,28 @@ export function regionRefusalText(region: ProtectedRegion): string {
   return `inside ${describeProtectedRegion(region)}`;
 }
 
+/** How a placement refused for another's region ends: a caller tells that refusal, which stays, from one a retry may pass. */
+export const PLACEMENT_REFUSED_END = ": build elsewhere or ask its owner.";
+
 /**
  * The refusal text for a dig or a placement at a cell inside someone else's region, or null when the cell is free to
- * change (outside every region, or in the bot's own). The one wording every world change outside navigation's routes
+ * change (outside every region, in the bot's own, or in a village farm plot). The one wording every world change outside navigation's routes
  * uses (plan 2026-11-07-p4-06a-threat T5b), so a model reads the same words wherever the change was refused.
  */
-export function regionChangeRefusal(bot: Bot, cell: BlockCorner, change: "dig" | "placement"): string | null {
+export function regionChangeRefusal(
+  bot: Bot,
+  cell: BlockCorner,
+  change: "dig" | "placement",
+  options: RegionReadOptions = {},
+  wallCell?: WallCell,
+): string | null {
   if (change === "dig" && isRecordedLifeSavingBlock(bot, cell)) return null;
-  const region = foreignRegionAt(bot, cell);
+  const region = foreignRegionAt(bot, cell, options, wallCell);
   if (region === null) return null;
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) is ${regionRefusalText(region)}`;
   return change === "dig"
     ? `Dig cell ${where}: dig elsewhere or ask its owner.`
-    : `Placement cell ${where}: build elsewhere or ask its owner.`;
+    : `Placement cell ${where}${PLACEMENT_REFUSED_END}`;
 }
 
 /**

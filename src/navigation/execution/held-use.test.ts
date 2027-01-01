@@ -57,7 +57,7 @@ async function invalidateWhileHoldingDoorOpen(answersWithInvalidation: boolean) 
   const running = executor.execute();
   if (!answersWithInvalidation) clock.after(100, () => executor.invalidate());
   const result = await clock.settle(running, 1_000);
-  return { result, order, left: [bot.ticks.size, clock.pendingGlobalTimers()] };
+  return { result, order, left: [bot.ticks.size, clock.leftTimers()] };
 }
 
 for (const [when, answersWithInvalidation] of [["while the open use is awaited", false], ["as the awaited answer arrives", true]] as const) {
@@ -65,6 +65,6 @@ for (const [when, answersWithInvalidation] of [["while the open use is awaited",
     const { result, order, left } = await invalidateWhileHoldingDoorOpen(answersWithInvalidation);
     assert.equal(result.kind, "invalidated");
     assert.deepEqual(order, [], "the held use was never sent");
-    assert.deepEqual(left, [0, 0], "no tick subscriber and no timer is left");
+    assert.deepEqual(left, [0, ""], "no tick subscriber and no timer is left");
   });
 }

@@ -1,7 +1,8 @@
 import type { Bot } from "mineflayer";
 import type { PlotOutcome, ProtectOutcome, ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
-import { describeProtectedRegion } from "../../world/protected-regions.js";
+import { sameOwner, type PlotKind } from "../../world/plots.js";
+import { describeProtectedRegion, ownerWords } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
 import {
   parseProtectRegionRequest,
@@ -46,7 +47,7 @@ function boxResult(outcome: ProtectOutcome): ProtectRegionResult {
   }
 }
 
-function plotResult(outcome: PlotOutcome, plotKind: "home" | "farm" | "pen"): ProtectRegionResult {
+function plotResult(outcome: PlotOutcome, plotKind: PlotKind): ProtectRegionResult {
   switch (outcome.kind) {
     case "created":
     case "existing":
@@ -56,7 +57,7 @@ function plotResult(outcome: PlotOutcome, plotKind: "home" | "farm" | "pen"): Pr
         plotKind,
         describeProtectedRegion(outcome.region),
         outcome.region.plot !== undefined,
-        outcome.region.owner,
+        ownerWords(outcome.region),
       ));
     case "not_touching":
       return refused(protectRegionOutcomes.plotNotTouching(outcome.plotKind));
@@ -78,12 +79,16 @@ export function createProtectRegionAction(bot: Bot, regions: ProtectedRegionStor
     formatResult: formatProtectRegionResult,
     execute: async (request, context): Promise<ProtectRegionResult> => {
       context.signal?.throwIfAborted();
+      const owner = request.owner ?? bot.username;
+      // A village is another member's land: this bot's own name as its owner is refused, before any write.
+      if (request.village === true && sameOwner(owner, bot.username)) return refused(protectRegionOutcomes.villageOwnName(bot.username));
       const stored = {
         dimension: bot.game.dimension,
-        owner: request.owner ?? bot.username,
+        owner,
         label: request.label,
         reason: request.reason,
         createdBy: bot.username,
+        village: request.village === true,
       };
       try {
         if (request.plot !== undefined) {

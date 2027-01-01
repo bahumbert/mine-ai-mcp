@@ -70,7 +70,7 @@ export interface DoorChoice {
   /** Chooses the door again when `stage` hangs it ({@link chooseDoorAgain}); false when the call was cancelled meanwhile. */
   readonly redoorFor: (stage: Stage) => Promise<boolean>;
   /** A small home's refusal of the blocks chosen now (null when they cover it); absent for a house whose blocks are chosen once. */
-  readonly shortNow?: () => SkillResult | null;
+  readonly shortNow?: (again: FirstStepChoices) => SkillResult | null;
   /** A small home's blocks still to place, as chosen now; absent for a house whose bill is fixed (its `remaining`). */
   readonly billNow?: () => readonly MaterialCount[];
 }

@@ -20,8 +20,13 @@ export async function countLateToss(book: RelationBook, trade: Trade, taken: rea
   const { trade: next, used } = giveLate(trade, taken, within.now);
   if (used.length === 0) return false;
   await saveHeldTrade(book, next, within);
-  log(`trade: ${used.map((u) => `${u.count} ${u.item}`).join(", ")} given late to ${trade.partner} for ${trade.id}${next.gaveAt !== null ? "; my side is all given now" : ""}`);
+  log(lateLine(next, used));
   return true;
+}
+
+/** The log line of items of my side paid late on `trade`, which now stands as given. */
+function lateLine(trade: Trade, used: readonly ItemCount[]): string {
+  return `trade: ${used.map((u) => `${u.count} ${u.item}`).join(", ")} given late to ${trade.partner} for ${trade.id}${trade.gaveAt !== null ? "; my side is all given now" : ""}`;
 }
 
 /** The trades with `partner` that still hold their payment, oldest end first: the ones a give outside any open trade is matched against. */
@@ -30,9 +35,27 @@ function heldTradesWith(trades: readonly Trade[], partner: string, within: HeldW
     .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
 }
 
+/** What of `count` `item` one held trade takes: their payment given back first, else my own side paid late (`now`: see `giveLate`). */
+function takenBy(trade: Trade, item: string, count: number, now: number | null): { readonly trade: Trade; readonly used: number; readonly late: boolean } {
+  const back = giveBack(trade, item, count);
+  if (back.used > 0) return { ...back, late: false };
+  const paid = giveLate(trade, [{ item, count }], now);
+  return { trade: paid.trade, used: paid.used[0]?.count ?? 0, late: true };
+}
+
+/** How many of `count` `item` given to `partner` the held trades would take (`giveToHeldTrades`); reads only. */
+export function heldWanted(trades: readonly Trade[], partner: string, item: string, count: number, within: HeldWindow): number {
+  let left = count;
+  for (const trade of heldTradesWith(trades, partner, within)) {
+    if (left <= 0) break;
+    left -= takenBy(trade, item, left, null).used;
+  }
+  return count - left;
+}
+
 /** Whether `giveToHeldTrades` would count a give of `item` to `partner`: their payment of it is held (given back), or my own side owes it (paid late). Reads only. */
 export function heldAwaits(trades: readonly Trade[], partner: string, item: string, within: HeldWindow): boolean {
-  return heldTradesWith(trades, partner, within).some((t) => giveBack(t, item, 1).used > 0 || giveLate(t, [{ item, count: 1 }], null).used.length > 0);
+  return heldWanted(trades, partner, item, 1, within) > 0;
 }
 
 /**
@@ -44,15 +67,11 @@ export async function giveToHeldTrades(book: RelationBook, partner: string, item
   let left = count;
   for (const trade of held) {
     if (left <= 0) break;
-    const back = giveBack(trade, item, left);
-    if (back.used > 0) {
-      await saveHeldTrade(book, back.trade, within);
-      log(`trade: ${back.used} ${item} given back to ${partner} for ${trade.id}`);
-      left -= back.used;
-    } else if (await countLateToss(book, trade, [{ item, count: left }], within, log)) {
-      const room = trade.give.find((g) => g.item === item)?.count ?? 0;
-      left -= Math.min(left, room - (trade.gaveSome.find((g) => g.item === item)?.count ?? 0));
-    }
+    const take = takenBy(trade, item, left, within.now);
+    if (take.used === 0) continue;
+    await saveHeldTrade(book, take.trade, within);
+    log(take.late ? lateLine(take.trade, [{ item, count: take.used }]) : `trade: ${take.used} ${item} given back to ${partner} for ${trade.id}`);
+    left -= take.used;
   }
   return left;
 }

@@ -1,4 +1,7 @@
 // SQL the brain asks of the bot's own data: the dimension condition, its own containers, and the explored-chunk map by dimension.
+import type { ContainerContent } from "../../src/bot-data/container-observations.ts";
+import { plotHalf } from "../../src/world/plots.ts";
+import { ZONE_KEEP_DISTANCE } from "./engine-settings.ts";
 import type { ItemCount, Position } from "./runtime-client.ts";
 
 /** Above this surface water share a chunk is mostly water; below it, mostly land. */
@@ -25,12 +28,14 @@ export interface KnownContainer {
   readonly usedSlots: number;
   /** What its last opening showed, summed per item (first seen first); absent when the bot never opened it. */
   readonly items?: readonly { readonly item: string; readonly count: number }[];
+  /** When that opening was (ISO wall time); absent when the bot never opened it. */
+  readonly observedAt?: string;
 }
 
 /**
  * The statement listing `owner`'s own containers in `dimension` within `within` blocks of `near` (horizontally), nearest
- * first, as rows `x, y, z, block name, slot count, used slots, contents JSON`: the ones it placed (`placed_containers`,
- * the slots and contents from its last opening, null when never opened) and the ones it opened inside a protected region
+ * first, as rows `x, y, z, block name, slot count, used slots, contents JSON, time`: the ones it placed (`placed_containers`,
+ * the slots, contents and time from its last opening, null when never opened) and the ones it opened inside a protected region
  * it owns. Null for an owner or a dimension that could break the SQL literals (only the characters of a Minecraft username
  * and a dimension id).
  */
@@ -41,11 +46,11 @@ export function ownContainersSql(owner: string, near: Position, within: number, 
   if (!/^\w{1,16}$/u.test(owner) || placedHere === null || openedHere === null || regionHere === null) return null;
   const [x, z, reach] = [Math.floor(near.x), Math.floor(near.z), Math.floor(within)];
   const squared = `((x - (${x})) * (x - (${x})) + (z - (${z})) * (z - (${z})))`;
-  return "SELECT x, y, z, name, slots, used, contents FROM (" +
-    "SELECT p.block_x AS x, p.block_y AS y, p.block_z AS z, p.block_name AS name, c.slot_count AS slots, json_array_length(c.contents_json) AS used, c.contents_json AS contents " +
+  return "SELECT x, y, z, name, slots, used, contents, observed FROM (" +
+    "SELECT p.block_x AS x, p.block_y AS y, p.block_z AS z, p.block_name AS name, c.slot_count AS slots, json_array_length(c.contents_json) AS used, c.contents_json AS contents, c.observed_at AS observed " +
     `FROM placed_containers p LEFT JOIN observed_containers c ON c.container_key = p.container_key WHERE p.placed_by_bot_id = '${owner}' AND ${placedHere} ` +
     "UNION " +
-    "SELECT c.block_x, c.block_y, c.block_z, c.block_name, c.slot_count, json_array_length(c.contents_json), c.contents_json " +
+    "SELECT c.block_x, c.block_y, c.block_z, c.block_name, c.slot_count, json_array_length(c.contents_json), c.contents_json, c.observed_at " +
     `FROM observed_containers c JOIN protected_regions r ON ${regionHere} AND lower(r.owner) = lower('${owner}') ` +
     "AND c.block_x BETWEEN r.min_x AND r.max_x AND c.block_y BETWEEN r.min_y AND r.max_y AND c.block_z BETWEEN r.min_z AND r.max_z " +
     `WHERE ${openedHere}) WHERE ${squared} <= ${reach * reach} ORDER BY ${squared}`;
@@ -65,7 +70,7 @@ export function containerRow(row: readonly (string | number | null)[]): KnownCon
     usedSlots: Number(row[5] ?? 0),
   };
   const items = typeof row[6] === "string" ? contentsTotals(row[6]) : null;
-  return items === null ? base : { ...base, items };
+  return items === null ? base : { ...base, items, ...(typeof row[7] === "string" && { observedAt: row[7] }) };
 }
 
 /**
@@ -93,31 +98,68 @@ export function contentsTotals(json: string): ItemCount[] | null {
 }
 
 /**
- * Whose chests an any-chest read takes: today only `"any"` (a chest of the dimension, whoever placed or opened it). The
- * ownership seam (owner 2026-12-11: "do not take from a chest owned by another bot ... do not dev this part yet"): a later
- * `"own"` or `"notOwnedByAnother"` is one new case in {@link chestStockSql}, and the compiler lists the callers.
+ * The statement reading what `botId` itself last saw in the chest at `at` of `dimension`, as one row `dimension, block
+ * name, slot count, contents JSON, time`; none when another bot saw it since or it was never opened. Null for a name or a
+ * dimension that could break the SQL literals.
  */
-export type ChestScope = "any";
-
-/** The extra condition of a scope (starting with " AND "): none for `"any"`, which has no owner condition. */
-function chestScopeSql(scope: ChestScope): string {
-  switch (scope) {
-    case "any": return "";
-  }
+export function seenChestSql(botId: string, at: Position, dimension: string): string | null {
+  const here = sameDimensionSql("dimension", dimension);
+  if (!/^\w{1,16}$/u.test(botId) || here === null) return null;
+  return "SELECT dimension, block_name, slot_count, contents_json, observed_at FROM observed_containers " +
+    `WHERE ${here} AND block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)} AND observed_by_bot_id = '${botId}'`;
 }
 
 /**
- * The statement listing the chests of `dimension` whose last opening showed any of `items`, nearest first (horizontally,
- * from `near`), at most `limit` rows `x, y, z, block name, item, count` (one row per chest and item). Null for an item that
- * is no Minecraft id, a dimension that could break the literal, or no items.
+ * The statement reading the chest at `at` of `dimension` as any bot last saw it: one row in `containerRow`'s columns, then
+ * `observed_by_bot_id`; none for a chest the data does not hold. Null for a dimension that could break the SQL literals.
  */
-export function chestStockSql(items: readonly string[], near: Position, dimension: string, scope: ChestScope, limit: number): string | null {
+export function chestSightSql(at: Position, dimension: string): string | null {
+  const here = sameDimensionSql("dimension", dimension);
+  if (here === null) return null;
+  return "SELECT block_x, block_y, block_z, block_name, slot_count, json_array_length(contents_json), contents_json, observed_at, observed_by_bot_id FROM observed_containers " +
+    `WHERE ${here} AND block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)}`;
+}
+
+/** One row of `seenChestSql`: the chest as it was seen; null for a row that is none. */
+export function seenChest(row: readonly (string | number | null)[]): { readonly dimension: string; readonly blockName: string; readonly slotCount: number; readonly contents: readonly ContainerContent[]; readonly observedAt: string } | null {
+  const [dimension, blockName, slotCount, contents, observedAt] = row;
+  if (typeof dimension !== "string" || typeof blockName !== "string" || typeof slotCount !== "number" || typeof contents !== "string" || typeof observedAt !== "string") return null;
+  return { dimension, blockName, slotCount, contents: JSON.parse(contents) as readonly ContainerContent[], observedAt };
+}
+
+/**
+ * The statement listing the `operation` grant `botId` holds from `owner`, as rows `item, remaining, end` (ISO), ended or used
+ * up ones included; `chest_grants` keeps owners in lower case. Null for a name that could break the SQL literals.
+ */
+export function grantSql(botId: string, owner: string, operation: "take" | "put"): string | null {
+  if (!/^\w{1,16}$/u.test(botId) || !/^\w{1,16}$/u.test(owner)) return null;
+  return `SELECT item_name, remaining, expires_at FROM chest_grants WHERE bot_id = '${botId}' AND owner = '${owner.toLowerCase()}' AND operation = '${operation}'`;
+}
+
+/** Whether a known chest has a free slot; one never opened (`slotCount` unknown) counts as free. */
+export const hasRoom = ({ slotCount, usedSlots }: Pick<KnownContainer, "slotCount" | "usedSlots">): boolean => slotCount === null || usedSlots < slotCount;
+
+/** One row of `grantSql`: what the grant still allows of an item, and when it ends; null for a row that is none. */
+export function grantRow(row: readonly (string | number | null)[]): { readonly item: string; readonly remaining: number; readonly expiresAt: string } | null {
+  const [item, remaining, expiresAt] = row;
+  if (typeof item !== "string" || typeof remaining !== "number" || typeof expiresAt !== "string") return null;
+  return { item, remaining, expiresAt };
+}
+
+/**
+ * One page of the statement listing the chests of `dimension` whose last opening showed any of `items`, nearest first
+ * (horizontally, from `near`), rows `x, y, z, block name, item, count` (one row per chest and item): at most `limit` rows
+ * from row `offset`, in an order that ends on the item so the pages are stable. Whose chest it is, the brain judges (chest-facts.ts).
+ * Null for an item that is no Minecraft id, a dimension that could break the literal, or no items.
+ */
+export function chestStockSql(items: readonly string[], near: Position, dimension: string, limit: number, offset: number): string | null {
   const here = sameDimensionSql("dimension", dimension);
   if (items.length === 0 || !items.every(isBlockId) || here === null) return null;
   const [x, z] = [Math.floor(near.x), Math.floor(near.z)];
   const squared = `((block_x - (${x})) * (block_x - (${x})) + (block_z - (${z})) * (block_z - (${z})))`;
   return "SELECT block_x, block_y, block_z, block_name, item_name, item_count FROM observed_container_items " +
-    `WHERE ${here} AND item_name IN (${items.map((item) => `'${item}'`).join(", ")})${chestScopeSql(scope)} ORDER BY ${squared}, block_x, block_y, block_z LIMIT ${Math.max(1, Math.floor(limit))}`;
+    `WHERE ${here} AND item_name IN (${items.map((item) => `'${item}'`).join(", ")}) ORDER BY ${squared}, block_x, block_y, block_z, item_name ` +
+    `LIMIT ${Math.max(1, Math.floor(limit))} OFFSET ${Math.max(0, Math.floor(offset))}`;
 }
 
 /** `(chunk_x - cx)² + (chunk_z - cz)²` of the chunk middles, for the table aliased `prefix` ("c." or ""). */
@@ -186,13 +228,38 @@ const roomAroundSql = () => {
   return { room, known };
 };
 
+/** The cell of an explored chunk the door of its home site is at, on the chunk's own x and z. */
+export const CHUNK_DOOR = { x: 8, z: 5 } as const;
+
+/** The most boxes of others' lands one site read leaves doors out of: more would pass the query's length bound. */
+const CLOSED_BOXES = 100;
+
+/** The columns of a box of another's land. */
+type LandColumns = { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } };
+
+/**
+ * One condition per box of `closed`: no chunk whose door's home plot would have fewer than ZONE_KEEP_DISTANCE free blocks
+ * to that box (spec collab-s1c D8). Left out by the statement itself, so its row limit counts doors still open. The
+ * {@link CLOSED_BOXES} nearest `from` among those that reach the square of `radius` around it.
+ */
+function closedDoorsSql(closed: readonly LandColumns[], from: Position, radius: number): string {
+  const near = plotHalf("home") + ZONE_KEEP_DISTANCE;
+  const reaches = ({ min, max }: LandColumns) => min.x - near <= from.x + radius && max.x + near >= from.x - radius && min.z - near <= from.z + radius && max.z + near >= from.z - radius;
+  const away = ({ min, max }: LandColumns) => Math.hypot(Math.max(min.x - from.x, from.x - max.x, 0), Math.max(min.z - from.z, from.z - max.z, 0));
+  const chunks = (min: number, max: number, door: number) => `${Math.ceil((min - near - door) / 16)} AND ${Math.floor((max + near - door) / 16)}`;
+  return closed.filter(reaches).sort((left, right) => away(left) - away(right)).slice(0, CLOSED_BOXES)
+    .map(({ min, max }) => ` AND NOT (c.chunk_x BETWEEN ${chunks(min.x, max.x, CHUNK_DOOR.x)} AND c.chunk_z BETWEEN ${chunks(min.z, max.z, CHUNK_DOOR.z)})`)
+    .join("");
+}
+
 /**
  * The explored chunks of `dimension` within `radius` blocks of `from` whose ground rows (`frontier_chunk_ground`) have no
  * lava, best first: dry before wet, then the fewest known bad neighbours (`known - room`; an unexplored neighbour is not
- * bad), the flattest ground, the fewest trees, the nearest. Rows: `chunk_x, chunk_z, ground_y, ground_spread, wet_columns,
- * tree_columns, room, known`. Null for a dimension that could break the literal.
+ * bad), the flattest ground, the fewest trees, the nearest. A chunk whose door lies too close to a box of `closed` is left
+ * out. Rows: `chunk_x, chunk_z, ground_y, ground_spread, wet_columns, tree_columns, room, known`. Null for a dimension
+ * that could break the literal.
  */
-export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number): string | null {
+export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number, closed: readonly LandColumns[] = []): string | null {
   const here = sameDimensionSql("c.dimension", dimension);
   if (here === null) return null;
   const squared = chunkDistanceSql("c.", from.x, from.z);
@@ -204,7 +271,7 @@ export function homeSitesSql(from: Position, radius: number, dimension: string, 
   return "SELECT chunk_x, chunk_z, ground_y, ground_spread, wet_columns, tree_columns, room, known FROM (" +
     `SELECT c.chunk_x, c.chunk_z, g.ground_y, g.ground_spread, g.wet_columns, g.tree_columns, ${room} AS room, ${known} AS known, ${squared} AS dist ` +
     "FROM frontier_chunks c CROSS JOIN frontier_chunk_ground g ON g.chunk_key = c.chunk_key " +
-    `WHERE ${here} AND c.chunk_x BETWEEN ${box(from.x)} AND c.chunk_z BETWEEN ${box(from.z)} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach}) ` +
+    `WHERE ${here} AND c.chunk_x BETWEEN ${box(from.x)} AND c.chunk_z BETWEEN ${box(from.z)} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach}${closedDoorsSql(closed, from, reach)}) ` +
     `ORDER BY (wet_columns > 0), (known - room), ground_spread, tree_columns, dist LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 

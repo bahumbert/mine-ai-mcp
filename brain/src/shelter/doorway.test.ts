@@ -182,6 +182,28 @@ test("outside at night, building or improving that home opens it; building anoth
   }
 });
 
+test("outside at night, a build that will not finish this home does not open it: one beside someone, or with a move pending and no x y z", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const beside: Position = { x: 0, y: 64, z: -6 };
+  const own = { skill: "build", template: "small-home-europe", own: true };
+  const moving = { pendingMove: () => ({ partner: "Bruno", door: { x: 100, y: 64, z: 100 }, partnerOnline: true, dimension: "overworld" }), moveDone: () => {} };
+  const away = { ...moving, pendingMove: () => ({ ...moving.pendingMove(), partnerOnline: false }) };
+  const uses: ReadonlyArray<readonly [Record<string, unknown>, Partial<SkillContext>, boolean]> = [
+    [{ ...own, beside: "Bruno's home" }, {}, false],
+    [{ ...own, side: "west" }, {}, false],
+    // Refused at its start (a small home is no house for the village), so nothing of this home is finished.
+    [{ ...own, own: undefined, as: "free" }, {}, false],
+    [own, { villageMove: moving }, false],
+    [{ ...own, x: DOOR.x, y: DOOR.y, z: DOOR.z }, { villageMove: moving }, true],
+    [own, { villageMove: away }, true],
+  ];
+  for (const [step, extra, opens] of uses) {
+    const r = shut(beside);
+    await doStep(clock, r, stepSchema.parse(step), skills(r, extra));
+    assert.equal(r.digs().includes(LOWER_KEY), opens, `${JSON.stringify(step)}, move ${extra.villageMove === undefined ? "none" : extra.villageMove.pendingMove()?.partnerOnline}`);
+  }
+});
+
 test("the home shelter step itself is not opened for: its own run finds the doorway shut and waits", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = shut();
@@ -201,6 +223,11 @@ test("outside at night only a step that uses the home opens: store_items at the 
   await doStep(clock, storing, stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 1 }] }));
   assert.deepEqual(storing.digs().slice(0, 2), BOTH);
 
+  // A store into the village's shared warehouse walks there: it uses nothing of the home.
+  const sharing = shut(NEAR);
+  await doStep(clock, sharing, stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone", count: 1 }], to: "warehouse" }));
+  assert.deepEqual(sharing.digs(), []);
+
   // Another house is the home: storing goes there, not here.
   const elsewhere = shut(NEAR);
   const away = { ...RECORD, door: { x: 100, y: 64, z: 100 } };
@@ -217,12 +244,27 @@ test("a step that cannot walk never opens it, inside or out", async () => {
   const stays = [
     { skill: "eat", food: "bread" }, { skill: "equip", best: true }, { skill: "wait", seconds: 5, for: "Tom" }, { skill: "combat_stance", stance: "guard" },
     { skill: "list_houses", family: "europe" }, { skill: "set_home" }, { skill: "release_area", area: 1 }, { skill: "abandon_house" }, { skill: "call_off_fight", player: "Tom" },
+    // The two that only whisper.
+    { skill: "ask_chest", owner: "Tom", op: "take", items: [{ item: "bread", count: 1 }], say: "may I take a bread?" },
+    { skill: "ask_help", items: [{ item: "bread", count: 1 }], say: "who has bread for me?" },
   ].map((step) => stepSchema.parse(step));
   for (const step of stays) {
     for (const r of [shut(), shut(OUTER, { clock: DAY })]) {
       await doStep(clock, r, step);
       assert.deepEqual(r.digs(), [], step.skill);
     }
+  }
+});
+
+test("the village's steps that walk open it from inside: move_things, claim_house, wall", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const village = [
+    { skill: "move_things" }, { skill: "claim_house", x: 40, y: 64, z: 40 }, { skill: "wall", stretch: "w1", block: "cobblestone" },
+  ].map((step) => stepSchema.parse(step));
+  for (const step of village) {
+    const r = shut();
+    await doStep(clock, r, step);
+    assert.deepEqual(r.digs().slice(0, 2), BOTH, step.skill);
   }
 });
 

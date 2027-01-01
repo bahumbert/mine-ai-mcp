@@ -4,7 +4,8 @@ import { planTemplate } from "../building/plan.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { homeLand, ownPlots, sameDimension, type Plot } from "../land/plots.ts";
+import { sameDimension, type Plot } from "../land/plots.ts";
+import { litPlots } from "../village/land.ts";
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { isLevelingMargin } from "./protected-areas.ts";
 import { FARM_SIZES } from "../farming/plot.ts";
@@ -122,15 +123,16 @@ function fieldOf(plot: Plot, cut: LightBox): LightBox | undefined {
 
 /**
  * The boxes of the home's area with their grid heights (see {@link LightBox}), read in this order until the reads (see
- * {@link readsOf}) would pass {@link AREA_READ_BUDGET}: the home plot, then the other plots of its land nearest `standing`
- * first (a plot is cut to {@link HOME_AREA_HEIGHT} rows above and below its centre, its points stand at the centre row),
+ * {@link readsOf}) would pass {@link AREA_READ_BUDGET}: the home plot, then the other lit plots of its land nearest `standing`
+ * first (`litPlots`: on a village's land only the bot's own plots, and none when no own home plot covers the door; a plot is
+ * cut to {@link HOME_AREA_HEIGHT} rows above and below its centre, its points stand at the centre row),
  * then the bot's own boxes with no plot that lie within {@link OLD_BOX_LIGHT_REACH} blocks of a land plot (cut to the rows
  * about the door, its points at the door's row). A leveling margin and another owner's rows are never read. A home with no
  * plot has only its ring, {@link NO_PLOT_HOME_RING} blocks around its box on x and z, at the door's row.
  */
 export function areaGrid(home: HomeRecord, areas: readonly ProtectedArea[], self: string, standing: Position): LightBox[] {
   const own = areas.filter((area) => sameOwner(area.owner, self) && sameDimension(area, home.dimension));
-  const land = homeLand(ownPlots(areas, self, home.dimension), home.door);
+  const land = litPlots(areas, self, home.dimension, home.door);
   const homePlot = land.find((plot) => plot.kind === "home" && insideColumns({ min: home.door, max: home.door }, plot));
   if (homePlot === undefined) {
     return [{
@@ -253,12 +255,13 @@ export function zoneLights(read: BlockArea, home: HomeRecord, zone: LightZone): 
 
 /**
  * What a zone still needs: `uncovered` are the spots chosen for the grid points no light reaches (each counts as a light
- * of the block's own for the points after it), `noSpot` the uncovered points with no place to stand a torch, `points`
- * all the grid points of the zone.
+ * of the block's own for the points after it), `noPlace` the uncovered grid points with no place to stand a torch (the
+ * points counted in `noSpot`, which is `noPlace.length`), `points` all the grid points of the zone.
  */
 export interface LightPlan {
   readonly uncovered: readonly Position[];
   readonly noSpot: number;
+  readonly noPlace: readonly Position[];
   readonly points: number;
 }
 
@@ -302,7 +305,7 @@ export function planLight(spots: readonly Position[], lights: readonly PlacedLig
   const radius = Math.floor(spacing / 2);
   const shining: PlacedLight[] = [...lights];
   const uncovered: Position[] = [];
-  let noSpot = 0;
+  const noPlace: Position[] = [];
   // Each box's grid starts at its own min corner (a farm beside the home keeps its own corner columns on the grid); a
   // column two boxes share is the grid point of the first box that holds it.
   const grid = zone.flatMap((box) => gridColumns(box, spacing).map((column) => ({ ...column, box })))
@@ -315,8 +318,8 @@ export function planLight(spots: readonly Position[], lights: readonly PlacedLig
     const covers = (cell: Position) => manhattan(cell, point) + spacing <= emitLight - 1;
     const inField = holder.field !== undefined && inColumn(holder.field, x, z);
     const spot = inField ? nearest(spots.filter((cell) => inColumn(holder, cell.x, cell.z) && covers(cell)), point, height) : nearestSpot(byColumn, point, radius, height, covers);
-    if (spot === undefined) noSpot += 1;
+    if (spot === undefined) noPlace.push(point);
     else { uncovered.push(spot); shining.push({ at: spot, emitLight }); }
   }
-  return { uncovered, noSpot, points: grid.length };
+  return { uncovered, noSpot: noPlace.length, noPlace, points: grid.length };
 }

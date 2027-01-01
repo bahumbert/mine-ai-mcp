@@ -176,6 +176,29 @@ test("a refusal is said as one, and the walk after it runs", onClock(async (cloc
   await clockUntil(clock, () => walks(bot) > 0, 400_000);
 }));
 
+test("an ask left unanswered while a vote holds its partner's lines says that fact in the step", onClock(async (clock, t) => {
+  const bot = await hinted(clock, t, TAKE, LATER);
+  bot.next();
+  await bot.talking();
+  bot.talks.silentByVote = () => "Theo has not answered yet";
+  bot.talks.end("out_of_range");
+  const next = await bot.call(3);
+  assert.match(next, /trade with Theo -> failed: [^"\\]*Theo has not answered yet; get it yourself, or another way/u);
+}));
+
+test("with the vote open before the fetch falls short, the partner it holds is not named: another is, and nobody is waited for", onClock(async (clock, t) => {
+  for (const more of [[], ["Bruno"]]) {
+    const bot = await hintedWith(clock, t, { more }, LATER);
+    bot.talks.silentByVote = (partner) => (partner === "Theo" ? "Theo has not answered yet" : null);
+    const after = await bot.call(2);
+    const hint = after.split("\n").find((line) => line.includes("trading may get")) ?? "";
+    assert.deepEqual([hint.includes("Bruno"), hint.includes("Theo")], [more.length > 0, false], `${more.join()}: ${after}`);
+    bot.next();
+    await clockUntil(clock, () => bot.events.some((event) => event.kind === "objective" && event.event === "finished"), 60_000);
+    assert.equal(bot.chat.requests.length, 0, "no talk is opened");
+  }
+}));
+
 /** A board with Theo and Bruno on it, who only hear what they are told. */
 function boardOfTwo(): TradeBoard {
   const board = new TradeBoard();

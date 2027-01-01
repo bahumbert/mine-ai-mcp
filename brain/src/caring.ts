@@ -28,7 +28,7 @@ export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot):
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
 /** The needs of one's own house: they form one line with its own place, outside the cap of two of the other needs. */
-const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "home_grow", "home_move", "home_bed", "bed", "chest", "home_light"]);
+const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "home_grow", "home_move", "home_bed", "bed", "chest", "old_home", "home_light"]);
 /** A small home's door and sign: the same line as its place (spec 2026-12-24-small-homes D2). */
 const SMALL_HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home_door", "home_sign"]);
 const isHomeKind = (kind: CaringKind): boolean => HOME_KINDS.has(kind) || SMALL_HOME_KINDS.has(kind);
@@ -36,7 +36,7 @@ const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", r
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], home_light: [], tool_wear: [], home: [], home_door: [], home_sign: [], home_grow: [], home_move: [], home_bed: ["bed"], gear_craftable: [], tool_upgrade: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], old_home: [], home_light: [], member_need: [], tool_wear: [], home: [], home_door: [], home_sign: [], home_grow: [], home_move: [], home_bed: ["bed"], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
@@ -73,7 +73,7 @@ export function caringHints(needs: readonly WeightedNeed[]): Opportunity[] {
   const homeText = needs.filter((need) => need.shown && isHomeKind(need.kind)).map((need) => need.text).join("; ");
   let homeAdded = false;
   return needs.filter((need) => need.shown).flatMap((need) => {
-    if (!isHomeKind(need.kind)) return [{ activities: ["caring"], text: need.text, pressing: true }];
+    if (!isHomeKind(need.kind)) return [{ activities: ["caring"], text: need.text, pressing: need.kind !== "member_need" }];
     if (homeAdded) return [];
     homeAdded = true;
     return [{ activities: ["caring"], text: homeText, pressing: true }];

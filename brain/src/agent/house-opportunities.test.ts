@@ -212,6 +212,59 @@ test("the no-house hint counts a block for a ground that cannot be kept, at the 
   }
 });
 
+const HALF_BUILT = /your small home is half built, finish it with /u;
+
+// The same condition as the surveyed site: the old half-built home's step is not told while the move picks sites.
+test("a half-built small home is not told while a mover's partner is online, unless it is the move's own; a mover with it is told no surveyed site", async () => {
+  const bruno = (x: number, partnerOnline = true) => ({ partner: "Bruno", door: { x, y: 64, z: 2 }, partnerOnline, dimension: "overworld" });
+  for (const [name, move, told] of [
+    ["no move", null, true],
+    ["the partner away", bruno(200, false), true],
+    ["moving", bruno(200), false],
+    ["moving, the half-built home is the move's own", bruno(21), true],
+  ] as const) {
+    const { runtime, memory, source, snapshot } = rig([]);
+    runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? [[0, 0, 64, 0, 0, 0, 8, 8]] : []);
+    memory.building.unfinished = { kind: "small europe home", template: "small-home-europe", site: { door: DOOR, facing: "north" }, part: 1, owner: memory.username, dimension: "overworld" };
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => move };
+    const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
+    const text = needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.equal(HALF_BUILT.test(text), told, `${name}: ${text}`);
+    // A mover told nothing of the old home is offered a new one, with no site: its build picks one beside the partner.
+    if (!told) assert.match(text, /full blocks a small home takes/u, `${name}: ${text}`);
+    if (!told) assert.doesNotMatch(text, /"x":/u, `${name}: ${text}`);
+  }
+});
+
+// Join review B4: a site surveyed round the bot has nothing to do with the partner it agreed to move beside.
+test("a mover with no house is told no surveyed site while the partner is online: its build picks the site beside them", async () => {
+  for (const [partnerOnline, sited] of [[true, false], [false, true]] as const) {
+    const { runtime, source, snapshot } = rig([]);
+    runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? [[0, 0, 64, 0, 0, 0, 8, 8]] : []);
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => ({ partner: "Bruno", door: null, partnerOnline }) };
+    const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
+    const text = needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.match(text, /a small home takes|the 25 full blocks a small home takes/u, text);
+    assert.equal(/"x":/u.test(text), sited, `partner online ${partnerOnline}: ${text}`);
+    assert.doesNotMatch(text, /where you stand/u, "no site is not the same as no room here");
+  }
+});
+
+// Review S1's other site: the build keeps no distance from the partner, so the hint must not keep it either.
+test("a mover with no house whose partner is away is told the sites beside their land, and no walk away from it", async () => {
+  for (const moving of [true, false]) {
+    const { runtime, memory, source, snapshot } = rig([]);
+    runtime.queryBotData = async (sql) => (sql.includes("frontier_chunk_ground") ? [[0, 0, 64, 0, 0, 0, 8, 8]] : []);
+    runtime.seedLand({ home: { x: 40, y: 64, z: 0 }, owner: "Bruno", seen: true });
+    memory.areas.push(...runtime.areas);
+    const village = { opportunityFacts: () => undefined, coveredWork: () => new Set<never>(), agreedWork: () => null, pendingMove: () => (moving ? { partner: "Bruno", door: null, partnerOnline: false } : null) };
+    const { needs } = await caringFor({ ...source, village }, { ...snapshot, inventory: [{ name: "dirt", count: 30 }] }, 1);
+    const text = needs.find((need) => need.kind === "home")?.text ?? "";
+    assert.equal(/"x":8,"y":64,"z":5/u.test(text), moving, `moving ${moving}: ${text}`);
+    assert.equal(/walk away from it to build/u.test(text), !moving, `moving ${moving}: ${text}`);
+  }
+});
+
 test("the no-house hint shows with no own home and is absent once an older normal house is the home (spec 2026-12-24-small-homes D2)", async () => {
   const noHome = rig([]);
   const shown = await caringFor(noHome.source, noHome.snapshot, 1);

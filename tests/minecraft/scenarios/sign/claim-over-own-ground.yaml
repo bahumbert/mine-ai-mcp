@@ -1,0 +1,64 @@
+template: ../../templates/flat-single-action.yaml
+name: claim-over-own-ground
+tags: [regression]
+description: >-
+  A neighbour's sign claim never locks a bot out of its own ground (review 2026-12-28 zones-build-runtime B1). The actor
+  protects its own home plot (21 x 21, x -10 to 10); then a sign naming Tom appears beside an open door 14 blocks east, so
+  Tom's claim is an area 9 blocks each way round the sign (x 6 to 24) and Tom's 21 x 21 plot does not fit: the claim's box
+  is stored. On its own ground under that box (x 6 to 10) the actor digs, places a block and builds; east of its plot the
+  dig and the build are still refused, naming Tom. Red without the repair: the first dig on own ground is refused,
+  naming Tom.
+
+# The flat floor is the grass layer at -61. The sign is not set up: it appears after the actor's own plot is stored, as a
+# claim stored before it would refuse the plot.
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -12 -60 -14 28 -45 14 air"
+  - "fill -12 -63 -14 28 -62 14 dirt"
+  - "fill -12 -61 -14 28 -61 14 grass_block"
+
+setup:
+  - "setblock 14 -60 0 oak_door[facing=north,half=lower]"
+  - "setblock 14 -59 0 oak_door[facing=north,half=upper]"
+
+players:
+  - name: Actor
+    op: true # the driver places Tom's sign by the server's /setblock sent as chat: a chat command needs op.
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: dirt, count: 4 }
+      - { item: cobblestone, count: 8 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/signs.ts]
+
+params:
+  steps:
+    - { call: protect_region, input: { plot: { kind: home, center: { x: 0, y: -60, z: 0 } }, label: "own house", reason: "The actor's own house." } }
+    - { set: { x: 15, y: -60, z: -1 }, block: "oak_sign[rotation=8]{front_text:{messages:['\"Tom\"','\"house\"','\"\"','\"\"']}}" }
+    - { check: seenRow, owner: Tom }
+    # Stand on own ground, within reach of the cells below. A walk's target is a block: navigate takes whole numbers only.
+    - { call: navigate, input: { x: 10, y: -60, z: 1, range: 0 } }
+    # Own ground under Tom's claim box: a dig, a placement and a build_structure succeed.
+    - { call: raw_action, input: { operation: dig, x: 8, y: -61, z: 0 } }
+    - { call: raw_action, input: { operation: place, block_name: dirt, x: 9, y: -61, z: -1, face: up } }
+    - { call: build_structure, input: { blocks: [{ x: 8, y: -60, z: 3, block_name: cobblestone }, { x: 9, y: -60, z: 3, block_name: cobblestone }] } }
+    # East of the own plot the claim still holds: the next dig and build are refused, naming Tom.
+    - { call: navigate, input: { x: 10, y: -60, z: 1, range: 0 } }
+    - { call: raw_action, input: { operation: dig, x: 13, y: -61, z: 1 }, expect: { status: failed, errorContains: Tom } }
+    - { call: build_structure, input: { blocks: [{ x: 12, y: -60, z: 3, block_name: cobblestone }] }, expect: { status: failed, errorContains: Tom } }
+
+goal:
+  kind: all
+  # Not measured on a server yet; zone-stranger's bound.
+  timeout: 240
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blockAt, block: air, pos: [8, -61, 0] }
+    - { kind: blockAt, block: dirt, pos: [9, -60, -1] }
+    - { kind: blockAt, block: cobblestone, pos: [8, -60, 3] }
+    - { kind: blockAt, block: cobblestone, pos: [9, -60, 3] }
+    - { kind: blockAt, block: grass_block, pos: [13, -61, 1] }
+    - { kind: blockAt, block: air, pos: [12, -60, 3] }

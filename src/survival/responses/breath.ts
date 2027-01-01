@@ -5,6 +5,7 @@ import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.j
 import { swimCellsOf } from "../../navigation/world/swimming.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
 import { airSupplyPoints, FULL_AIR_POINTS, isInWater } from "../perception/body.js";
 import { routeVerticalControls, swimmingRoof } from "../positioning/swim-escape.js";
@@ -22,7 +23,8 @@ const DROWNING_DAMAGE = 2;
 
 /**
  * What became of the roof over a drowning swimmer in one surfacing: none to dig, dug, too slow to start, or inside another
- * owner's protected region (ADR-012: not dug; the stalled ways are tried again, as after a slow roof).
+ * owner's protected region or a block another owner guards (`guardedBreak`: a chest, sign, door or its sign's block) (ADR-012:
+ * not dug; the stalled ways are tried again, as after a slow roof).
  */
 export type RoofDig = "none" | "dug" | "too_slow" | "refused";
 
@@ -143,7 +145,7 @@ function roofToDig(bot: Bot, roof: Roof): Roof {
     const ceiling = bot.blockAt(new Vec3(column.x + side.x, roof.position.y, column.z + side.z));
     if (ceiling === null || !solid(ceiling) || !ceiling.diggable) continue;
     const { x, y, z } = ceiling.position;
-    if (waterAt(x, y - 1, z) !== "water" || foreignRegionAt(bot, ceiling.position) !== null) continue;
+    if (waterAt(x, y - 1, z) !== "water" || foreignRegionAt(bot, ceiling.position) !== null || guardedBreak(bot, ceiling.position) !== null) continue;
     if (!digLetsLavaIn(bot, ceiling.position) && roofDigFits(bot, ceiling, selectHarvestTool(bot, ceiling)?.type ?? null)) return ceiling;
   }
   return roof;
@@ -155,7 +157,7 @@ function roofToDig(bot: Bot, roof: Roof): Roof {
  * server or Mineflayer refused or that `stop` cut: the loop yields a tick and looks again.
  */
 async function digRoof(bot: Bot, roof: Roof, stop: AbortSignal): Promise<"dug" | "too_slow" | "refused" | "failed"> {
-  if (foreignRegionAt(bot, roof.position) !== null) return "refused";
+  if (foreignRegionAt(bot, roof.position) !== null || guardedBreak(bot, roof.position) !== null) return "refused";
   const tool = selectHarvestTool(bot, roof);
   if (!roofDigFits(bot, roof, tool?.type ?? null)) return "too_slow";
   let digging = false;

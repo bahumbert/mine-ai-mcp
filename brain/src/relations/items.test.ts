@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { billShortfall, carriedOf, freeStacks, holdsBack, noSpareFact, spareCounter, heldCounts, heldKinds, heldTotal, owedSentence, owedUsed, sideText, spareFor } from "./items.ts";
+import { billShortfall, carriedOf, freeStacks, holdsBack, noSpareFact, spareCounter, spareEntry, heldCounts, heldKinds, heldTotal, owedSentence, owedUsed, sideText, spareFor } from "./items.ts";
 
 test("sideText lists count and item per entry, empty for no entry", () => {
   assert.equal(sideText([{ item: "oak_log", count: 2 }, { item: "iron_ingot", count: 1 }]), "2 oak_log, 1 iron_ingot");
@@ -25,6 +25,15 @@ test("spareFor keeps what is owed to every trade except the partner's", () => {
   assert.equal(spareFor(1, owedTables, "crafting_table", "Bruno"), 0, "never below zero");
   assert.equal(spareFor(9, owedTables, "dirt"), 9);
   assert.equal(spareFor(9, [], "crafting_table"), 9);
+});
+
+test("spareEntry cuts an entry to the spare, says what is kept with the verb, and leaves an entry nothing owes as it is", () => {
+  const owedLogs = [{ item: "oak_log", count: 5, partner: "Ayla", tradeId: "t1" }];
+  assert.deepEqual(spareEntry(owedLogs, bag(["oak_log", 8]), { item: "oak_log" }, "store"), { entry: { item: "oak_log", count: 3 }, kept: "kept 5 oak_log: you owe 5 oak_log to Ayla (trade): you can store 3" });
+  assert.deepEqual(spareEntry(owedLogs, bag(["oak_log", 8]), { item: "oak_log", count: 8 }, "drop"), { entry: { item: "oak_log", count: 3 }, kept: "kept 5 oak_log: you owe 5 oak_log to Ayla (trade): you can drop 3" });
+  assert.deepEqual(spareEntry(owedLogs, bag(["oak_log", 8]), { item: "oak_log", count: 2 }, "store"), { entry: { item: "oak_log", count: 2 }, kept: null }, "a count within the spare is kept as asked");
+  assert.deepEqual(spareEntry(owedLogs, bag(["oak_log", 5]), { item: "oak_log" }, "store"), { entry: null, kept: "kept 5 oak_log: you owe 5 oak_log to Ayla (trade): you can store 0" }, "all carried owed: nothing of it may go");
+  assert.deepEqual(spareEntry(owedLogs, bag(["dirt", 9]), { item: "dirt" }, "store"), { entry: { item: "dirt" }, kept: null });
 });
 
 test("owedSentence names each trade that holds the item back, the partner's own left out", () => {

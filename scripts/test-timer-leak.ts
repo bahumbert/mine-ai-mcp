@@ -1,17 +1,19 @@
 /**
- * Fails the test that leaves a ref'd real timer of the test limit or more pending, and names the line that made it.
+ * Fails the test that leaves a real timer of the test limit or more pending, ref'd or unref'd, and names the line that made it.
  *
- * Why: a ref'd real timer keeps the event loop awake after its test. Bun then idles the next fake-clock test until the
- * timer fires, so a 240 s timer made by one scheduler-rig test stalled `animal-pen-observer.test.ts` for 230 s (plan
+ * Why: a ref'd real timer keeps the event loop awake after its test, and Bun then idles the next fake-clock test until it
+ * fires: a 240 s timer made by one scheduler-rig test stalled `animal-pen-observer.test.ts` for 230 s (plan
  * 2026-12-14-animal-farm-pen-a3, analysis `reports/2026-12-19-pen-doorway-full-suite-analysis.md`; measured on Bun 1.4.2:
- * a ref'd 12 s timer held a fake-clock test 11.5 s, an unref'd one 0.18 s). A leak like that was silent until the test
- * that followed it was slow. This file makes it red at once, in the test that leaked it.
+ * a ref'd 12 s timer held a fake-clock test 11.5 s, an unref'd one 0.18 s). An unref'd timer does not idle Bun, but it still
+ * fires later, inside another test: its callback runs a `setTimeout` that the next test's mocked clock counts (plan
+ * 2026-12-25-timers-left-behind, the `bedtime-loop` red). So either kind is a leak, and this file makes it red at once, in the
+ * test that leaked it.
  *
  * How: it replaces the global `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` once at load (a `setTimeout`
  * or `setInterval` call goes to the real one). A timer whose delay is the test limit (`DEFAULT_TEST_TIMEOUT_MS`) or
  * more is recorded with its delay and its creation site (`file:line`, the first stack frame outside this file). A
- * timeout that fires, or a clear, removes its record. An `afterEach` throws one `Error` when a recorded timer still has
- * `hasRef()`, naming each one's delay, site and consequence, then forgets all records, so one leak fails one test.
+ * timeout that fires, or a clear, removes its record. An `afterEach` throws one `Error` when a recorded timer is still
+ * pending, naming each one's delay, site and consequence, then forgets all records, so one leak fails one test.
  * It runs after a test's own `afterEach`, `t.after` and `finally`, so a timer they clear is not reported.
  *
  * No baseline: a timer armed at module level or in `beforeAll` is reported at the first test's end. A timer made while a
@@ -82,17 +84,13 @@ function trackingClearer(real: RealTimerFunction): typeof clearTimeout {
   } as unknown as typeof clearTimeout;
 }
 
-function stillRef(handle: unknown): boolean {
-  return typeof (handle as { hasRef?: unknown } | null)?.hasRef === "function" && (handle as { hasRef(): boolean }).hasRef();
-}
-
 globalThis.setTimeout = trackingSetter(realSetTimeout, false, realClearTimeout);
 globalThis.setInterval = trackingSetter(realSetInterval, true, realClearInterval) as typeof setInterval;
 globalThis.clearTimeout = trackingClearer(realClearTimeout);
 globalThis.clearInterval = trackingClearer(realClearInterval) as typeof clearInterval;
 
 afterEach(() => {
-  const leaks = [...pending].filter(([handle]) => stillRef(handle)).map(([, timer]) => timer);
+  const leaks = [...pending.values()];
   pending.clear();
   if (leaks.length === 0) return;
   for (const leak of leaks) leak.release();
@@ -100,7 +98,7 @@ afterEach(() => {
     leaks
       .map(
         (timer) =>
-          `a real timer of ${timer.delayMs} ms made at ${timer.site} is still pending and keeps the event loop awake: Bun idles a later fake-clock test until it fires (plan 2026-12-14-animal-farm-pen-a3); clear it, unref it, or end what started it`,
+          `a real timer of ${timer.delayMs} ms made at ${timer.site} is still pending after its test: a ref'd one idles Bun before a later fake-clock test, and either kind later fires inside another test; clear it or end what started it (plans 2026-12-14-animal-farm-pen-a3, 2026-12-25-timers-left-behind)`,
       )
       .join("\n"),
   );

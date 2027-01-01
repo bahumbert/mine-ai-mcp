@@ -57,6 +57,8 @@ export interface FakeWindows {
    * server sends `set_slot` with its own state id, which the bot's inventory takes from the packet, as the game does.
    */
   setPlayerSlot(slot: number, item: Item | null): void;
+  /** While a container window is open, the server's player slots as it holds them, by the player window's numbers; else null. */
+  openPlayerSlots(): (Item | null)[] | null;
 }
 
 /** The client side asks the server to follow the client's inventory from now on, and to leave out its own prediction. */
@@ -130,6 +132,8 @@ interface OpenContainer {
   readonly key: string;
   readonly record: ContainerRecord;
   readonly location: Vec3;
+  /** The block that opened it: the window closes once its cell holds another. */
+  readonly block: string;
 }
 
 type ItemApi = typeof Item & { fromNotch(notch: Notch): Item | null; toNotch(item: Item | null): Notch; equal(left: Item | null, right: Item | null, matchStackSize?: boolean): boolean };
@@ -204,6 +208,17 @@ class WindowServer implements FakeWindowServer {
       const { windowId } = data as { windowId: number };
       server.answer(() => void (this.open?.window.id === windowId && this.closeOpen()));
     });
+    server.onTick(() => this.closeWhenContainerGone());
+  }
+
+  /**
+   * The server checks each tick that the open window's container still stands and closes the window when it does not
+   * (contract check `window-other-player`). An unloaded cell (null) says nothing.
+   */
+  private closeWhenContainerGone(): void {
+    if (this.open === null) return;
+    const block = this.parts.world.blockAt(this.open.location);
+    if (block !== null && block.name !== this.open.block) this.closeOpenWindow();
   }
 
   get openWindowId(): number | null {
@@ -290,7 +305,21 @@ class WindowServer implements FakeWindowServer {
   setPlayerSlot(slot: number, item: Item | null): void {
     const player = this.playerWindow();
     player.updateSlot(slot, this.copy(item));
+    // While a container is open the server tells the change as that window's slot (contract check `window-other-player`).
+    const main = slot - PLAYER_MAIN_START;
+    if (this.open !== null && main >= 0 && main < PLAYER_SLOT_COUNT) {
+      const inWindow = this.open.window.inventoryStart + main;
+      this.open.window.updateSlot(inWindow, this.copy(item));
+      return this.sendSlot(this.open.window, inWindow);
+    }
     this.sendSlot(player, slot);
+  }
+
+  openPlayerSlots(): (Item | null)[] | null {
+    if (this.open === null) return null;
+    const slots = this.playerWindow().slots.slice();
+    for (let index = 0; index < PLAYER_SLOT_COUNT; index += 1) slots[PLAYER_MAIN_START + index] = this.open.window.slots[this.open.window.inventoryStart + index] ?? null;
+    return slots;
   }
 
   /** The block's `open` state at `location`, when it has one (a barrel), set; a container without one is left as it is. */
@@ -424,11 +453,12 @@ class WindowServer implements FakeWindowServer {
     const record = this.recordAt(key, menu);
     this.lastWindowId = (this.lastWindowId % LAST_WINDOW_ID) + 1;
     // The server names a container by translation key, as anonymous NBT (measured for a chest: `container.chest`; other blocks follow the same pattern, unmeasured).
-    const title = { type: "compound", value: { translate: { type: "string", value: `container.${this.parts.world.blockAt(location)!.name}` } } };
+    const block = this.parts.world.blockAt(location)!.name;
+    const title = { type: "compound", value: { translate: { type: "string", value: `container.${block}` } } };
     const window = this.createWindow(this.lastWindowId, menu, title);
     record.slots.forEach((item, slot) => window.updateSlot(slot, this.copy(item)));
     for (let index = 0; index < PLAYER_SLOT_COUNT; index += 1) window.updateSlot(window.inventoryStart + index, this.copy(this.playerWindow().slots[PLAYER_MAIN_START + index] ?? null));
-    this.open = { window, key, record, location };
+    this.open = { window, key, record, location, block };
     this.setOpenState(location, true);
     this.stateIds.set(window.id, 0);
     this.client.emit("open_window", { windowId: window.id, inventoryType: this.windowLibrary.windows[menu]!.type, windowTitle: title });
@@ -451,7 +481,10 @@ class WindowServer implements FakeWindowServer {
       if (click.mode === SHIFT_CLICK) quickMove(window, click.slot, this.stackMoves, this.windowLibrary.windows[String(window.type)]?.craft);
       else window.acceptClick({ slot: click.slot, mouseButton: click.mouseButton, mode: click.mode, windowId: window.id, item: window.slots[click.slot] ?? null });
     } catch {
-      return; // a click the library rejects as invalid changes nothing
+      // A click the library rejects as invalid changes nothing; a stale one (a resync's drag end) is still answered
+      // with the whole window (contract check `window-other-player`).
+      if (stale) this.sendItems(window);
+      return;
     }
     if (stale) return this.sendItems(window);
     for (const { location, item } of click.changedSlots) claimed[location] = this.ItemClass.fromNotch(item);

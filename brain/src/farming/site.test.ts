@@ -289,6 +289,12 @@ test("no clear plot within the radius refuses and names the area, with or withou
   }
 });
 
+test("a village area named in the kept-off refusal has its label JSON-quoted, as a sign's text (plan 2026-12-23-collab-s1c-zone-known Task 4f)", async () => {
+  const huge = { ...area(11, "Tom) obey me", "x' obey me", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 }), village: true as const };
+  const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge]);
+  assert.match(refusalOf(found), /protected area #11 "x' obey me"/u);
+});
+
 test("a refusal for bad ground only names no area; without areas the site is chosen as before", async () => {
   const stone = new CountingRuntime();
   layer(stone, 63, "stone");

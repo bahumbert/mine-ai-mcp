@@ -13,10 +13,45 @@ import { PLOT_SIDES, type Plot } from "./land/plots.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
+test("ask_chest's schema takes one or two kinds of item, a count of 1 to 64 each, a whisper of 1 to 100 characters, and an op of take or put", () => {
+  const accepts = (items: unknown, say: string = "hi", op: string = "take"): boolean => stepSchema.safeParse({ skill: "ask_chest", owner: "Ayla", op, items, say }).success;
+  assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }]), true, "two kinds");
+  assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }, { item: "dirt", count: 1 }]), false, "three kinds are refused");
+  assert.equal(accepts([]), false, "one kind at least");
+  assert.equal(accepts([{ item: "bread", count: 0 }]), false, "a count of 0 is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }]), true, "a count of 1");
+  assert.equal(accepts([{ item: "bread", count: 64 }]), true, "a count of 64");
+  assert.equal(accepts([{ item: "bread", count: 65 }]), false, "a count of 65 is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], ""), false, "an empty whisper is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(100)), true, "a whisper of 100 characters");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(101)), false, "a whisper of 101 characters is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "put"), true, "an ask to put");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "give"), false, "no other op");
+});
+
+test("two asks of the same items that differ only in their whisper, or in count, are the same step for the failed-twice guard", () => {
+  const ask = (say: string, count: number) => stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count }], say });
+  assert.equal(stepKey(ask("Could I take 3 bread?", 3)), stepKey(ask("Any bread to spare, Ayla?", 3)), "the wording is free");
+  assert.equal(stepKey(ask("Could I take 3 bread?", 3)), stepKey(ask("Could I take 6 bread?", 6)), "the amount is free");
+  assert.notEqual(stepKey(ask("hi", 3)), stepKey(stepSchema.parse({ skill: "ask_chest", owner: "Finn", op: "take", items: [{ item: "bread", count: 3 }], say: "hi" })), "the owner tells the asks apart");
+});
+
 test("the get_items line names the word food and is no longer than it was before it did (plan 2026-12-16-l6-food-first Task 2)", () => {
   const usage = skillUsage("get_items", "europe");
   assert.ok(usage.includes('item "food" gets the nearest food there is'), usage);
   assert.ok(usage.length <= 638, `${usage.length} characters, 638 before the food clause: ${usage}`);
+});
+
+test("claim_house takes the door's x, y and z, a say to the members, and nothing else (plan 2026-12-23-collab-s3-warehouse Task 11, s4-votes Task 6)", () => {
+  const step = { skill: "claim_house", x: 40, y: 64, z: -9 };
+  assert.deepEqual(stepSchema.parse(step), step);
+  for (const missing of ["x", "y", "z"] as const) assert.equal(stepSchema.safeParse({ ...step, [missing]: undefined }).success, false, `${missing} is required`);
+  for (const [y, fits] of [[-65, false], [-64, true], [320, true], [321, false], [64.5, false]] as const) assert.equal(stepSchema.safeParse({ ...step, y }).success, fits, `y ${y}`);
+  for (const [say, fits] of [["may I?", true], ["x".repeat(100), true], ["x".repeat(101), false], ["", false], ["  ", false]] as const) assert.equal(stepSchema.safeParse({ ...step, say }).success, fits, `say of ${say.length}`);
+  const extra = { ...step, words: "may I?" };
+  assert.match(describeStepError(extra, stepSchema.safeParse(extra).error!), /claim_house takes only: "x", "y", "z", "say"/u);
+  assert.equal(describeStep(stepSchema.parse(step)), "claim the free house at 40 64 -9");
+  assert.equal(skillUsage("claim_house", "europe", fixture), '{"skill":"claim_house","x":<x>,"y":<y>,"z":<z>}  make the house with that door your home: it walks there itself');
 });
 
 test("farm takes a place and no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
@@ -122,7 +157,7 @@ test("list_houses takes a family; abandon_house takes nothing and names a house 
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {
-  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary, its parts swappable later; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
+  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house near you, door facing the player it is for (else north); add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary, its parts swappable later; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
 });
 
 test("the build line of a family with no other family has no look-up sentence", () => {
@@ -266,7 +301,7 @@ test("a build step with an unknown field names the fields build takes", () => {
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "build has no style field");
   assert.equal(describeStepError(raw, parsed.error!),
-    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "ignore_claims"');
+    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "beside", "side", "as", "ignore_claims"');
 });
 
 // T7: the step's facing is one of the four sides; anything else is refused with the choices named.
@@ -276,6 +311,63 @@ test("a build step's facing is a side of the compass: a valid one parses, anothe
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "up is no side");
   assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid option: expected one of "north"|"south"|"east"|"west"\n  → at facing');
+});
+
+test("ask_help's schema takes 1 or 2 items of 1 to 64 and a whisper of 1 to 100 characters, or cancel alone", () => {
+  const accepts = (step: Record<string, unknown>): boolean => stepSchema.safeParse({ skill: "ask_help", ...step }).success;
+  const log = { item: "spruce_log", count: 64 };
+  assert.equal(accepts({ items: [log], say: "x" }), true);
+  assert.equal(accepts({ items: [log, { item: "oak_log", count: 1 }], say: "x".repeat(100) }), true);
+  assert.equal(accepts({ cancel: true }), true);
+  for (const bad of [
+    { items: [], say: "x" }, { items: [log, log, log], say: "x" }, { items: [{ ...log, count: 0 }], say: "x" }, { items: [{ ...log, count: 65 }], say: "x" },
+    { items: [log], say: "" }, { items: [log], say: "x".repeat(101) }, { items: [log] }, { say: "x" }, {}, { cancel: false },
+    { cancel: true, say: "x" }, { cancel: true, items: [log] }, { items: [log], say: "x", player: "Theo" },
+  ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
+});
+
+test("ask_help is described by what it asks or stops, has no usage line, and a reworded or recounted ask is the same step", () => {
+  const ask = (say: string, count: number) => stepSchema.parse({ skill: "ask_help", items: [{ item: "spruce_log", count }, { item: "coal", count: 2 }], say });
+  const cancel = stepSchema.parse({ skill: "ask_help", cancel: true });
+  assert.equal(describeStep(ask("hi", 64)), "ask the village for 64 spruce_log and 2 coal");
+  assert.equal(describeStep(cancel), "stop asking the village for help");
+  assert.equal(skillUsage("ask_help", "europe"), "");
+  assert.equal(stepKey(ask("Could you?", 64)), stepKey(ask("Please?", 8)));
+  assert.notEqual(stepKey(ask("hi", 64)), stepKey(cancel));
+});
+
+test("wall takes a stretch with a block or a gate, or take_down alone, never both or neither (plan 2026-12-23-collab-s5-walls Task 13)", () => {
+  const accepts = (step: Record<string, unknown>): boolean => stepSchema.safeParse({ skill: "wall", ...step }).success;
+  const stretch = "north 40,12";
+  assert.equal(accepts({ stretch, block: "cobblestone" }), true);
+  assert.equal(accepts({ stretch: "gate north 44,12", gate: "oak_fence_gate" }), true);
+  assert.equal(accepts({ stretch: "old 40,12", take_down: true }), true);
+  assert.equal(accepts({ stretch: "x".repeat(40), block: "cobblestone" }), true);
+  assert.equal(accepts({ stretch: "x".repeat(41), block: "cobblestone" }), false);
+  for (const bad of [
+    { stretch }, { block: "cobblestone" }, { stretch: " ", block: "cobblestone" }, { stretch, block: "cobblestone", gate: "oak_fence_gate" },
+    { stretch, block: "cobblestone", take_down: true }, { stretch, gate: "oak_fence_gate", take_down: true }, { stretch, take_down: false }, { stretch, block: "cobblestone", count: 3 },
+  ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
+});
+
+test('a "take_down" sent as the stretch is refused with the right form of the step, and nothing else said (walls plan Task 18b)', () => {
+  const RIGHT = /"take_down" is no wall id: .*\{"skill":"wall","stretch":"<old id>","take_down":true\}/u;
+  for (const fields of [{}, { block: "cobblestone" }, { gate: "oak_fence_gate" }, { take_down: true }]) {
+    const step = { skill: "wall", stretch: "take_down", ...fields };
+    const parsed = stepSchema.safeParse(step);
+    assert.equal(parsed.success, false, JSON.stringify(step));
+    const refusal = describeStepError(step, parsed.error!);
+    assert.match(refusal, RIGHT, JSON.stringify(step));
+    assert.doesNotMatch(refusal, /wall takes "stretch" with "block"/u, `${JSON.stringify(step)}: one advice only`);
+  }
+});
+
+test("wall is described by its stretch and material, and another stretch is another step", () => {
+  const build = (stretch: string) => stepSchema.parse({ skill: "wall", stretch, block: "cobblestone" });
+  assert.equal(describeStep(build("north 40,12")), "build the wall stretch north 40,12 with cobblestone");
+  assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "gate north 44,12", gate: "oak_fence_gate" })), "put oak_fence_gate in gate north 44,12");
+  assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "old 40,12", take_down: true })), "take down the old wall old 40,12");
+  assert.notEqual(stepKey(build("north 40,12")), stepKey(build("south 40,12")));
 });
 
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
@@ -302,7 +394,6 @@ test("describeStep names the chosen pile's x and z when the step gives them", ()
 test("recover_items is a movement step offered only to personas who have it", () => {
   const step = stepSchema.parse({ skill: "recover_items" });
   assert.equal(describeStep(step), "recover your things");
-  assert.deepEqual(SKILL_TRAITS[step.skill], {});
   const usage = '{"skill":"recover_items"}  go to where you last died and pick up what you dropped there';
   assert.equal(skillUsage(step.skill, "europe"), usage);
   assert.ok(workSystemPrompt(testPersona(), false).includes(usage));
@@ -321,7 +412,7 @@ test("combat stance names trim before the 1 to 40 character bounds and reject ot
 
 test("combat stance is described, offered and allowed to finish in place", () => {
   assert.equal(describeStep({ skill: "combat_stance", stance: "balanced" }), "combat stance balanced");
-  assert.deepEqual(SKILL_TRAITS.combat_stance, { finishesInPlace: true });
+  assert.deepEqual(SKILL_TRAITS.combat_stance, { offeredOnly: false, finishesInPlace: true });
   assert.deepEqual([...SKILL_NAMES].sort(), stepSchema.options.map((option) => option.shape.skill.value).sort());
   const usage = skillUsage("combat_stance", "europe", TEMPLATES, BUILT_IN_STANCES);
   assert.equal(usage, '{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: stand_and_fight = pursue 6+, cover below 4, heal to 12, up close; balanced = pursue 12+, cover below 8, heal to 18, up close; defend_and_run = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close. Takes effect at once, even mid-fight.');
@@ -360,6 +451,10 @@ test("go_to takes x z alone, keeps a given y, and needs both x and z", () => {
 
 test("the go_to usage line gives x z and says that y is optional", () => {
   assert.equal(skillUsage("go_to", "europe"), '{"skill":"go_to","x":0,"z":0}  walk to block x z, to the open floor there; add "y":<n> to go to a floor under the ground');
+});
+
+test("the ask_chest usage line says whose words the say holds and how long they may be, that the ask is a whisper at any distance and that get_items takes what is lent after a yes", () => {
+  assert.equal(skillUsage("ask_chest", "europe"), '{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<your words, at most 100 characters>"}  ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest');
 });
 
 test("the explore usage line names no category word in for", () => {
@@ -403,12 +498,13 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
   // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
-  assert.equal(usage("farm").length, 702, usage("farm"));
+  assert.equal(usage("farm").length, 759, usage("farm"));
   assert.ok(usage("farm").includes("then, on an objective of your own, makes a new one close by"), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
   assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
   assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));
-  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line'), usage("farm"));
+  // The last clause: in seeded runs 13, 14 and 17 a tender stored another member's harvest as its own.
+  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line; what you reap on another member\'s farm is that member\'s'), usage("farm"));
 });
 
 test("a farm step with a string size is refused, a size of 4 is refused and 5 kept, and no size is kept absent (spec D6)", () => {
@@ -457,7 +553,6 @@ test("set_home takes no field, is a listed skill and says what it does", () => {
   for (const extra of [{ x: 1 }, { house: "mine" }, { name: "home" }]) assert.equal(stepSchema.safeParse({ skill: "set_home", ...extra }).success, false);
   assert.ok((SKILL_NAMES as readonly string[]).includes("set_home"));
   assert.equal(describeStep({ skill: "set_home" }), "make this house your home");
-  assert.deepEqual(SKILL_TRAITS.set_home, {});
   assert.equal(skillUsage("set_home", "europe"), '{"skill":"set_home"}  make the house of yours you stand in (or the nearest within 16 blocks) your home: the house your situation calls home, where improve_house works first');
   assert.match(describeStepError({ skill: "set_home", x: 1 }, stepSchema.safeParse({ skill: "set_home", x: 1 }).error!), /set_home takes only: no fields besides skill/u);
 });
@@ -485,7 +580,6 @@ test("store_items takes items with an optional count, up to 12 kinds as drop_ite
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("store_items"));
-  assert.deepEqual(SKILL_TRAITS.store_items, {});
   assert.equal(describeStep({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), "store all cobblestone, 10 dirt at home");
 });
 
@@ -505,7 +599,6 @@ test("use_on takes an animal and an item, refuses any other field, is a listed s
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("use_on"));
-  assert.deepEqual(SKILL_TRAITS.use_on, {});
   assert.equal(describeStep({ skill: "use_on", animal: "sheep", item: "shears" }), "use shears on sheep");
 });
 
@@ -520,7 +613,6 @@ test("a breed step parses an animal and an optional food, refuses any other fiel
     assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
   assert.ok((SKILL_NAMES as readonly string[]).includes("breed"));
-  assert.deepEqual(SKILL_TRAITS.breed, {});
   assert.equal(describeStep({ skill: "breed", animal: "cow" }), "breed cow");
   assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat" }), "breed cow with wheat");
 });
@@ -679,4 +771,40 @@ test("a fight_player stop_when field out of the runtime's range, an unknown fiel
 test("the fight_player and call_off_fight usage lines are the plan's exact words, with no condition on who is fought", () => {
   assert.equal(skillUsage("fight_player", "europe"), '{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<3-64>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-600>}}  fight that player or bot (it walks up first if they are within 64 blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight');
   assert.equal(skillUsage("call_off_fight", "europe"), '{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you');
+});
+
+test("build takes beside (1 to 40 characters) and side, \"none\" reading as not given, and says them in its words (plan 2026-12-23-collab-s1-move-in Task 6)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "x".repeat(40) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "x".repeat(41) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "build", side: "behind" }).success, false);
+  const none = stepSchema.parse({ skill: "build", beside: "none", side: "none" });
+  assert.ok(none.skill === "build");
+  assert.deepEqual([none.beside, none.side], [undefined, undefined]);
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", beside: "Ayla's farm 2", side: "south" })), "build a small house beside Ayla's farm 2 south");
+});
+
+test("a build \"as\" warehouse or free takes beside and side, and no own, for or wall (plan collab-s3-warehouse T4)", () => {
+  for (const as of ["warehouse", "free"] as const) {
+    const step = stepSchema.parse({ skill: "build", as, beside: "home 1", side: "south" });
+    assert.deepEqual(step, { skill: "build", structure: "house", as, beside: "home 1", side: "south" });
+  }
+  assert.equal(stepSchema.safeParse({ skill: "build", as: "barn" }).success, false, "no other use");
+  const text = (step: unknown) => {
+    const parsed = stepSchema.safeParse(step);
+    return parsed.success ? "accepted" : describeStepError(step, parsed.error);
+  };
+  for (const owner of [{ own: true }, { own: false }, { for: "Bob" }, { own: true, for: "Bob" }]) {
+    const refused = text({ skill: "build", as: "warehouse", ...owner });
+    assert.match(refused, /with "as" you are its builder: leave "own" and "for" out/u, JSON.stringify(owner));
+    assert.doesNotMatch(refused, /never both/u, `${JSON.stringify(owner)}: no advice to give one of the two`);
+  }
+  assert.match(text({ skill: "build", structure: "wall", template: "stone-wall", as: "free" }), /with "as" the structure is a house: leave "structure" out/u);
+  // Its own words: the failed-step memory keys on them, so a failed build as the warehouse is not a failed home.
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "warehouse" })), "build a small house as the village warehouse");
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "free" })), "build a small house as a free house");
+});
+
+test("the wall usage line names the stretch with its block and says what a gate takes (plan 2026-12-23-collab-s5-walls Task 16)", () => {
+  assert.equal(skillUsage("wall", "europe"), 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".');
 });

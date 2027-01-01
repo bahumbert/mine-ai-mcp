@@ -82,6 +82,16 @@ export class TradeBoard {
     return this.peers.has(name.toLowerCase());
   }
 
+  /** A character of this brain leaves the game: each proposal to it is declined ("left the game") and its proposer is told; its own proposals are dropped. A name not on the board does nothing. */
+  leave(name: string): void {
+    // Not guarded by isLocal: an offer posted under a name that already left still ends with its last leave.
+    for (const offer of [...this.offers.values()]) {
+      if (same(offer.partner, name)) this.decline(offer.id, offer.partner, "left the game");
+      else if (same(offer.proposer, name)) this.offers.delete(offer.id);
+    }
+    this.peers.delete(name.toLowerCase());
+  }
+
   postAsk(ask: BoardAsk): void {
     this.withdrawAsk(ask.from);
     this.asks.set(ask.from.toLowerCase(), ask);

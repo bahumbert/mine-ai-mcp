@@ -1,5 +1,6 @@
 // The farm skill line while the bot has no farm: the spec's shorter line, 488 characters, with the send-alone ending; the
 // line with a farm kept or a farm plot of its own is unchanged, 702 characters (plan 2026-12-27-fix-building-places Task 4).
+// Both end with whose a harvest on a member's farm is (57 characters, plan 2026-12-27-collab-live-finds Task 3).
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkInput } from "../mind.ts";
@@ -10,8 +11,8 @@ import { workSystemPrompt } from "../llm-mind.ts";
 import { offeredLines } from "../prompt-parts.ts";
 import { offeredSkillLines } from "../work-skill-lines.ts";
 
-const NO_FARM_LINE = `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; send it alone: the step finds the place beside your land, walks there and levels it; a place of your own choice goes in "beside" (home) and "side" (a direction from it)`;
-const FARM_LINE_LENGTH = 702;
+const NO_FARM_LINE = `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; send it alone: the step finds the place beside your land, walks there and levels it; a place of your own choice goes in "beside" (home) and "side" (a direction from it); what you reap on another member's farm is that member's`;
+const FARM_LINE_LENGTH = 702 + 57;
 
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const FARM: Position = { x: -17, y: 64, z: 0 };
@@ -48,7 +49,7 @@ const CASES: readonly { readonly name: string; readonly options: Parameters<type
 ];
 
 for (const { name, options, noFarm } of CASES) {
-  test(`the farm line offered and the work prompt, ${name}: ${noFarm ? 488 : 702} characters`, async () => {
+  test(`the farm line offered and the work prompt, ${name}: ${noFarm ? 488 : 702} characters and whose a member's harvest is`, async () => {
     const input = await workInput(options);
     const line = offeredSkillLines(input).get("farm");
     if (noFarm) assert.equal(line, NO_FARM_LINE);

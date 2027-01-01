@@ -11,11 +11,11 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { giveTo } from "../skills/give-item.ts";
 import { distanceBetween, findPlayer, GO_TO_RANGE, navigateInput } from "../skills/positions.ts";
 import { bodyTaken } from "../skills/step-outcome.ts";
-import { timeoutSignal } from "../wall-timers.ts";
+import { armTimeout } from "../wall-timers.ts";
 import { RETAKE_AFTER_MS } from "./gives.ts";
 import { carriedOf, heldTotal, holdsBack, sideText } from "./items.ts";
 import { fetchFromOwnChests } from "./own-chest-fetch.ts";
-import { type ChestOfPartner, type ChestResult, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
+import { type ChestOfPartner, type ChestResult, countUnanswered, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 import { walkToWaiter, type WalkToWaiter } from "./walk-to-waiter.ts";
 
@@ -168,8 +168,9 @@ async function withLastAction<T>(body: Body, run: () => Promise<T>): Promise<{ r
  */
 async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], back: GetBack, walksOn: boolean): Promise<SkillResult | null> {
   const { getBackMs } = back;
-  const timeout = timeoutSignal(getBackMs);
-  const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout]) };
+  // The timer is armed for the get-back only: it is cleared when this ends, whatever ended it.
+  using timeout = armTimeout(getBackMs);
+  const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout.signal]) };
   const asked = (of: readonly Short[]): ItemCount[] => of.map(({ item, lacking }) => ({ item, count: lacking }));
   const { value: fetched, last } = await withLastAction(context.body, async (): Promise<SkillResult | null> => {
     const held = await fetchFromOwnChests(bounded, partner, asked(short), walksOn);
@@ -181,9 +182,9 @@ async function getBackShort(context: SkillContext, partner: string, short: reado
   if (fetched === null) return null;
   const still = await shortOf(context, partner, short);
   if (still.length === 0) return null;
-  const said = timeout.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
+  const said = timeout.signal.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
   // The clock's own cut of the fetch is no reflex.
-  const cut = !timeout.aborted && last !== null && (bodyTaken(last) || last.code === "HOSTILE_CONTACT");
+  const cut = !timeout.signal.aborted && last !== null && (bodyTaken(last) || last.code === "HOSTILE_CONTACT");
   return { status: "failed", detail: `I no longer carry ${sideText(still)}; getting it back failed: ${said}`, reason: cut ? "body_taken" : "items_gone" };
 }
 
@@ -216,12 +217,19 @@ export function tellUnreachable(result: SkillResult, witness: PartnerWitness | u
   if (result.status === "failed" && result.reason === "recipient_unreachable") witness?.cannotReach();
 }
 
+/** `items` less what `covered` answers for each (asked once an item), the covered ones left out. */
+const less = (items: readonly ItemCount[], covered: (entry: ItemCount) => number): ItemCount[] =>
+  items.flatMap((entry) => {
+    const rest = entry.count - covered(entry);
+    return rest > 0 ? [{ item: entry.item, count: rest }] : [];
+  });
+
 /** Credits what the partner's record already shows received (an earlier toss it took after the wait) and returns what is still to give. */
 function claimShown(items: readonly ItemCount[], witness: PartnerWitness | undefined, credit: TakenCredit | undefined): ItemCount[] {
-  return items.flatMap(({ item, count }) => {
+  return less(items, ({ item, count }) => {
     const shown = Math.min(count, shownOf(witness, item));
     if (shown > 0) credit?.({ item, count: shown });
-    return count - shown > 0 ? [{ item, count: count - shown }] : [];
+    return shown;
   });
 }
 
@@ -293,6 +301,20 @@ async function walkOrChest(context: SkillContext, partner: string, witness: Part
 /** A give that did not go through: the stop that came while it finished is honoured now that the credit is written (no try counted). */
 const unlessStopped = (context: SkillContext, result: HandoffResult): HandoffResult => (context.signal.aborted ? { status: "stopped" } : result);
 
+/**
+ * What is still to give before a retake fetches or tosses, or how the give ends with nothing more to do: first what a
+ * deposit the server never answered did (until that is known nothing is given, or it could be given twice), then what the
+ * partner's record shows received since the last give ended.
+ */
+async function dueNow(context: SkillContext, partner: string, items: readonly ItemCount[], witness: PartnerWitness | undefined, credit: TakenCredit | undefined): Promise<ItemCount[] | HandoffResult> {
+  const earlier = witness?.chest === undefined ? [] : await countUnanswered(context, partner, witness.chest, credit);
+  if ("status" in earlier) return earlier;
+  const due = less(items, ({ item }) => earlier.find((entry) => entry.item === item)?.count ?? 0);
+  if (due.length === 0) return { status: "done", detail: `left ${sideText(items)} in ${partner}'s chest (the server confirms it now)` };
+  const left = claimShown(due, witness, credit);
+  return left.length === 0 ? { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` } : left;
+}
+
 /** What an end before the entry `at` of my side says of what was handed. */
 const nothingGiven = (at: number): string => `nothing ${at === 0 ? "" : "more "}given`;
 
@@ -354,9 +376,8 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   // From a toss to its credit (the drop under a situation's stop, the pick-back, the wait for their record) a stop waits: nothing is given twice.
   const toss: SkillContext = { ...context, signal: finishing };
   const dropSignal = dropCut(context.signal, finishing);
-  // Before a retake fetches or tosses: what the partner's record shows received since the last give ended is not given twice.
-  const left = claimShown(items, witness, credit);
-  if (left.length === 0) return { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` };
+  const left = await dueNow(context, partner, items, witness, credit);
+  if (!Array.isArray(left)) return left;
   const short = await shortOf(context, partner, left);
   if (short.length > 0) {
     // Not before the first look: a give that is not short never fetches. Once only, and only while the trade is open.
@@ -366,7 +387,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
   }
   // The walks of a hand-off are no skill steps: my small home's closed doorway opens here, as `runStep` would open it.
   if (await openHomeDoorway(context, { skill: "go_to_player", player: partner }) === "stopped") return { status: "stopped" };
-  const byChest = async (due: readonly ItemCount[], known: Position | null = null): Promise<ChestResult | "in_view" | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, { known, ...(credit !== undefined && { credit }), ...(back?.closed !== undefined && { closed: back.closed }) });
+  const byChest = async (due: readonly ItemCount[], known: Position | null = null): Promise<ChestResult | "in_view" | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, { known, ...(credit !== undefined && { credit }), ...(back?.closed !== undefined && { closed: back.closed }), ...(witness.log !== undefined && { log: witness.log }) });
   const before = await walkOrChest(context, partner, witness, (known) => byChest(left, known), back?.closed);
   if (before !== null) return before;
   const unconfirmed: ItemCount[] = [];

@@ -146,8 +146,8 @@ const NO_ROOM: readonly OtherRow[] = [
   { title: "n4d a full 9x9 beside it, and a 5x5 with room 18 blocks away", farms: [other(13, 0, 9), other(13, 13, 5)] },
   { title: "n12a a farm of another crop with empty farmland", farms: [other(13, 0, 5, { ...EMPTY_CELLS, crop: "carrot" })] },
   { title: "n12b a farm of another dimension with empty farmland", farms: [other(13, 0, 5, { ...EMPTY_CELLS, dimension: "minecraft:the_nether" })] },
-  { title: "n12c a farm whose plot is of another land", farms: [other(13, 0, 5, EMPTY_CELLS)], arrange: (runtime) => {
-    runtime.areas = runtime.areas.map((area) => (area.plot?.centre.x === 13 ? { ...area, landId: area.regionId } : area));
+  { title: "n12c a farm whose plot is of another land (another land id, not touching)", farms: [other(15, 0, 5, EMPTY_CELLS)], arrange: (runtime) => {
+    runtime.areas = runtime.areas.map((area) => (area.plot?.centre.x === 15 ? { ...area, landId: area.regionId } : area));
   } },
   { title: "n12d an old farm with no plot", farms: [other(13, 0, 5, EMPTY_CELLS)], arrange: (runtime) => {
     runtime.areas = runtime.areas.filter((area) => area.plot?.centre.x !== 13);

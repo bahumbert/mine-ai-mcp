@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
+import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
+import { chestLines, chestReplyFields } from "./chest-chat-lines.ts";
 import { askAnswerPrompt, badSwapNote, describeAsk, type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, type SwapJudgement, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
@@ -58,7 +60,7 @@ test("relationsBlock tells how feelings show, in the character's own measure", (
 });
 
 test("no threshold in the prompt", () => {
-  const prompt = chatSystemPrompt(testPersona({ preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }), true, undefined, false, true);
+  const prompt = chatSystemPrompt(testPersona({ preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }), true, undefined, false, { tradeOn: true });
   const text = `${prompt}\n${relationsBlock(["You and Theo: 45, you like Theo."], [])}`;
   assert.doesNotMatch(text, /score[^.\n]*-?(60|20)\b|-?(60|20)\b[^.\n]*score/iu);
   assert.doesNotMatch(text, /\b(enemy|dislike|friend)\b[^.\n]*\b(at|below|above|under|over) -?\d+/iu);
@@ -175,6 +177,80 @@ test("relationReplyFields reads no request answer when no request was shown, and
 test("relationReplyFields reads nothing when the trade field was not offered (relations off, or on without trading)", () => {
   assert.deepEqual(relationReplyFields({}, rawReply), {});
   assert.deepEqual(relationReplyFields({ relations: { block: "", tradeOn: false } }, rawReply), {});
+});
+
+const askedChest ={ asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+const grantChest = { lentOpen: { list: [{ item: "bread", count: 2 }] } };
+
+test("chestLines says the ask and what the chests hold (none of it when they hold none), a grant and its stop, both one per line; nothing without facts", () => {
+  assert.equal(chestLines("Ayla", undefined), "");
+  assert.equal(chestLines("Ayla", {}), "");
+  const asked = chestLines("Ayla", askedChest);
+  assert.match(asked, /^"Ayla" asks you for 3 bread; your chests hold 10 bread\. /u);
+  assert.match(asked, /"lend": "yes"/u);
+  assert.match(asked, /"lend": "no"/u);
+  assert.doesNotMatch(asked, /"stop"/u);
+  assert.match(chestLines("Ayla", { asked: { list: askedChest.asked.list, held: [] } }), /your chests hold none of it\. /u);
+  const grant = chestLines("Ayla", grantChest);
+  assert.match(grant, /^You lent "Ayla" 2 bread from your chests/u);
+  assert.match(grant, /"lend": "stop" takes the grant back/u);
+  assert.doesNotMatch(grant, /"yes"/u);
+  const both = chestLines("Ayla", { ...askedChest, ...grantChest }).split("\n");
+  assert.equal(both.length, 2);
+  assert.match(both[0] ?? "", /asks you for/u);
+  assert.match(both[1] ?? "", /You lent/u);
+});
+
+test("chestLines quotes the name, cut to the sign line length, and escapes quote marks and line breaks", () => {
+  assert.ok(chestLines("x".repeat(SIGN_LINE_MAX + 20), askedChest).startsWith(`"${"x".repeat(SIGN_LINE_MAX)}" asks you`));
+  const name = 'A"y\nla';
+  assert.ok(chestLines(name, askedChest).startsWith(`${JSON.stringify(name)} asks you`));
+});
+
+const bread = [{ item: "bread", count: 3 }];
+const dirt = [{ item: "dirt", count: 2 }];
+
+test("chestLines says my ask to a player and what they lend or let me put, each with its \"lent\" answers; nothing of \"lend\" (spec D10)", () => {
+  const asked = chestLines("Theo", { iAsked: { list: bread } });
+  assert.match(asked, /^You asked "Theo" for 3 bread from their chests\. /u);
+  assert.match(asked, /"lent": "yes".*"lent": "no".*leave "lent" out/u);
+  assert.match(chestLines("Theo", { iAsked: { list: dirt, put: true } }), /^You asked "Theo" to let you put 2 dirt in their chest\. /u);
+  const taking = chestLines("Theo", { lentToMe: { list: bread } });
+  assert.match(taking, /^"Theo" lends you 3 bread from their chests\. "lent": "stop" /u);
+  assert.match(chestLines("Theo", { putToMe: { list: dirt } }), /^"Theo" lets you put 2 dirt in their chests\. "lent": "stop" /u);
+  const both = chestLines("Theo", { lentToMe: { list: bread }, putToMe: { list: dirt } });
+  assert.equal(both.split("\n").length, 1, "one stop ends both");
+  assert.match(both, /^"Theo" lends you 3 bread from their chests and lets you put 2 dirt there\. "lent": "stop" /u);
+  for (const text of [asked, taking, both]) assert.doesNotMatch(text, /"lend"/u);
+  assert.doesNotMatch(taking, /"yes"/u);
+});
+
+test("chestReplyFields reads \"lent\" yes or no only with my ask shown, stop only with their leave open, and never from the other side's facts", () => {
+  const mine = { iAsked: { list: bread } };
+  const theirs = { lentToMe: { list: bread } };
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "yes" }), { lent: "yes" });
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "no" }), { lent: "no" });
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "stop" }), {}, "nothing is lent yet");
+  assert.deepEqual(chestReplyFields({ chest: theirs }, { lent: "stop" }), { lent: "stop" });
+  assert.deepEqual(chestReplyFields({ chest: { putToMe: { list: dirt } } }, { lent: "stop" }), { lent: "stop" });
+  assert.deepEqual(chestReplyFields({ chest: theirs }, { lent: "yes" }), {}, "no ask of mine is shown");
+  assert.deepEqual(chestReplyFields({}, { lent: "yes" }), {}, "a third player's line shows no ask");
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lent: "yes" }), {}, "an ask to me is answered by lend");
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lend: "yes" }), {}, "an ask of mine is not answered by lend");
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: "maybe" }), {});
+  assert.deepEqual(chestReplyFields({ chest: mine }, { lent: true }), {});
+});
+
+test("chestReplyFields reads yes or no only with an ask shown, stop only with a grant open, and drops lend with no facts or a malformed one", () => {
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "yes" }), { lend: "yes" });
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "no" }), { lend: "no" });
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "stop" }), {}, "no grant is open");
+  assert.deepEqual(chestReplyFields({ chest: grantChest }, { lend: "stop" }), { lend: "stop" });
+  assert.deepEqual(chestReplyFields({ chest: grantChest }, { lend: "yes" }), {}, "no ask is shown");
+  assert.deepEqual(chestReplyFields({}, { lend: "yes" }), {}, "lend is dropped with no facts");
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: "maybe" }), {});
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, { lend: null }), {});
+  assert.deepEqual(chestReplyFields({ chest: askedChest }, {}), {});
 });
 
 const offerFromBruno = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them" as const, postedAt: 1 };

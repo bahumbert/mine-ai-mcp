@@ -67,7 +67,7 @@ export function tradeHint(input: TradeHintInput): TradeHint | undefined {
   if (wants.length === 0) return undefined;
   const items = wants.map((want) => want.item);
   const asked = acquaintancesOnline(input.records, snapshot, input.isBot)
-    .filter((record) => !asks.refused.isRefused(record.partner, items, input.now))
+    .filter((record) => !asks.leftOut(record.partner, items, input.now))
     .map((record) => ({ record, score: Math.round(drifted(record, wallNow, scoring.temperament).score) }))
     .sort(bestOpinionThenLatestTalk)
     .slice(0, ASKED_SHOWN);

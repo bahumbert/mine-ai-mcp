@@ -1,7 +1,7 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
-import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
+import { homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import { layoutOfHouse, type HomeLayout } from "../shelter/home-shelter.ts";
 import { homeOccupant } from "../shelter/home-shut.ts";
@@ -23,6 +23,7 @@ import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src
 import type { FoodSource } from "../gathering/food-source.ts";
 import { foodToEat, hungryOptions } from "./food-options.ts";
 import { asksFood } from "./hunger-watch.ts";
+import { foodFact, gearFact, healthFact } from "./weigh-facts.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -66,7 +67,7 @@ export interface SituationView {
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
-  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), the go-back one (`notRecover`), and any one whose step was picked all the same (`withheld`). */
+  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), the carried bed's (`BED_DIG_WITHHELD`), the go-back one (`notRecover`), and any one whose step was picked all the same (`withheld`). */
   readonly hidden: readonly string[];
   /** The hidden steps (only when there are any): a decision that picks one is asked again, never run. */
   readonly withheld?: readonly WithheldStep[];
@@ -167,8 +168,12 @@ export const SHUT_IN_WALK_REASON = `shutting yourself in walks home by itself ($
 const RECOVER_FORM = step({ skill: "recover_items" });
 export const RECOVER_OPTION_LABEL = "go back for your things";
 const NO_TRIP_OUTCOMES = { trips: 0, died: 0 };
-/** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
-const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
+/**
+ * Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. The model reads it on the options
+ * line too: with the dig only absent there, a bot with a bed asked for one first (cj1d minute 27.2, 2026-12-29).
+ */
+const BED_DIG_REASON = "sleep digs its own shelter for your carried bed where one is needed and the ground allows";
+export const BED_DIG_WITHHELD = `${SHELTER_OPTION_LABEL}: ${BED_DIG_REASON}`;
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
 /** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
@@ -250,37 +255,10 @@ function goTo(at: Position): string {
   return step({ skill: "go_to", x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) });
 }
 
-/** The gear the snapshot reports, each part only when known (spec D5 "The Weigh line"), then the risk the gear leaves. */
-export function gearFact(snapshot: BotSnapshot): string {
-  const parts = [...armourParts(snapshot), ...combatParts(snapshot.combat)];
-  return parts.length === 0 ? "gear: unknown" : `gear: ${parts.join(", ")}${riskPart(snapshot)}`;
-}
-
-/** The runtime's gear exposure (1 = no gear) as the risk a fight keeps, in percent (spec D2); "" when the runtime sends none. */
-function riskPart(snapshot: BotSnapshot): string {
-  const exposure = snapshot.combat?.exposure;
-  return exposure === undefined ? "" : `; risk with this gear ${Math.round(100 * exposure)}% (100% = no gear)`;
-}
-
-/** Null points mean a piece is worn and the server reported no points (view_status contract, `armour`). */
-function armourParts(snapshot: BotSnapshot): string[] {
-  const points = snapshot.armourPoints;
-  if (points === undefined) return [];
-  const toughness = (snapshot.armourToughness ?? 0) > 0 ? `, toughness ${snapshot.armourToughness}` : "";
-  return [points === null ? `armour worn, points unknown${toughness}` : `armour ${points} points${toughness}`];
-}
-
-function combatParts(combat: BotSnapshot["combat"]): string[] {
-  if (combat === undefined) return [];
-  const parts = [combat.melee === null ? "bare hands" : `melee ${combat.melee}`];
-  if (combat.bow !== null) parts.push(combat.arrows > 0 ? `${combat.bow} with ${combat.arrows} arrows` : `${combat.bow}, no arrows`);
-  if (combat.shield !== null) parts.push(combat.shield);
-  return parts;
-}
-
-/** Whose work the ordinary stack holds: an order's requester, the bot's own goal, or nothing. */
+/** Whose work the ordinary stack holds: an order's requester, the poster of a village errand, the bot's own goal, or nothing. */
 function whoseWork(ordinary: Objective | null): string {
   if (ordinary === null) return "no work";
+  if (ordinary.needErrand !== undefined) return `asked by ${ordinary.needErrand.poster}`;
   return ordinary.requester === null ? "your own goal" : `order from ${ordinary.requester}`;
 }
 
@@ -294,20 +272,6 @@ function homeFacts(places: readonly KnownPlace[], snapshot: BotSnapshot): string
 
 function deathsFact(deaths: { readonly total: number; readonly atNight: number }): string {
   return `you died ${deaths.total} times since you woke, ${deaths.atNight} of them at night`;
-}
-
-/** The health entry of the Weigh line: the condition line's one decimal (spec D1). */
-export function healthFact(snapshot: BotSnapshot): string {
-  return `health ${decimal(snapshot.health)}/20`;
-}
-
-/** The food entry of the Weigh line: the hunger glosses (minecraft.wiki "Hunger", unverified here) and the carried food (spec D2). */
-export function foodFact(snapshot: BotSnapshot): string {
-  const food = snapshot.food;
-  const heal = food < 18 ? ", you do not heal by yourself" : "";
-  const sprint = food <= 6 ? ", you cannot sprint" : "";
-  const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} hunger` : "no food carried"}`;
 }
 
 /** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */

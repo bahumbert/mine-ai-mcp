@@ -132,6 +132,7 @@ import {
   USE_CONTAINER_DESCRIPTION,
   useContainerInputSchema,
 } from "./use-container/contract.js";
+import { CHEST_ACCESS, CHEST_ACCESS_DESCRIPTION, chestAccessInputSchema } from "./chest-access/contract.js";
 import {
   VIEW_BLOCKS,
   VIEW_BLOCKS_DESCRIPTION,
@@ -227,6 +228,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema),
     tool(USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema),
     tool(USE_CONTAINER, USE_CONTAINER_DESCRIPTION, useContainerInputSchema),
+    tool(CHEST_ACCESS, CHEST_ACCESS_DESCRIPTION, chestAccessInputSchema, { foreground: false }),
     tool(USE_GATE, USE_GATE_DESCRIPTION, useGateInputSchema),
     tool(USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema),
     tool(BREED_ANIMALS, BREED_ANIMALS_DESCRIPTION, breedAnimalsInputSchema),

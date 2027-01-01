@@ -80,8 +80,27 @@ test("junkHint names a drop only for the kinds that may be dropped, and storing 
   const store = `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"granite"},{"item":"diorite"}]}) (your home is 9 blocks away); `;
   assert.equal(junkHint(carried, needed, home, nothing), `${store}you may not drop all of them on this order`);
   assert.equal(junkHint(carried, needed, home, graniteOnly), `${store}drop_item buries only granite when you cannot store; you may not drop all your diorite on this order`);
+  // A housemate's order could have these dropped, so the hint never says "may not": it says not to make room that way.
+  assert.equal(junkHint(carried, needed, null, nothing, true), `${full}do not drop all your granite, diorite to make room: ${atHome}`);
+  assert.equal(junkHint(carried, needed, home, nothing, true), `${store}do not drop all of them to make room`);
+  assert.equal(junkHint(carried, needed, home, graniteOnly, true), `${store}drop_item buries only granite when you cannot store; do not drop all your diorite to make room`);
   const chestsHoldBoth = { ...home, held: new Set(["granite", "diorite"]) };
   assert.equal(junkHint(carried, needed, chestsHoldBoth, graniteOnly), `${full}keep diorite at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"diorite"}]}) (your home is 9 blocks away); your home chests already hold granite, so drop it with one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"granite"}]})`, "a kind that may not be dropped is stored even when the chests hold a stack of it");
+});
+
+// Plan 2026-12-28-collab-store-default: with a shared warehouse usable a step that names no place may go there, so each text that says "at home" names it.
+test("junkHint with a shared warehouse usable names the home in every store_items it sends the bot to", () => {
+  const carried = snapshot([stack("granite", 64), stack("diorite", 32)]);
+  const needed = neededItems(carried);
+  const full = "your inventory is full: nothing you are doing needs 64 granite (1 slot), 32 diorite (1 slot): ";
+  const home = { distance: 9, room: true, chestItem: null, held: NONE };
+  const hint = (store: typeof home | null, mayDrop: (name: string) => boolean = () => true) => junkHint(carried, needed, store, mayDrop, false, true);
+  assert.equal(hint(home), `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"granite"},{"item":"diorite"}],"to":"home"}) (your home is 9 blocks away); drop_item buries them only when you cannot store`);
+  assert.match(hint({ ...home, held: new Set(["granite"]) }), /keep diorite at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"diorite"\}\],"to":"home"\}\)/u);
+  assert.match(hint({ ...home, room: false }), /; store_items with "to":"home" keeps them at home once a chest is there or carried$/u);
+  assert.match(hint(null, () => false), /you may not drop all your granite, diorite on this order: store_items with "to":"home" keeps them in a chest at your home \(build your house or set_home first if you have none\)$/u);
+  const needs = snapshot([stack("stone_axe", 1)]);
+  assert.match(junkHint(needs, neededItems(needs), { ...home, room: false }, () => true, false, true), /need least; store_items with "to":"home" keeps them at home/u);
 });
 
 test("storeHintFor: no home gives none; a carried container makes room; the chest item and the held kinds are the status's and the home's", () => {
@@ -322,4 +341,7 @@ test("junkHint for a home with no free cell says why and what helps, never store
   assert.equal(junkHint(allNeeded, neededItems(allNeeded), { distance: 9, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } }), `everything you carry is needed: give up something you need least; ${NO_CELL}`);
   // A home with no chest at all has none to empty: the clause names only the floor cell (task review item 1).
   assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 0 } }), `${DROP_TODAY}; ${NO_CELL_AT_EMPTY_HOME}`);
+  // A house claimed with no room read has no floor cell the bot can clear for a chest.
+  const roomless = storeHintFor(carried, { distance: 140, room: false, held: NONE, noFreeCell: { chests: 0, roomless: true } });
+  assert.equal(junkHint(carried, neededItems(carried), roomless!), `${DROP_TODAY}; the chest you carry cannot be set in your home: a player can set one on your home plot`);
 });

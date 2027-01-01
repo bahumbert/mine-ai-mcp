@@ -129,8 +129,8 @@ export interface StoreHint {
   readonly room: boolean;
   readonly chestItem: string | null;
   readonly held: ReadonlySet<string>;
-  /** A `store_items` found no free cell at the home to put the carried chest on (`AgentMemory.noFreeCellKept`): the carried chest is no room; `chests` is how many chests the home has inside its box (none: there is no chest to empty). */
-  readonly noFreeCell?: { readonly chests: number };
+  /** A `store_items` found no free cell at the home to put the carried chest on (`AgentMemory.noFreeCellKept`): the carried chest is no room; `chests` is how many chests the home has inside its box (none: there is no chest to empty). `roomless`: a house claimed with no room read. */
+  readonly noFreeCell?: { readonly chests: number; readonly roomless?: true };
 }
 
 /**
@@ -138,50 +138,74 @@ export interface StoreHint {
  * (`STORAGE_FAMILY`) counts as room unless the home has `noFreeCell` (a chest of the home with room still counts), and `chestItem`
  * is the status's, the item the game crafts a chest from. Null when there is no such home.
  */
-export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean; readonly held: ReadonlySet<string>; readonly noFreeCell?: { readonly chests: number } } | null): StoreHint | null {
+export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean; readonly held: ReadonlySet<string>; readonly noFreeCell?: StoreHint["noFreeCell"] } | null): StoreHint | null {
   if (home === null) return null;
   const { noFreeCell } = home;
   return { distance: home.distance, room: home.room || (noFreeCell === undefined && carriesFamily(snapshot.inventory, STORAGE_FAMILY)), chestItem: snapshot.chestItem ?? null, held: home.held, ...(noFreeCell !== undefined && { noFreeCell }) };
 }
 
+/** The `store_items` step of its usage lines, up to its place or its end, and the words of the store at home. */
+export const STORE_HEAD = `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]`;
+export const HOME_STORE = `walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
+
+/** `store_items` as a text sends the bot home with it. With a shared warehouse usable (`shared`), a step with no place named may go there, so home is named. */
+const homeStoreName = (shared: boolean): string => (shared ? 'store_items with "to":"home"' : "store_items");
+
 /** Why nothing can be stored yet and what changes that: the end of the hint for a home with no chest to store into. */
-function noChestClause(store: StoreHint): string {
+function noChestClause(store: StoreHint, shared: boolean): string {
+  if (store.noFreeCell?.roomless === true) return `the chest you carry cannot be set in your home: ${store.noFreeCell.chests > 0 ? "empty a chest there, or " : ""}a player can set one on your home plot`;
   if (store.noFreeCell !== undefined) return `your home has no free cell for the chest you carry: ${store.noFreeCell.chests > 0 ? "empty a chest there or " : ""}clear a floor cell before you store`;
-  return `store_items keeps them at home once a chest is there or carried${store.chestItem === null ? "" : ` (get_items ${store.chestItem})`}`;
+  return `${homeStoreName(shared)} keeps them at home once a chest is there or carried${store.chestItem === null ? "" : ` (get_items ${store.chestItem})`}`;
 }
 
 /** The JSON item list of a step: `[{"item":"<name>"}, ...]`, no counts. */
 const itemsJson = (names: readonly string[]): string => JSON.stringify(names.map((name) => ({ item: name })));
 
+/** The JSON step that stores `names` at home ({@link homeStoreName}). */
+const homeStoreStep = (names: readonly string[], shared: boolean): string => `{"skill":"store_items","items":${itemsJson(names)}${shared ? ',"to":"home"' : ""}}`;
+
+/**
+ * What a drop is refused with, in work for storing, instead of burying `items` that a store keeps at `place` (plan
+ * 2026-12-29-put-away-not-buried; the words as measured: after them `store_items` came in 30 answers of 30).
+ */
+export function burialRefusalText(items: readonly { readonly item: string; readonly count?: number }[], place: "home" | "warehouse"): string {
+  const it = items.length === 1 ? "it" : "them";
+  const where = place === "warehouse" ? "in the shared warehouse" : "in a chest at your home";
+  return `nothing dropped: this drop would bury ${it} for good, and you are to put ${it} away: {"skill":"store_items","items":${JSON.stringify(items)},"to":"${place}"} keeps ${it} ${where}; the same drop sent again buries ${it}`;
+}
+
+/** Why `what` is in no drop step: this order may not have it dropped; on a `housemate`'s order, which may, making room must not bury it. */
+const keptFromDrop = (what: string, housemate: boolean): string => (housemate ? `do not drop ${what} to make room` : `you may not drop ${what} on this order`);
+
 /** What the hint says of the drop when storing comes first: only what may be dropped is named. */
-function dropWhenNoStore(names: readonly string[], droppable: readonly string[]): string {
+function dropWhenNoStore(names: readonly string[], droppable: readonly string[], housemate: boolean): string {
   const locked = names.filter((name) => !droppable.includes(name));
   if (locked.length === 0) return "drop_item buries them only when you cannot store";
-  if (droppable.length === 0) return "you may not drop all of them on this order";
-  return `drop_item buries only ${droppable.join(", ")} when you cannot store; you may not drop all your ${locked.join(", ")} on this order`;
+  if (droppable.length === 0) return keptFromDrop("all of them", housemate);
+  return `drop_item buries only ${droppable.join(", ")} when you cannot store; ${keptFromDrop(`all your ${locked.join(", ")}`, housemate)}`;
 }
 
 /**
  * The store-first answer of a home whose chest has room (owner 2026-12-11), refined by the kinds its chests hold a full stack
  * of (owner 2026-12-12): those are dropped at once, the rest stored; with none held, today's text; with all held, a plain drop.
  */
-function storeFirstHint(full: string, names: readonly string[], droppable: readonly string[], store: StoreHint): string {
+function storeFirstHint(full: string, names: readonly string[], droppable: readonly string[], store: StoreHint, housemate: boolean, shared: boolean): string {
   const held = droppable.filter((name) => store.held.has(name));
   const storable = names.filter((name) => !held.includes(name));
   const home = `(your home is ${Math.round(store.distance)} blocks away)`;
-  if (held.length === 0) return `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":${itemsJson(names)}}) ${home}; ${dropWhenNoStore(names, droppable)}`;
+  if (held.length === 0) return `${full}keep them at home first with one store_items step, without counts (${homeStoreStep(names, shared)}) ${home}; ${dropWhenNoStore(names, droppable, housemate)}`;
   if (storable.length === 0) return `${full}drop them all in one drop_item step, without counts ({"skill":"drop_item","items":${itemsJson(names)}})`;
-  return `${full}keep ${storable.join(", ")} at home first with one store_items step, without counts ({"skill":"store_items","items":${itemsJson(storable)}}) ${home}; your home chests already hold ${held.join(", ")}, so drop ${held.length === 1 ? "it" : "them"} with one drop_item step, without counts ({"skill":"drop_item","items":${itemsJson(held)}})`;
+  return `${full}keep ${storable.join(", ")} at home first with one store_items step, without counts (${homeStoreStep(storable, shared)}) ${home}; your home chests already hold ${held.join(", ")}, so drop ${held.length === 1 ? "it" : "them"} with one drop_item step, without counts ({"skill":"drop_item","items":${itemsJson(held)}})`;
 }
 
 /** The answer with no chest to store into: drop what may be dropped, and say how the rest can be kept. */
-function dropHint(full: string, names: readonly string[], droppable: readonly string[], store: StoreHint | null): string {
+function dropHint(full: string, names: readonly string[], droppable: readonly string[], store: StoreHint | null, housemate: boolean, shared: boolean): string {
   const drop = (some: readonly string[], all: string) => `drop ${all} in one drop_item step, without counts ({"skill":"drop_item","items":${itemsJson(some)}})`;
   const locked = names.filter((name) => !droppable.includes(name));
-  if (locked.length === 0) return `${full}${drop(names, "them all")}${store === null ? "" : `; ${noChestClause(store)}`}`;
-  const keep = store === null ? "store_items keeps them in a chest at your home (build your house or set_home first if you have none)" : noChestClause(store);
+  if (locked.length === 0) return `${full}${drop(names, "them all")}${store === null ? "" : `; ${noChestClause(store, shared)}`}`;
+  const keep = store === null ? `${homeStoreName(shared)} keeps them in a chest at your home (build your house or set_home first if you have none)` : noChestClause(store, shared);
   const first = droppable.length === 0 ? "" : `${drop(droppable, droppable.join(", "))}; `;
-  return `${full}${first}you may not drop all your ${locked.join(", ")} on this order: ${keep}`;
+  return `${full}${first}${keptFromDrop(`all your ${locked.join(", ")}`, housemate)}: ${keep}`;
 }
 
 /**
@@ -189,17 +213,19 @@ function dropHint(full: string, names: readonly string[], droppable: readonly st
  * stacks it takes, most stacks first. With a home and a chest to store into, it says to store first and bury only when
  * storing cannot (owner 2026-12-11), and drops at once the kinds the home's chests hold a full stack of (owner 2026-12-12);
  * with a home and none, it says how storing becomes possible. A drop is named only for the kinds `mayDrop` allows (the
- * consent check of an untrusted order). The "everything needed" answer says "store" once.
+ * consent check of an untrusted order). `housemate`: the order's requester is a village member, so what is left out of a
+ * drop is kept back, not forbidden. The "everything needed" answer says "store" once. `shared`: a shared warehouse is
+ * usable, so every `store_items` meant for home names it ({@link homeStoreName}).
  */
-export function junkHint(snapshot: Pick<BotSnapshot, "inventory">, needed: ReadonlySet<string>, store: StoreHint | null = null, mayDrop: (name: string) => boolean = () => true): string {
+export function junkHint(snapshot: Pick<BotSnapshot, "inventory">, needed: ReadonlySet<string>, store: StoreHint | null = null, mayDrop: (name: string) => boolean = () => true, housemate = false, shared = false): string {
   const junk = junkStacks(snapshot, needed);
-  if (junk.length === 0) return `everything you carry is needed: give up something you need least${store !== null && !store.room ? `; ${noChestClause(store)}` : ", or store it"}`;
+  if (junk.length === 0) return `everything you carry is needed: give up something you need least${store !== null && !store.room ? `; ${noChestClause(store, shared)}` : ", or store it"}`;
   const shown = junk.slice(0, MOST_SHOWN);
   const list = shown.map(({ name, count, slots }) => `${count} ${name} (${slots} ${slots === 1 ? "slot" : "slots"})`).join(", ");
   const names = shown.map(({ name }) => name);
   const full = `your inventory is full: nothing you are doing needs ${list}: `;
   const droppable = names.filter(mayDrop);
-  return store?.room === true ? storeFirstHint(full, names, droppable, store) : dropHint(full, names, droppable, store);
+  return store?.room === true ? storeFirstHint(full, names, droppable, store, housemate, shared) : dropHint(full, names, droppable, store, housemate, shared);
 }
 
 /**

@@ -6,6 +6,7 @@ import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import { homeHereIn, setDownWordsFor } from "../set-down-words.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { usableWarehouse } from "../village/warehouse.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { penStep } from "./pen-note.ts";
 import { afterPenCall, visitBefore, type VisitEnd } from "./pen-visit.ts";
@@ -98,6 +99,6 @@ async function withSetDownWords(context: SkillContext, item: string, result: Don
   // Read after the use: a read that fails keeps the refusal as it is, so the pen's gates are still checked after it (pen-visit.ts).
   const after = await context.runtime.status().catch(() => null);
   if (after === null) return result;
-  const words = setDownWordsFor(after.inventory.filter((stack) => stack.name === item), homeHereIn(context.home?.() ?? null, after.dimension));
+  const words = setDownWordsFor(after.inventory.filter((stack) => stack.name === item), homeHereIn(context.home?.() ?? null, after.dimension), usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], after.dimension) !== null);
   return words === null ? result : { ...result, detail: `${result.detail}; ${words}` };
 }

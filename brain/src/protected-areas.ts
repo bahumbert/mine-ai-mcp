@@ -1,16 +1,17 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
-import { sameOwner } from "../../src/world/plots.ts";
+import { ownerWords } from "../../src/world/protected-regions.ts";
+import { isLevelingMargin, LEVELING_LABEL, sameOwner, sharesBlock } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
+import { FREE_PLOT_LABEL, sameCentre } from "./land/plots.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import type { KnownPlace } from "./mind.ts";
 import { saidName, saidText } from "./said-text.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
-/** The label of the region a leveling job sets aside while it works (left behind only if the job was killed). */
-export const LEVELING_LABEL = "leveling ";
+export { isLevelingMargin, LEVELING_LABEL };
 
 /** How far around a site the other bots' areas are read: a site's search (`SITE_SEARCH` 32) plus the largest box around it. */
 export const PEER_AREA_RADIUS = 96;
@@ -28,8 +29,8 @@ const ownedBy = (area: ProtectedArea, owner: Owner) => owner.self !== undefined 
 /** Another bot's area (read through `view_protected_regions`): never hers, whoever it was made for, and its id is not one of hers. */
 const isPeerArea = (area: ProtectedArea) => area.holder !== undefined;
 
-export function overlapsBox(area: Box, { min, max }: Box): boolean {
-  return area.min.x <= max.x && area.max.x >= min.x && area.min.y <= max.y && area.max.y >= min.y && area.min.z <= max.z && area.max.z >= min.z;
+export function overlapsBox(area: Box, other: Box): boolean {
+  return sharesBlock(area, other);
 }
 
 /**
@@ -57,12 +58,12 @@ const samePosition = (a: Position, b: Position) => a.x === b.x && a.y === b.y &&
 
 /** Protected areas a box overlaps, leveling margins and `except` (her own regions of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: Box, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) => !(except.includes(area.regionId) && !isPeerArea(area)) && !area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !(except.includes(area.regionId) && !isPeerArea(area)) && !isLevelingMargin(area) && overlapsBox(area, box));
 }
 
 /** The boxes a new site keeps clear of: the areas {@link overlapsOf} weighs (her leveling margins left out). */
 export function areaBoxes(areas: readonly ProtectedArea[]): Box[] {
-  return areas.filter((area) => !area.label.startsWith(LEVELING_LABEL)).map(({ min, max }) => ({ min, max }));
+  return areas.filter((area) => !isLevelingMargin(area)).map(({ min, max }) => ({ min, max }));
 }
 
 /**
@@ -96,13 +97,16 @@ export function ignoreClaimsClause(doing: string): string {
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */
 export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], box: Box): ProtectedArea[] {
-  return areas.filter((area) => !isPeerArea(area) && ownedBy(area, owner) && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !isPeerArea(area) && ownedBy(area, owner) && isLevelingMargin(area) && overlapsBox(area, box));
 }
 
 /** Another bot's area in words (`"small rustic house" of another bot (held by Ayla, owner Ayla)`); null for a row of her own store. */
 export function peerAreaWords(area: ProtectedArea): string | null {
   return area.holder === undefined ? null : `${saidText(area.label, 80)} of another bot (held by ${saidName(area.holder)}, owner ${saidName(area.owner)})`;
 }
+
+/** An area's owner as a text says it: a seen or village row's is a sign's text, quoted as one (`ownerWords`); any other as `saidName`. */
+export const ownerSaid = (area: ProtectedArea): string => (area.seen === true || area.village === true ? ownerWords(area) : saidName(area.owner));
 
 /**
  * "#4 "small medieval house" (yours: leveling would dig it up)": what an area is, whose, for the model to weigh.
@@ -112,7 +116,7 @@ export function peerAreaWords(area: ProtectedArea): string | null {
 function describeArea(owner: Owner, area: ProtectedArea): string {
   const peer = peerAreaWords(area);
   if (peer !== null) return peer;
-  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${saidName(area.owner)}`;
+  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${ownerSaid(area)}`;
   return `#${area.regionId} ${saidText(area.label, 80)} (${whose})`;
 }
 
@@ -129,11 +133,12 @@ export function describeOverlaps(owner: Owner, overlapping: readonly ProtectedAr
  * Her own earlier protections of this same house: a region of hers, with its label, around its door (live 2026-10-04:
  * resuming her unfinished house, its site was refused for overlapping #12, the same house protected before with a
  * slightly different box). Read from the runtime, not from what this session learnt: after a restart the old box is
- * still there, and it is hers all the same.
+ * still there, and it is hers all the same. A free house's plot has its own label: it is this house's by its door.
  */
 export function earlierProtections(owner: Owner, label: string, door: Position, current: number, areas: readonly ProtectedArea[]): number[] {
+  const isFreePlot = (area: ProtectedArea) => area.label === FREE_PLOT_LABEL && area.plot !== undefined && sameCentre(area.plot.centre, door);
   return areas.filter((area) =>
-    !isPeerArea(area) && area.regionId !== current && ownedBy(area, owner) && area.label === label &&
+    !isPeerArea(area) && area.regionId !== current && ownedBy(area, owner) && (area.label === label || isFreePlot(area)) &&
     door.x >= area.min.x - 1 && door.x <= area.max.x + 1 && door.z >= area.min.z - 1 && door.z <= area.max.z + 1,
   ).map((area) => area.regionId);
 }
@@ -146,6 +151,8 @@ interface SiteHouses extends Owner {
   readonly places: readonly KnownPlace[];
   /** The houses she may build (default: the shipped registry): a finished house's kind is read from its template. */
   readonly templates?: ReadonlyMap<string, Template> | undefined;
+  /** A pending move hides the unfinished house, or its warehouse was replaced: it is named with no step that builds there. */
+  readonly untold?: boolean;
 }
 
 /**
@@ -160,13 +167,14 @@ export const newStructureNote = (noun: string) => `this would be a new ${noun} h
  * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). `structure` is the new site's
  * (its noun is the new one's: a house over an unfinished wall says "house"). Starting the new house stays the
  * model's choice: this only informs. Starts with "; " (it follows a sentence of the result). `self` names whose house it is
- * (an unfinished house of another player is named with him).
+ * (an unfinished house of another player is named with him). `untold` (see {@link SiteHouses}) gives no step for it.
  */
-export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>): string {
+export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>, untold = false): string {
   const { door } = unfinished.site;
   const goesOn = templateOfHouse(unfinished, templates) === undefined ? "gives it up" : "goes on with it";
+  const step = untold ? "" : `, and ${resumeStep(unfinished, templates)} ${goesOn}`;
   const noun = STRUCTURE_WORDS[structure].noun;
-  return `; ${newStructureNote(noun)}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new ${noun} here leaves it untracked`;
+  return `; ${newStructureNote(noun)}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)})${step}; a new ${noun} here leaves it untracked`;
 }
 
 /**
@@ -199,6 +207,7 @@ function siteBlocker(houses: SiteHouses, area: ProtectedArea): (numbers: string)
     const heading = (numbers: string) => `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (${numbers}, ${entry} at ${coords(unfinished.site.door)})`;
     // A structure whose template is gone has no step that goes on with it: only giving it up is left.
     if (templateOfHouse(unfinished, houses.templates) === undefined) return (numbers) => `${heading(numbers)}: its template is no longer a ${noun} you know how to build: {"skill":"abandon_house"} gives it up`;
+    if (houses.untold === true) return (numbers) => `${heading(numbers)}: {"skill":"abandon_house"} gives it up`;
     return (numbers) => `${heading(numbers)}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;
   }
   for (const { house } of houses.places) {

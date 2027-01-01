@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
 import type { Persona } from "./persona.ts";
@@ -131,17 +133,21 @@ test("loadAgentPersonas: the process cap is every agent's goal-call cap; without
   assert.equal(uncapped[0], own, "no limit: the loaded persona itself");
 });
 
-test("the goal-call cap refuses a bad flag or env value before any file loads", () => {
+test("a bad goal-call cap, start gap or start-when-free refuses to start before any persona file loads", () => {
   const agent = ["--agent", "missing.json=http://127.0.0.1:1/mcp"];
-  const base = { ...process.env, MINE_AI_GOAL_CALLS_PER_MINUTE: undefined };
-  const flagZero = spawnSync(process.execPath, ["brain/src/main.ts", "--goal-calls-per-minute", "0", ...agent], { encoding: "utf8", env: base, timeout: 30_000 });
-  assert.notEqual(flagZero.status, 0);
-  assert.match(flagZero.stderr, /\[BAD_START_ARG\] --goal-calls-per-minute expects a whole number from 1 to 120, got 0/u);
-  assert.doesNotMatch(flagZero.stderr, /ENOENT/u);
-  const envZero = spawnSync(process.execPath, ["brain/src/main.ts", ...agent], { encoding: "utf8", env: { ...base, MINE_AI_GOAL_CALLS_PER_MINUTE: "0" }, timeout: 30_000 });
-  assert.notEqual(envZero.status, 0);
-  assert.match(envZero.stderr, /\[BAD_START_ARG\] --goal-calls-per-minute/u);
-  assert.doesNotMatch(envZero.stderr, /ENOENT/u);
+  const base = { ...process.env, MINE_AI_GOAL_CALLS_PER_MINUTE: undefined, MODEL_SLOTS: undefined };
+  const cases: [string[], Record<string, string>, RegExp][] = [
+    [["--goal-calls-per-minute", "0"], {}, /\[BAD_START_ARG\] --goal-calls-per-minute expects a whole number from 1 to 120, got 0/u],
+    [[], { MINE_AI_GOAL_CALLS_PER_MINUTE: "0" }, /\[BAD_START_ARG\] --goal-calls-per-minute/u],
+    [["--start-gap", "x"], {}, /\[BAD_START_ARG\] --start-gap expects seconds \(0 or more\), got x/u],
+    [["--start-when-free"], {}, /\[BAD_START_ARG\] --start-when-free needs --model-slots/u],
+  ];
+  for (const [args, env, refusal] of cases) {
+    const run = spawnSync(process.execPath, ["brain/src/main.ts", ...args, ...agent], { encoding: "utf8", env: { ...base, ...env }, timeout: 30_000 });
+    assert.notEqual(run.status, 0, `${args.join(" ")} must refuse`);
+    assert.match(run.stderr, refusal);
+    assert.doesNotMatch(run.stderr, /ENOENT/u);
+  }
 });
 
 test("the goal-call flag wins over the env value and is logged before the files load", () => {
@@ -152,4 +158,50 @@ test("the goal-call flag wins over the env value and is logged before the files 
   });
   assert.match(run.stderr, /ENOENT/u);
   assert.match(run.stdout, /goal calls per minute: 10/u);
+});
+
+// The stub never answers /mcp: the connect waits out the MCP SDK's 60 s request timeout, far past the bound below.
+// The planted old order (handlers before the prepares) was still alive at the bound (red: "outlived SIGTERM by 15000 ms").
+// limit: 1.6 s measured (the whole test, 3 runs at 0.9-1.6 s wall on 2026-12-24); the 15 s bound and 60 s timeout are wide.
+test("a SIGTERM while a bot is still connecting ends the brain at once, as it did before the roster", { timeout: 60_000 }, async () => {
+  const BOUND_MS = 15_000;
+  let sawMcpRequest: () => void = () => {};
+  const mcpRequest = new Promise<void>((resolve) => { sawMcpRequest = () => resolve(); });
+  // The stub answers /health and never answers /mcp.
+  const stub = createServer((request, response) => {
+    if (request.url === "/health") return void response.end("{}");
+    sawMcpRequest();
+  });
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const { port } = stub.address() as AddressInfo;
+  // The tracked packaged character: personas/ is private and absent from a public checkout.
+  const brain = spawn(process.execPath, ["brain/src/main.ts", "--agent", `packaging/personas/ayla.json=http://127.0.0.1:${port}/mcp`], {
+    env: { ...process.env, MINE_AI_LLM_BASE_URL: "http://127.0.0.1:1/v1", MINE_AI_LLM_MODEL: "dummy" },
+    stdio: "ignore",
+  });
+  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    brain.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+  try {
+    await Promise.race([mcpRequest, exit.then(() => { throw new Error("the brain exited before its bot connected"); })]);
+    brain.kill("SIGTERM");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stillRunning = new Promise<"still running">((resolve) => { timer = setTimeout(() => resolve("still running"), BOUND_MS); });
+    const outcome = await Promise.race([exit, stillRunning]);
+    clearTimeout(timer);
+    if (outcome === "still running") assert.fail(`the brain outlived SIGTERM by ${BOUND_MS} ms while its bot connected`);
+    assert.equal(outcome.signal, "SIGTERM", "the brain ended by the signal, not by an error exit");
+  } finally {
+    brain.kill("SIGKILL");
+    stub.closeAllConnections();
+    stub.close();
+  }
+});
+
+test("--roster-stdin is a flag, and with --agent it refuses to start before any persona file loads", () => {
+  assert.equal(parseBrainArgs(["--roster-stdin"]).values["roster-stdin"], true);
+  const run = spawnSync(process.execPath, ["brain/src/main.ts", "--roster-stdin", "--agent", "missing.json=http://127.0.0.1:1/mcp"], { encoding: "utf8", timeout: 30_000 });
+  assert.notEqual(run.status, 0, "--roster-stdin with --agent must refuse");
+  assert.match(run.stderr, /\[BAD_START_ARG\] --roster-stdin takes no --agent/u);
+  assert.doesNotMatch(run.stderr, /ENOENT/u);
 });

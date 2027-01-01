@@ -34,12 +34,16 @@ import { blockRangeOf, eyeOver, withinBlockReach } from "../../navigation/proces
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
-import { isAir, placeBlock } from "../../world/index.js";
+import { DIG_NOT_CONFIRMED } from "../../world/unconfirmed-digs.js";
+import { isAir, placeBlock, type BlockPlacement } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
-import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
+import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, readWallCell, type ProtectedRegion } from "../../world/protected-regions.js";
+import { scanSigns } from "../../world/claim-provider.js";
 import { ownKeepRegion, regionKeep } from "./keep-region.js";
+import { leftReason } from "./left-reason.js";
+import { describeFallen, putBackFallen, recordFallenBlocks, withRoutesOf, type FallenRecord } from "./put-back-fallen.js";
 import {
   buildStructureAnnotations,
   buildStructureOutcomes,
@@ -87,6 +91,8 @@ export function productionPhysics(
   const ownBlockCells = new Set(request.cells.filter((cell) => cell.blockName !== DIG_CLEAR_BLOCK).map((cell) => packKey(cell.x, cell.y, cell.z)));
   // Blocks the caller keeps for a later stage, by count: a spare above it may still bridge.
   const reserved = request.reserveItems && { reservedScaffoldCounts: request.reserveItems };
+  // A village wall's cells, which alone pass a member's plot edge; absent for any other build.
+  const wallCells = request.villageWall ? new Set(request.cells.map((cell) => packKey(cell.x, cell.y, cell.z))) : undefined;
   return {
     // What the structure is made of must not be spent building scaffold to reach it.
     movements: (protectedCells) =>
@@ -97,6 +103,7 @@ export function productionPhysics(
         // The build is the deliberate edit of its own house: pillaring up to a roof needs scaffold inside it.
         ignoreRegionsOwnedBy: bot.username,
         protectedScaffoldNames: [...structureBlockNames(request)],
+        ...(wallCells && { villageWallCells: wallCells }),
         ...reserved,
       }),
     // The refill pass digs nothing and never reopens the bot's own regions, so it cannot make a hole to fill.
@@ -122,8 +129,14 @@ export function productionPhysics(
       return blockAt(target.x, target.y, target.z).kind === "loaded" && stanceSight(blockAt, standing).canSee({ position: target }, [])
         && digAimFrom(bot, eye, target) !== null;
     },
-    place: (placement) => placeBlock(bot, placement),
+    place: (placement) => placeBlock(bot, asWallPlacement(placement, wallCells)),
   };
+}
+
+/** The placement marked as a village wall cell's when every cell it fills is one the build names (`wallCells`). */
+function asWallPlacement(placement: BlockPlacement, wallCells: ReadonlySet<number> | undefined): BlockPlacement {
+  const named = wallCells !== undefined && placement.expectedCells.every(({ x, y, z }) => wallCells.has(packKey(x, y, z)));
+  return named ? { ...placement, villageWall: true } : placement;
 }
 
 /** The physics with every placement it confirms also remembered when the block is a container the bot just put down. */
@@ -159,32 +172,6 @@ function standsAsAsked(bot: Bot, cell: StructureCell): boolean {
 }
 
 // ── Result settlement ─────────────────────────────────────────────────────────────────────
-
-function leftReason(state: BuildCellState): LeftReason | null {
-  switch (state.kind) {
-    case "correct":
-      return null;
-    case "blocked":
-    case "diggable":
-      return "holds_another_block";
-    case "unsupported":
-      return "nothing_to_place_against";
-    case "not_carried":
-      return "block_not_carried";
-    case "would_enclose":
-      return "would_seal_bot_in";
-    case "occupied":
-      return "bot_stands_in_it";
-    case "unloaded":
-      return "not_loaded";
-    case "refused":
-      return "refused";
-    case "placeable":
-    case "usable":
-      // Still workable when the run ended, which the stop reason explains.
-      return "not_reached";
-  }
-}
 
 /**
  * How many of its block a wrong cell still takes (spec D3): one into the single slab of a double; none when its block
@@ -229,6 +216,7 @@ function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAu
     left.set(reason, group);
   }
   const wrong = result.cells.length - result.cells.filter(({ state }) => state.kind === "correct").length;
+  const unconfirmed = result.cells.filter(({ state }) => state.kind === "refused" && state.reason.includes(DIG_NOT_CONFIRMED)).length;
   return {
     dimension: bot.game.dimension,
     cells: result.cells.length,
@@ -240,6 +228,7 @@ function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAu
     missing: shortfall(bot, result),
     passes: result.passes,
     complete: wrong === 0,
+    ...(unconfirmed > 0 && { unconfirmed }),
     ...(result.scaffold.placed > 0 && {
       scaffold: {
         placed: result.scaffold.placed,
@@ -285,6 +274,7 @@ function noScaffoldCarried(bot: Bot, request: BuildStructureRequest, result: Bui
 
 const REASON_WORDS: Record<LeftReason, string> = {
   holds_another_block: "hold another block",
+  covered_on_every_side: "have a full block on all six sides, so no place shows a face to dig at until a block beside one is dug out",
   nothing_to_place_against: "have nothing solid to place against",
   block_not_carried: "need a block the bot does not carry",
   would_seal_bot_in: "would seal the bot in from where it stands",
@@ -329,6 +319,8 @@ interface BuildRun {
   /** Every cell the request asks for: the box keeps none of them. */
   readonly requestKeys: ReadonlySet<number>;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss> | null;
+  /** What the digs take down, to be put back before the call answers. */
+  readonly fallen: FallenRecord;
 }
 
 /**
@@ -385,8 +377,9 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
   }
   // Someone else's protected build is not this bot's to change, whoever asked (ADR-012).
   const regions = readProtectedRegions(bot);
+  const wallCell = request.villageWall ? readWallCell(bot) : undefined;
   const foreign = request.cells.flatMap((cell) => {
-    const region = protectedRegionAt(regions, dimension, cell.x, cell.y, cell.z, bot.username);
+    const region = protectedRegionAt(regions, dimension, cell.x, cell.y, cell.z, bot.username, wallCell);
     return region === null ? [] : [region];
   });
   if (foreign[0] !== undefined) {
@@ -407,7 +400,7 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
 async function buildAttempt(run: BuildRun, context: ActionContext): Promise<BuildStructureResult> {
   const { bot, request, physics, progress, toolLoss } = run;
   const refill = physics.refillMovements;
-  const result = await build(bot, {
+  const work: BuildRequest = {
     ...physics,
     // Its own correct cells, and what earlier calls of the same structure built (`keep`, `keep_region`): a route to the
     // roof must not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
@@ -421,8 +414,10 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
     removeWrongBlocks: request.removeWrongBlocks,
     signal: context.signal,
     ...(toolLoss && request.onToolLoss !== "continue" && { stopSignal: toolLoss.signal }),
-  }, false, progress);
-  const structure = audit(bot, result, request.refillRouteDigs === true);
+  };
+  const result = await build(bot, work, false, progress);
+  const down = await putBackFallen(bot, work, run.requestKeys, run.fallen);
+  const structure = { ...audit(bot, withRoutesOf(result, down?.built ?? null), request.refillRouteDigs === true), ...(down && { fallen: down.audit }) };
   const lost = toolLoss?.loss();
   // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
   if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
@@ -439,9 +434,9 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
 }
 
 /**
- * Take the request: the baselines, the progress and the tool-loss watch are made once here, and the executor it returns
- * runs one attempt each time the runner calls it (again after a reflex), doing only what the world still needs. The
- * watch closes when `lifetime` ends.
+ * Take the request: the baselines, the progress and the watches (tool loss, fallen blocks) are made once here, and the
+ * executor it returns runs one attempt each time the runner calls it (again after a reflex), doing only what the world
+ * still needs. The watches close when `lifetime` ends.
  */
 export function beginBuildStructure(
   bot: Bot,
@@ -454,9 +449,13 @@ export function beginBuildStructure(
   const correct = () => request.cells.filter((cell) => bot.game.dimension === dimension && standsAsAsked(bot, cell)).length;
   const initial = correct();
   const toolLoss = request.removeWrongBlocks ? observeToolTierLoss(bot) : null;
-  lifetime?.addEventListener("abort", () => toolLoss?.close(), { once: true });
+  const fallen = recordFallenBlocks(bot);
+  lifetime?.addEventListener("abort", () => {
+    toolLoss?.close();
+    fallen.watch.close();
+  }, { once: true });
   const run: BuildRun = {
-    bot, request, physics, dimension, toolLoss,
+    bot, request, physics, dimension, toolLoss, fallen,
     progress: new BuildProgress(),
     kept: new Set((request.keep ?? []).map((cell) => packKey(cell.x, cell.y, cell.z))),
     // Read once: a region released mid-request changes nothing until the next call.
@@ -467,7 +466,11 @@ export function beginBuildStructure(
     checkpoint: { phase: "building", correct: correct(), requested: request.cells.length, remaining: request.cells.length - correct(), placed: run.progress.placed },
     completion: { kind: "current", observed: correct() === request.cells.length, owes: "All requested cells currently contain their specified blocks." },
   }));
-  return async (context) => requestRefusal(run) ?? buildAttempt(run, context);
+  return async (context) => {
+    // A house is private: the signs in sight are read before a wall cell is judged.
+    if (request.villageWall) await scanSigns(bot);
+    return requestRefusal(run) ?? buildAttempt(run, context);
+  };
 }
 
 export async function buildStructure(
@@ -493,6 +496,7 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
       : `The structure is not complete: ${structure.wrong} of ${structure.cells} cells still wrong.`,
     `- Placed ${structure.placed}, dug ${structure.dug}, correct now ${structure.correct}, in \`${structure.dimension}\``,
     ...structure.left.map((group) => `- Left wrong: ${describeLeft(group)}`),
+    ...(structure.fallen === undefined ? [] : describeFallen(structure.fallen)),
     `- Missing: ${structure.missing.map((entry) => `${entry.count} ${entry.block}`).join(", ") || "nothing"}`,
     `- Passes: ${structure.passes}`,
   ];

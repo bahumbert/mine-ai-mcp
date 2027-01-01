@@ -15,9 +15,13 @@ function askedOnce(items: readonly ItemCount[]): ItemCount[] {
   return [...totals].map(([item, count]) => ({ item, count }));
 }
 
+/** Whether every item of `asked` was told already for this objective. */
 const allTold = (told: ReadonlySet<string>, asked: readonly ItemCount[]): boolean => asked.every(({ item }) => told.has(toldKey(item)));
 
-/** Whether {@link toldCarriedAnswer} answers a get_items of `items` in place of fetching, with `inventory` carried. */
+/**
+ * Whether {@link toldCarriedAnswer} answers a get_items of `items` in place of fetching, with `inventory` carried: an item
+ * not told yet, and each one carried at its asked count in stacks not nearly worn out. It marks nothing.
+ */
 export function answersCarried(told: ReadonlySet<string> | undefined, inventory: BotSnapshot["inventory"], items: readonly ItemCount[]): boolean {
   const asked = askedOnce(items);
   if (told === undefined || allTold(told, asked)) return false;

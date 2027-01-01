@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { defineAction, actionResultSchema, type Action } from "../actions/index.js";
 import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/contract.js";
@@ -61,6 +62,8 @@ interface ConnectedClientOptions {
   readonly recordActionRequest?: (request: ActionRequestInput) => Promise<number>;
   readonly recordActionResponse?: (response: ActionResponseInput) => Promise<void>;
   readonly beforeRun?: () => void;
+  /** What the client declares it supports (its experimental capabilities too). */
+  readonly capabilities?: ClientCapabilities;
 }
 
 async function connectedClient(t: TestContext, options: ConnectedClientOptions = {}): Promise<Client> {
@@ -79,7 +82,7 @@ async function connectedClient(t: TestContext, options: ConnectedClientOptions =
     },
     "TestBot",
   );
-  const client = new Client({ name: "test", version: "1" });
+  const client = new Client({ name: "test", version: "1" }, { capabilities: options.capabilities ?? {} });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -89,6 +92,33 @@ async function connectedClient(t: TestContext, options: ConnectedClientOptions =
   });
   return client;
 }
+
+test("chest_access is refused to a client without the chest-grants capability, and served to one with it", async (t) => {
+  const chest = testAction("chest_access");
+  const requests: string[] = [];
+  const recordActionRequest = async (request: ActionRequestInput) => {
+    requests.push(request.actionName);
+    return 1;
+  };
+  const rationale = { rationale: "Read the chest grant the owner gave." };
+
+  const without = await connectedClient(t, { actions: [chest], recordActionRequest });
+  const refused = await without.callTool({ name: "chest_access", arguments: rationale });
+
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(refused.content), /mine-ai\/chest-grants/);
+  assert.deepEqual(requests, [], "a refused call is not recorded as a request");
+
+  const withIt = await connectedClient(t, {
+    actions: [chest],
+    recordActionRequest,
+    capabilities: { experimental: { "mine-ai/chest-grants": {} } },
+  });
+  const served = await withIt.callTool({ name: "chest_access", arguments: rationale });
+
+  assert.notEqual(served.isError, true);
+  assert.deepEqual(requests, ["chest_access"]);
+});
 
 test("publishes usage instructions, naming the debug action only where it is published", async (t) => {
   const ordinary = (await connectedClient(t)).getInstructions() ?? "";

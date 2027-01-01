@@ -6,7 +6,7 @@ import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { describeTrust } from "./order-consent.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
-import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { splitNestedSay } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { situationView } from "./agent/situation-options.ts";
@@ -14,6 +14,8 @@ import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { controlledModel, FakeRuntime, ScriptedModel, scriptedMind, testPersona, tick, untrustingPersona } from "./testing.ts";
+import { answerInstructions } from "./village/prompts.ts";
+import { answersAsked } from "./chat-reply.ts";
 import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
@@ -64,6 +66,13 @@ test("the goal tier lists its skills by name only, with no JSON forms, in the ch
   assert.ok(chatSystemPrompt(persona).includes(`\n\n${capabilities(persona)}\nFor each message`));
 });
 
+test("the chat and goal tiers name every skill but the ones marked as offered only (review 2026-12-28 S3)", () => {
+  const persona = testPersona({ skills: [...SKILL_NAMES] });
+  assert.deepEqual(SKILL_NAMES.filter((skill) => SKILL_TRAITS[skill].offeredOnly), ["ask_chest", "ask_help", "move_things", "claim_house", "use_on", "pen", "breed", "wall"]);
+  const named = SKILL_NAMES.filter((skill) => !SKILL_TRAITS[skill].offeredOnly).map((skill) => skill.replaceAll("_", " "));
+  assert.equal(capabilities(persona), `What you can do: ${named.join(", ")}, and combine these\nstep by step into bigger jobs.\n`);
+});
+
 test("the goal tier says in one sentence what an objective is, once, right after the names and before the rules", () => {
   const sentence = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
   const persona = testPersona();
@@ -91,6 +100,15 @@ test("signLines: persona first, the owner named, tier sign logged", async () => 
   assert.ok(models.chat.requests[0]?.[0]?.content.startsWith(personaPrompt(signInput.persona)));
   assert.match(models.chat.requests[0]?.[1]?.content ?? "", /Steve/u);
   assert.equal(calls[0]?.tier, "sign");
+});
+
+test("signLines of a free house: its first line stays empty and the sign says it is free for a newcomer", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ lines: ["Free house"] });
+  assert.deepEqual(await mind.signLines({ ...signInput, occasion: "free" }, signal), ["Free house"]);
+  const prompt = chat.requests[0]?.[1]?.content ?? "";
+  assert.match(prompt, /its first line stays empty.*this house on our land is free for a newcomer: say so/u);
+  assert.doesNotMatch(prompt, /Steve/u, "no owner is named");
 });
 
 test("two malformed or schema replies: no lines", async () => {
@@ -283,8 +301,10 @@ test("an ordinary objective's say inside the step is refused and asked again, as
   assert.match(action.requests[1]?.at(-1)?.content ?? "", /That was not valid \(step: /u);
 });
 
-test("no option of stepSchema has a say field, so a step's say is never a skill's own field (a guard: green before; red shown with a planted field)", () => {
-  for (const option of stepSchema.options) assert.equal("say" in option.shape, false, "a skill schema takes a say field");
+test("a skill whose own schema takes say keeps it: its words are never read as the answer's line", () => {
+  const own = stepSchema.options.filter((option) => "say" in option.shape).map((option) => option.shape.skill.value);
+  assert.ok(own.length > 0, "at least one skill takes say");
+  for (const skill of own) assert.deepEqual(splitNestedSay({ skill, say: "Could you lend me 3 bread?" }), { step: { skill, say: "Could you lend me 3 bread?" } }, skill);
 });
 
 test("splitNestedSay takes a string say out of a plain step and returns any other input unchanged, with no say key (plan a5 Task 18)", () => {
@@ -495,6 +515,32 @@ test("the init prompt says whom the character trusts with what it has; trusting 
   const trustsAll = personaPrompt(testPersona({ authority: ["Server"] }));
   assert.doesNotMatch(trustsAll, /What you own/u);
   assert.match(trustsAll, /in character\. Chatting never stops your work\.\nYou decide how to do things\./u, "no line, no extra space");
+});
+
+// Plan 2026-12-26-collab-share-and-lend Task 3b: a bot with a village member says the village may ask for all of it.
+const VILLAGE_SENTENCE = "Bob lives in your village and may ask for all of it.";
+const countOf = (text: string, part: string): number => text.split(part).length - 1;
+
+test("describeTrust names the village members right after the trusted names, and only when there are some", () => {
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const plain = describeTrust(persona);
+  assert.equal(describeTrust(persona, []), plain, "no villagers: the plain line");
+  assert.equal(describeTrust(persona, ["Bob"]), plain.replace("Server may have all of it.", `Server may have all of it. ${VILLAGE_SENTENCE}`), "the sentence follows the trusted names");
+  assert.equal(describeTrust(testPersona({ authority: ["Server"] }), ["Bob"]), "", "trusting everybody: no line, village or not");
+});
+
+test("the chat prompt says the village may ask for all of it once when the bot has a village member; a bot with none, and the work prompt, never say it", async () => {
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const work = await workPrompt(persona);
+  assert.match(work, /What you own/u, "the work prompt carries the trust line, so the count below can fail");
+  assert.equal(countOf(work, VILLAGE_SENTENCE), 0, "the work prompt is unchanged");
+  const { chat, mind } = scriptedMind();
+  chat.reply({ say: "Hi.", route: "talk" }, { say: "Hi.", route: "talk" });
+  const hello = { ...chatInput("hello"), persona };
+  await mind.chat({ ...hello, villagers: ["Bob"] }, signal);
+  await mind.chat(hello, signal);
+  assert.equal(countOf(chat.requests[0]?.[0]?.content ?? "", VILLAGE_SENTENCE), 1, "the chat call with villagers carries the sentence");
+  assert.equal(countOf(chat.requests[1]?.[0]?.content ?? "", VILLAGE_SENTENCE), 0, "the chat call without it does not");
 });
 
 test("the init prompt carries the style, the own goal, whom it always obeys, and the freedom to decide", () => {
@@ -1076,7 +1122,7 @@ test("a reply that speaks to her when the line answers someone else who just spo
 });
 
 test("no function of the chat tier reads what a player wrote beyond whether it names someone (ADR-017)", () => {
-  const source = [new URL("./llm-mind.ts", import.meta.url), new URL("./chat-addressing.ts", import.meta.url)]
+  const source = [new URL("./llm-mind.ts", import.meta.url), new URL("./chat-parts.ts", import.meta.url), new URL("./chat-addressing.ts", import.meta.url)]
     .map((file) => readFileSync(file, "utf8"))
     .join("\n");
   for (const gone of ["openingName", "OPENING_WORDS", "WHERE_YOU_ARE", "finishSentBack", "requestSentBack"]) assert.ok(!source.includes(gone), gone);
@@ -1376,6 +1422,20 @@ test("the goal prompt asks for what it feels like now, urgent things first, and 
   assert.match(system, /\{"objective": "<one sentence>", "for": "<kind of work>"\}/u);
   assert.match(system, /your first house is caring[\s\S]*one of building, fighting monsters, caring/u);
   assert.doesNotMatch(system, /follow your tastes, or vary/u);
+});
+
+test("an agreed move among the opportunities lets the goal tier pick it whatever it feels like; with none marked agreed, the goal prompt has no such line (plan 2026-12-23-collab-s1-move-in Task 9k, commit B)", async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "Build the house beside Ayla." });
+  planner.reply({ objective: "Build the house beside Ayla." });
+  const move = { activities: ["building"] as const, text: "move beside \"Ayla\" as you agreed: build your own house, to live in, next to their land", pressing: true, agreed: true };
+  const base = { persona: testPersona({ goal: "build yourself a base" }), snapshot: new FakeRuntime().snapshot, places: [], areas: [], lately: [], time: [], drawn: [], chances: [] };
+  const signal = new AbortController().signal;
+  await mind.chooseObjective({ ...base, opportunities: [move] }, signal);
+  await mind.chooseObjective({ ...base, opportunities: [{ ...move, agreed: undefined }] }, signal);
+  const [withAgreed, without] = [planner.requests[0]?.[0]?.content ?? "", planner.requests[1]?.[0]?.content ?? ""];
+  assert.match(withAgreed, /Things marked \(caring\) keep you alive[\s\S]*come first, and then say so\. Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now\./u);
+  assert.doesNotMatch(without, /marked agreed/u);
 });
 
 test("caring is offered once whether drawn or absent, and tier facts stay in the goal tier", () => {
@@ -1860,6 +1920,31 @@ test("openConversation reads the opening reply", async () => {
   assert.deepEqual(await mind.openConversation(opening(), signal), { open: false, to: [], topic: "", length: "short", say: "" });
 });
 
+test("an opening's prompt shows the village field and facts only when given them, and its proposal is read only then, from an opening that opens, with action propose", async () => {
+  const facts = "Living together with Theo: their land: no home, 0 farms, 0 pens. Yours: no home, 0 farms, 0 pens. By default the one with less moves: you.";
+  const proposal = { open: true, to: ["Theo"], topic: "the village", length: "short", say: "Theo, shall we live together?", village: { action: "propose", mover: "me" } };
+  const withFacts = { ...opening(), village: { facts } };
+  const { chat, mind } = scriptedMind();
+  chat.reply(proposal);
+  assert.deepEqual((await mind.openConversation(withFacts, signal)).village, { action: "propose", mover: "me" });
+  assert.match(chat.requests[0]?.[0]?.content ?? "", /"length": "short", "village": null, "say"/u);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Living together with Theo: their land: no home/u);
+  const decisionOf = async (reply: object, input: ReturnType<typeof opening> & { village?: { facts: string } } = withFacts) => {
+    const scripted = scriptedMind();
+    scripted.chat.reply(reply);
+    return (await scripted.mind.openConversation(input, signal)).village;
+  };
+  assert.equal(await decisionOf({ ...proposal, village: null }), undefined, "null is no proposal");
+  assert.equal(await decisionOf({ ...proposal, village: "propose" }), undefined, "a string is no proposal");
+  assert.equal(await decisionOf({ ...proposal, village: { action: "accept" } }), undefined, "only a propose is carried");
+  assert.equal(await decisionOf({ ...proposal, open: false }), undefined, "an opening that does not open proposes nothing");
+  assert.equal(await decisionOf(proposal, opening()), undefined, "without the village facts no proposal is carried");
+  const plain = scriptedMind();
+  plain.chat.reply(proposal);
+  await plain.mind.openConversation(opening(), signal);
+  assert.doesNotMatch(plain.chat.requests[0]?.[0]?.content ?? "", /"village"/u, "the prompt has no village field without the facts");
+});
+
 test("an opening with a length that does not exist gets one repair round", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ open: true, to: ["Theo"], topic: "x", length: "epic", say: "hi Theo" }, { open: true, to: ["Theo"], topic: "x", length: "long", say: "hi Theo" });
@@ -2107,6 +2192,84 @@ test("on a turned-down roll a question read as act goes back for its type first,
   const decision = await mind.chat(refusingInput("Ayla, is that sand?"), signal);
   assert.match(lastTurn(chat.requests[1]), /a question is not a request/u);
   assert.deepEqual([chat.requests.length, decision.route, decision.say], [2, "talk", ""]);
+});
+
+// The roll also decides a "lend" and a "help" answer (plan 2026-12-26-collab-share-and-lend Task 4).
+const ASKED_CHEST: ChatInput["chest"] = { asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+const ASKED_NEED: ChatInput["need"] = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 0 };
+const ASKED_VOTE: ChatInput["vote"] = { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
+/** Steve's line with a chest ask or a need shown, his roll turned down unless `rolledNo` is false. */
+const askingInput = (shown: Pick<ChatInput, "chest" | "need" | "vote">, rolledNo = true): ChatInput => ({
+  ...refusingInput("Ayla, could you help me out?"), ...shown, ...(!rolledNo && { relations: { block: "", tradeOn: true } }),
+});
+const ASKED_REPLY = { spoken_to: ["Ayla"], say: "Sure thing!", route: "talk", request: "" };
+const sentBackText = (field: string) => `"${field}": "yes" is not open to you: you don't feel like doing what Steve asks right now; answer "${field}": "no", and "say" turns it down in your own words`;
+const lastContent = (requests: readonly (readonly { readonly content: string }[])[]) => requests.at(-1)?.at(-1)?.content ?? "";
+
+for (const [field, shown] of [["help", { need: ASKED_NEED }], ["lend", { chest: ASKED_CHEST }]] as const) {
+  test(`a "${field}" yes on a turned-down roll goes back once, and a second yes is a "no" with nothing said`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" }, { ...ASKED_REPLY, [field]: "yes" });
+    const decision = await mind.chat(askingInput(shown), signal);
+    assert.equal(chat.requests.length, 2);
+    assert.ok(lastContent(chat.requests).startsWith(`That was not valid (${sentBackText(field)})`), lastContent(chat.requests));
+    assert.deepEqual([decision[field], decision.say], ["no", ""]);
+  });
+
+  test(`a "${field}" yes sent back once, then a "no" with its words, is said`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" }, { ...ASKED_REPLY, say: "Not today.", [field]: "no" });
+    const decision = await mind.chat(askingInput(shown), signal);
+    assert.deepEqual([chat.requests.length, decision[field], decision.say], [2, "no", "Not today."]);
+  });
+}
+
+test("yes to both a need and a chest ask on a turned-down roll goes back once naming both", async () => {
+  const { chat, mind } = scriptedMind();
+  const both = { ...ASKED_REPLY, help: "yes", lend: "yes" };
+  chat.reply(both, both);
+  const decision = await mind.chat(askingInput({ need: ASKED_NEED, chest: ASKED_CHEST }), signal);
+  assert.equal(chat.requests.length, 2);
+  assert.match(lastContent(chat.requests), /^That was not valid \("lend": "yes" and "help": "yes" are not open to you: you don't feel like doing what Steve asks right now; answer "lend": "no" and "help": "no", and "say" turns it down in your own words\)/u);
+  assert.deepEqual([decision.lend, decision.help, decision.say], ["no", "no", ""]);
+});
+
+test("a help yes beside a vote yes on a turned-down roll: the help is refused and the vote stands", async () => {
+  const { chat, mind } = scriptedMind();
+  const both = { ...ASKED_REPLY, help: "yes", vote: "yes" };
+  chat.reply(both, both);
+  const decision = await mind.chat(askingInput({ need: ASKED_NEED, vote: ASKED_VOTE }), signal);
+  assert.deepEqual([chat.requests.length, decision.help, decision.vote], [2, "no", "yes"]);
+});
+
+test("a lend \"stop\", a \"no\", and a yes with no turned-down roll are not sent back", async () => {
+  const { chat, mind } = scriptedMind();
+  const lentOpen: ChatInput["chest"] = { lentOpen: { list: [{ item: "bread", count: 3 }] } };
+  chat.reply({ ...ASKED_REPLY, lend: "stop" });
+  assert.equal((await mind.chat(askingInput({ chest: lentOpen }), signal)).lend, "stop");
+  chat.reply({ ...ASKED_REPLY, help: "no" });
+  assert.equal((await mind.chat(askingInput({ need: ASKED_NEED }), signal)).help, "no");
+  for (const [field, shown] of [["help", { need: ASKED_NEED }], ["lend", { chest: ASKED_CHEST }]] as const) {
+    chat.reply({ ...ASKED_REPLY, [field]: "yes" });
+    const decision = await mind.chat(askingInput(shown, false), signal);
+    assert.deepEqual([decision[field], decision.say], ["yes", "Sure thing!"]);
+  }
+  assert.equal(chat.requests.length, 4, "one call each");
+});
+
+test("on a turned-down roll the need line and the lend line offer only \"no\"; without it they are as before", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { ...ASKED_REPLY, say: "Hi." };
+  chat.reply(reply, reply);
+  const shown = { need: ASKED_NEED, chest: ASKED_CHEST };
+  await mind.chat(askingInput(shown), signal);
+  await mind.chat(askingInput(shown, false), signal);
+  const [refused = "", open = ""] = chat.requests.map((request) => request[1]?.content ?? "");
+  assert.ok(refused.includes(`Answer "lend": "no" to refuse; leave "lend" out to say nothing about it.`), refused);
+  assert.ok(refused.includes(`Say in "help": "no".`), refused);
+  assert.doesNotMatch(refused, /"yes"/u);
+  assert.ok(open.includes(`Answer "lend": "yes" to lend it out of your chests, "lend": {"bread": n} to lend fewer, "lend": "no" to refuse; leave "lend" out to say nothing about it.`), open);
+  assert.ok(open.includes(`Say in "help": "yes" or "no".`), open);
 });
 
 test("sumUpConversation returns the gist", async () => {
@@ -2558,6 +2721,143 @@ test("the chat and goal lists never name the pen skill: its line is the work tie
   assert.match(skillUsage("pen", styleOrDefault(persona.style).family), /^\{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"\}  build \(or mend and shut\) your pen touching your land/u);
 });
 
+test("no chat, goal or work system prompt names ask_help, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s2b-needs Task 4)", () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("ask_help"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "ask_help") };
+  for (const [name, prompt] of [["chat", (p: typeof persona) => chatSystemPrompt(p)], ["goal", (p: typeof persona) => goalSystemPrompt(p, [])], ["work", (p: typeof persona) => workSystemPrompt(p, true, true)]] as const) {
+    assert.doesNotMatch(prompt(persona), /ask_help|ask help/u, name);
+    assert.equal(prompt(persona), prompt(without), name);
+  }
+});
+
+test("no chat, goal or work system prompt names move_things, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s2b-needs Task 14)", () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("move_things"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "move_things") };
+  for (const [name, prompt] of [["chat", (p: typeof persona) => chatSystemPrompt(p)], ["goal", (p: typeof persona) => goalSystemPrompt(p, [])], ["work", (p: typeof persona) => workSystemPrompt(p, true, true)]] as const) {
+    assert.doesNotMatch(prompt(persona), /move_things|move things/u, name);
+    assert.equal(prompt(persona), prompt(without), name);
+  }
+});
+
+test("the work reply takes an ask_help step though no line offers it, and a refused field naming it is told it is not offered", async () => {
+  const { action, mind } = scriptedMind();
+  const step = { skill: "ask_help", items: [{ item: "spruce_log", count: 64 }], say: "Could you fetch me logs?" };
+  action.reply({ step });
+  assert.deepEqual(await mind.next(workInput("build a house"), signal), { kind: "step", step, thought: "" });
+  action.reply({ step: { skill: "build", structure: "ask_help" } }, { step: { skill: "sleep" } });
+  await mind.next(workInput("build a house"), signal);
+  assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /ask_help is a skill that is not offered now/u);
+});
+
+/** Every system and user prompt of one chat, goal and work call, the work call's input changed by `work`. */
+async function sentPrompts(persona: ReturnType<typeof testPersona>, work: Partial<WorkInput> = {}): Promise<string> {
+  const models = scriptedMind();
+  models.chat.reply({ say: "Sure!", route: "talk", request: "" });
+  models.planner.reply({ objective: "gather wood", for: "none" });
+  models.action.reply({ done: "rested" });
+  await models.mind.chat({ ...chatInput("Ayla, hello"), persona }, signal);
+  await models.mind.chooseObjective(goalInput({ persona }), signal);
+  await models.mind.next({ ...workInput("build a house", work), persona }, signal);
+  return JSON.stringify([models.chat.requests, models.planner.requests, models.action.requests]);
+}
+
+/** The work system prompt of one work call, its input changed by `work`. */
+async function workSystemSent(work: Partial<WorkInput>): Promise<string> {
+  const models = scriptedMind();
+  models.action.reply({ done: "rested" });
+  await models.mind.next(workInput("build a house", work), signal);
+  return models.action.requests[0]?.[0]?.content ?? "";
+}
+
+const FREE_DOOR = { x: 40, y: 64, z: 9 };
+
+test("with no claim offered no prompt names claim_house, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s3-warehouse Task 11)", async () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("claim_house"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "claim_house") };
+  const prompts = await sentPrompts(persona);
+  assert.doesNotMatch(prompts, /claim_house|claim house/u);
+  assert.equal(prompts, await sentPrompts(without));
+  assert.equal(await sentPrompts(persona, { claimHouse: [] }), prompts, "an empty list offers nothing");
+});
+
+test("an offered claim adds one claim_house line with the door to the work prompt only, and none while a situation event decides", async () => {
+  const offered = await workSystemSent({ claimHouse: [FREE_DOOR] });
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home: it walks there itself';
+  assert.equal(offered.split("\n").filter((each) => each.includes("claim_house")).join(), line);
+  assert.equal(offered.replace(`${line}\n`, ""), await workSystemSent({}), "nothing else changes");
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const deciding = await workSystemSent({ claimHouse: [FREE_DOOR], situation: { info, view, objective: null, running: null, deciding: true } });
+  assert.doesNotMatch(deciding, /claim_house/u);
+});
+
+test("a claim its village votes on adds the say to the claim_house line, only then, and nothing else (plan 2026-12-23-collab-s4-votes Task 6)", async () => {
+  const plain = await workSystemSent({ claimHouse: [FREE_DOOR] });
+  const voted = await workSystemSent({ claimHouse: [FREE_DOOR], claimVote: true });
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first; it walks there itself';
+  assert.equal(voted.split("\n").filter((each) => each.includes("claim_house")).join(), line);
+  assert.equal(voted, plain.replace(/^- \{"skill":"claim_house".*$/mu, line));
+  assert.equal(await workSystemSent({ claimVote: true }), await workSystemSent({}), "no offered door, no line");
+});
+
+test("the result of a claim vote is one work fact, left out while a situation event decides", async () => {
+  const news = "the members said yes: claim_house for the house at 40 64 9.";
+  const user = async (work: Partial<WorkInput>): Promise<string> => {
+    const models = scriptedMind();
+    models.action.reply({ done: "rested" });
+    await models.mind.next(workInput("build a house", work), signal);
+    return models.action.requests[0]?.at(-1)?.content ?? "";
+  };
+  const plain = await user({});
+  const told = await user({ claimNews: news });
+  assert.equal(told.split("\n").filter((each) => each === `- ${news}`).length, 1, told);
+  assert.equal(told.replace(`- ${news}\n`, ""), plain, "nothing else changes");
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  assert.doesNotMatch(await user({ claimNews: news, situation: { info, view, objective: null, running: null, deciding: true } }), /members said/u);
+});
+
+test("a refused field naming claim_house is told its line while it is offered, else that it is not", async () => {
+  for (const [work, told] of [[{}, /claim_house is a skill that is not offered now/u], [{ claimHouse: [FREE_DOOR] }, /claim_house is a skill: \{"skill":"claim_house","x":40,"y":64,"z":9\}/u]] as const) {
+    const { action, mind } = scriptedMind();
+    action.reply({ step: { skill: "build", structure: "claim_house" } }, { step: { skill: "sleep" } });
+    await mind.next(workInput("build a house", work), signal);
+    assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", told);
+  }
+});
+
+test("with no village no system or user prompt names wall, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s5-walls Task 13)", async () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("wall"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "wall") };
+  const sent = async (who: typeof persona): Promise<string> => {
+    const models = scriptedMind();
+    models.chat.reply({ say: "Sure!", route: "talk", request: "" });
+    models.planner.reply({ objective: "gather wood", for: "none" });
+    models.action.reply({ done: "rested" });
+    await models.mind.chat({ ...chatInput("Ayla, hello"), persona: who }, signal);
+    await models.mind.chooseObjective(goalInput({ persona: who }), signal);
+    await models.mind.next({ ...workInput("build a house"), persona: who }, signal);
+    return JSON.stringify([models.chat.requests, models.planner.requests, models.action.requests]);
+  };
+  const prompts = await sent(persona);
+  assert.equal(prompts, await sent(without));
+  assert.doesNotMatch(workSystemPrompt(persona, true, true), /"skill":"wall"|^- $/mu);
+});
+
+test("the work reply takes a wall step though no line offers it, and a character without the skill cannot", async () => {
+  const { action, mind } = scriptedMind();
+  const step = { skill: "wall", stretch: "north 40,12", block: "cobblestone" };
+  action.reply({ step });
+  assert.deepEqual(await mind.next(workInput("build a wall"), signal), { kind: "step", step, thought: "" });
+  action.reply({ step }, { step: { skill: "sleep" } });
+  await mind.next({ ...workInput("build a wall"), persona: testPersona({ skills: ["sleep"] }) }, signal);
+  assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /you cannot use wall/u);
+});
+
 /** A model that answers its replies in order, each with the wait the model queue would have reported for it. */
 function timedModel(name: string, replies: { readonly text: string; readonly waitMs?: number }[]): ChatModel {
   const pending = [...replies];
@@ -2735,3 +3035,301 @@ test("a call whose second round waits for a slot and then fails sums the waits o
   assert.equal(calls[0]?.rounds?.repairs, 1);
   assert.equal(calls[0]?.waitMs, 1800, "300 ms from the first round and 1500 ms held for the second");
 });
+
+const askedChest: ChatInput["chest"] = { asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+
+test("a chat with an asked chest shows the ask, and the reply's lend comes back on the decision", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "fine", lend: "yes" });
+  const input = { ...chatInput("Ayla, can I have 3 bread from your chest?"), chest: askedChest };
+  const decision = await mind.chat(input, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"Steve" asks you for 3 bread; your chests hold 10 bread\./u);
+  assert.equal(decision.lend, "yes");
+});
+
+test("a chat with no chest facts shows no lend line, and an empty chest is the same prompt", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "hi", lend: "yes" }, { spoken_to: "Ayla", route: "talk", say: "hi", lend: "yes" });
+  const decision = await mind.chat(chatInput("Ayla, hi"), signal);
+  await mind.chat({ ...chatInput("Ayla, hi"), chest: {} }, signal);
+  assert.equal(decision.lend, undefined, "lend is dropped with no facts");
+  assert.equal(chat.requests.length, 2);
+  assert.equal(chat.requests[0]?.[1]?.content, chat.requests[1]?.[1]?.content);
+  assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /"lend"/u);
+});
+
+test("a line left alone still carries the owner's lend answer", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "unclear", route: "ignore", lend: "yes" });
+  const decision = await mind.chat({ ...chatInput("can I have some bread?", false), chest: askedChest }, signal);
+  assert.deepEqual({ route: decision.route, lend: decision.lend }, { route: "ignore", lend: "yes" });
+});
+
+const askedNeed: ChatInput["need"] = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 0 };
+/** A need's whisper naming nobody, as the chat tier reads it when the need is shown. */
+const needWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "could someone fetch me some wood?", addressed: false }, need: askedNeed });
+
+for (const [shown, question, keys] of [
+  ["a need", { need: askedNeed }, ` "help": null,`],
+  ["a vote", { vote: { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 } }, ` "vote": null,`],
+  ["a chest ask", { chest: askedChest }, ` "lend": null,`],
+  ["a need and a chest ask", { need: askedNeed, chest: askedChest }, ` "help": null, "lend": null,`],
+] as const) {
+  test(`a chat that shows ${shown} lists the asked field right before "say" in the reply example and names the fields in one line, and only that chat`, async () => {
+    const { chat, mind } = scriptedMind();
+    const reply = { spoken_to: "Ayla", route: "talk", say: "sure" };
+    chat.reply(reply, reply, reply, reply);
+    const bare = chatInput("Ayla, hi");
+    await mind.chat({ ...bare, ...question }, signal);
+    await mind.chat(bare, signal);
+    await mind.chat({ ...bare, chest: {} }, signal);
+    await mind.chat({ ...bare, chest: { lentOpen: { list: [{ item: "bread", count: 3 }] } } }, signal);
+    const [asked = "", plain = "", emptyChest = "", openGrant = ""] = chat.requests.map((request) => request[0]?.content ?? "");
+    assert.ok(asked.includes(`${keys} "say": "...",`), "the example lists the asked field before \"say\"");
+    assert.equal(asked.replace(`${answerInstructions(answersAsked({ ...bare, ...question }))}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
+    assert.equal(emptyChest, plain, "a chest block with neither an ask nor a grant shows no question");
+    assert.equal(openGrant, plain, "an open grant asks nothing: its \"stop\" is offered by the user line alone, as before");
+  });
+}
+
+const PREFERENCES = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } as const;
+
+for (const [who, preferences, before] of [
+  ["a persona with preferences", PREFERENCES, `"work": "...",`],
+  ["one without", undefined, `"language": "...",`],
+] as const) {
+  test(`with the village field, the reply example of ${who} lists "village" right before "say", after any asked field`, () => {
+    const persona = testPersona(preferences === undefined ? {} : { preferences });
+    const system = (asked: readonly "vote"[]): string => chatSystemPrompt(persona, true, undefined, false, { villageOn: true, asked });
+    assert.ok(system([]).includes(`${before} "village": null, "say": "...",`), system([]));
+    assert.ok(system(["vote"]).includes(`${before} "vote": null, "village": null, "say": "...",`), system(["vote"]));
+  });
+}
+
+test("a reply that holds \"village\": null, as the example writes it, gives a decision with no village", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "ok", village: null });
+  const decision = await mind.chat({ ...chatInput("Ayla, hi"), village: { facts: "Living together with Theo.", offered: false } }, signal);
+  assert.equal("village" in decision, false);
+});
+
+test("a chat with a need shows its line in the user message and the reply's help comes back on the decision; with no need shown the help is dropped", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { spoken_to: "Ayla", route: "talk", say: "sure", help: "yes" };
+  chat.reply(reply, reply);
+  const { need: _need, ...bare } = needWhisper();
+  const asked = await mind.chat(needWhisper(), signal);
+  const unasked = await mind.chat(bare, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"Steve" asks you for 64 spruce_log \(woodcutting: they hate it, you love it\)\. You hold 0 such requests\. Say in "help": "yes" or "no"\./u);
+  assert.doesNotMatch(chat.requests[1]?.[1]?.content ?? "", /"help"/u);
+  assert.equal(asked.help, "yes");
+  assert.equal(unasked.help, undefined, "help is dropped with no need shown");
+});
+
+test("a help answer on a reply held as for someone else comes back on the held reading", async () => {
+  const { chat, mind } = scriptedMind();
+  const held = { spoken_to: ["Player3"], say: "On it.", route: "act", request: "fetch wood", starts_now: true, help: "no" };
+  chat.reply(held, held);
+  const input = needWhisper();
+  const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can you fetch me some wood?", addressed: true } }, signal);
+  assert.deepEqual([decision.route, decision.to, decision.help], ["ignore", ["Player3"], "no"]);
+});
+
+test("a help answer is no order: a reply the order checks would send back is taken once, with its help", async () => {
+  const atCap: ChatInput = { ...needWhisper(), speakerOrders: { open: 3, max: 3 } };
+  const replies = [
+    { route: "act", request: "fetch wood", starts_now: false, help: "yes" },
+    { route: "act", request: "", starts_now: true, help: "yes" },
+    { route: "later", request: "fetch wood", help: "yes" },
+    { route: "ignore", spoken_to: "Ayla", help: "no" },
+  ];
+  for (const reply of replies) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: "Ayla", say: "sure", ...reply });
+    const input = reply.route === "later" ? { ...needWhisper(), canWait: false } : atCap;
+    const decision = await mind.chat(input, signal);
+    assert.deepEqual([chat.requests.length, decision.help, decision.route], [1, reply.help, reply.route], JSON.stringify(reply));
+  }
+});
+
+test("a need and a vote on one line are both shown, and one reply answers both", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "yes to both", help: "yes", vote: "no" });
+  const decision = await mind.chat({ ...needWhisper(), vote: askedVote }, signal);
+  const shown = chat.requests[0]?.[1]?.content ?? "";
+  assert.match(shown, /"Steve" asks you for 64 spruce_log/u);
+  assert.match(shown, /Vote: "Steve" asks to live on your village's land/u);
+  assert.deepEqual([decision.help, decision.vote], ["yes", "no"]);
+});
+
+const askedVote: ChatInput["vote"] ={ id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
+/** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
+const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
+
+// What the code does now, no spec decides it: a help or vote answer returns before the order-refusal hold reads the
+// reply. The roll decides a help "yes" (it goes back once, the tests of `askingInput` above); a vote's yes and a help's
+// no are open on a turned-down roll, and the "act" beside them is not sent back.
+test("on a turned-down roll an act that answers a vote with yes or a need with no is taken in one call, its line kept and its answer with it: it is not sent back for the roll (the join of main's order-refusal hold and the collaboration track's help and vote answers)", async () => {
+  for (const [field, answer, input] of [["vote", "yes", voteWhisper()], ["help", "no", needWhisper()]] as const) {
+    const { chat, mind } = scriptedMind();
+    const reply = { ...YES_TO_STEVE, [field]: answer };
+    chat.reply(reply, reply);
+    const decision = await mind.chat({ ...input, relations: { block: "", tradeOn: true, refuses: true }, orderRefusal: REFUSAL }, signal);
+    assert.deepEqual([chat.requests.length, decision.route, decision.say, decision[field]], [1, "act", YES_TO_STEVE.say, answer], field);
+  }
+});
+
+test("a chat with a vote shows its line in the user message and the reply's vote comes back on the decision; with no vote shown the user message is as before and the vote is dropped, as is one neither yes nor no", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { spoken_to: "Ayla", route: "talk", say: "", vote: "yes" };
+  chat.reply(reply, reply);
+  const { vote: _vote, ...bare } = voteWhisper();
+  const asked = await mind.chat(voteWhisper(), signal);
+  const unasked = await mind.chat(bare, signal);
+  const line = `Vote: "Steve" asks to live on your village's land (3 members, you are one). The most yes wins, a tie refuses. Say in "vote": "yes" or "no".`;
+  const shown = chat.requests[0]?.[1]?.content ?? "";
+  const plain = chat.requests[1]?.[1]?.content ?? "";
+  assert.ok(shown.split("\n").includes(line), shown);
+  assert.equal(plain, shown.replace(`${line}\n\n`, ""), "the user message gains the line and its separator, nothing else");
+  assert.equal(asked.vote, "yes");
+  assert.equal(unasked.vote, undefined, "vote is dropped with no vote shown");
+  chat.reply({ ...reply, vote: "maybe" });
+  assert.equal((await mind.chat(voteWhisper(), signal)).vote, undefined, "a vote that is neither yes nor no is no answer");
+});
+
+// A shown question's line may name another bot (a join's names the host), so it is read as spoken to that bot: the
+// answer is taken all the same, and a reply sent back for it could come again without the answer.
+const shownOffer: ChatInput["village"] = { facts: "Living together with Steve.", offered: true, proposer: "Steve", mover: "them", seenOfferId: "Steve-Ayla-1" };
+const offerWhisper = (): ChatInput => ({ ...needWhisper(), need: undefined, village: shownOffer });
+for (const [shown, input, answer] of [
+  ["vote", voteWhisper(), { vote: "yes" }],
+  ["need", needWhisper(), { help: "yes" }],
+  ["chest ask", { ...needWhisper(), need: undefined, chest: askedChest }, { lend: "yes" }],
+  ["village offer (accept)", offerWhisper(), { village: { action: "accept" } }],
+  ["village offer (refuse)", offerWhisper(), { village: { action: "refuse" } }],
+] as const) {
+  test(`an answer to a ${shown} on a line read as speaking to another is taken on the first reply, never sent back`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: ["Player3"], say: "Sure.", route: "talk", request: "", ...answer }, { spoken_to: ["Player3"], say: "", route: "ignore", request: "" });
+    const decision = await mind.chat(input, signal);
+    assert.equal(chat.requests.length, 1);
+    assert.deepEqual({ route: decision.route, to: decision.to, vote: decision.vote, help: decision.help, lend: decision.lend, village: decision.village }, { route: "ignore", to: ["Player3"], vote: undefined, help: undefined, lend: undefined, village: undefined, ...answer });
+  });
+}
+
+test("a propose, or an accept with no offer shown, on a line read as speaking to another is sent back as any line", async () => {
+  for (const [village, action] of [[shownOffer, "propose"], [{ facts: "Living together with Steve.", offered: false }, "accept"]] as const) {
+    const { chat, mind } = scriptedMind();
+    chat.reply({ spoken_to: ["Player3"], say: "Sure.", route: "talk", request: "", village: { action } }, { spoken_to: ["Player3"], say: "", route: "ignore", request: "" });
+    await mind.chat({ ...offerWhisper(), village }, signal);
+    assert.equal(chat.requests.length, 2, action);
+  }
+});
+
+test("a vote answer on a reply held as for someone else comes back on the held reading", async () => {
+  const { chat, mind } = scriptedMind();
+  const held = { spoken_to: ["Player3"], say: "On it.", route: "act", request: "fetch wood", starts_now: true, vote: "no" };
+  chat.reply(held, held);
+  const input = voteWhisper();
+  const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can I live by your village?", addressed: true } }, signal);
+  assert.deepEqual([decision.route, decision.to, decision.vote], ["ignore", ["Player3"], "no"]);
+});
+
+// A yes the code would not agree (plan 2026-12-23-collab-s1-move-in Task 5d): sent back once with the reason, and never said.
+const NO_SIGN = "the host has no signed home: it needs a sign first";
+const refusedOffer = (village: Partial<NonNullable<ChatInput["village"]>> = {}): ChatInput => ({
+  ...chatInput("Ayla, shall we live together?"),
+  village: { facts: "Living together.", offered: true, proposer: "Steve", mover: "me", seenOfferId: "o1", acceptProblem: () => NO_SIGN, ...village },
+});
+const noOfferShown = (village: Partial<NonNullable<ChatInput["village"]>> = {}): ChatInput => refusedOffer({ offered: false, seenOfferId: undefined, ...village });
+const VILLAGE_YES = { say: "Yes, let us.", route: "talk", request: "", village: { action: "accept" } };
+const NOT_YET = { say: "I cannot yet, Steve.", route: "talk", request: "", village: { action: "refuse" } };
+
+async function answered(input: ChatInput, ...replies: (string | object)[]) {
+  const { chat, mind } = scriptedMind();
+  chat.reply(...replies);
+  const decision = await mind.chat(input, signal);
+  return { decision, requests: chat.requests };
+}
+
+test("a yes the code refuses is sent back once with the reason, and the model's refusal is said", async () => {
+  const { decision, requests } = await answered(refusedOffer(), VILLAGE_YES, NOT_YET);
+  assert.equal(requests.length, 2);
+  const back = requests[1]?.at(-1)?.content ?? "";
+  assert.ok(back.includes(NO_SIGN) && back.includes(`"refuse"`), back);
+  // True on every path: an older move with the speaker may stand, so it never says that nothing is agreed.
+  assert.match(back, /That accept agrees nothing, so do not say yes\./u);
+  assert.deepEqual([decision.say, decision.village, decision.acceptRefused], ["I cannot yet, Steve.", { action: "refuse" }, NO_SIGN]);
+});
+
+test("a refused yes on a line that also answers a need or a vote is sent back before that answer returns", async () => {
+  const need = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "neutral", mine: "neutral", held: 0 } as const;
+  for (const [name, shown, answer] of [["help", { need }, { help: "yes" }], ["vote", { vote: askedVote }, { vote: "yes" }]] as const) {
+    const { decision, requests } = await answered({ ...refusedOffer(), ...shown }, { ...VILLAGE_YES, ...answer }, { ...NOT_YET, ...answer });
+    assert.equal(requests.length, 2, name);
+    assert.equal(decision.say, NOT_YET.say, name);
+  }
+});
+
+for (const [name, second] of [["the yes again", VILLAGE_YES], ["a yes in words with no village field", { say: "Yes!", route: "talk", request: "" }]] as const) {
+  test(`a second reply with ${name} is said as nothing and refuses the offer, with no third call`, async () => {
+    const { decision, requests } = await answered(refusedOffer(), VILLAGE_YES, second, second);
+    assert.equal(requests.length, 2);
+    assert.deepEqual([decision.say, decision.village, decision.acceptRefused], ["", { action: "refuse" }, NO_SIGN]);
+  });
+}
+
+test("a line said as nothing loses its ask, its goodbye and its trade with it", async () => {
+  const input: ChatInput = {
+    ...refusedOffer(),
+    relations: { block: "", tradeOn: true },
+    conversation: { kind: "chance", others: ["Steve"], opener: "Steve", topic: "", planned: null, lines: 3, minutes: 1, iAmOpener: false, sayGoodbye: false, lastGists: [] },
+  };
+  const all = { ...VILLAGE_YES, asks_of: ["Steve"], asks_what: "bread", trade: { action: "propose", give: [{ item: "bread", count: 1 }], first: "me" }, close: true };
+  const { decision } = await answered(input, all, all);
+  assert.deepEqual([decision.say, decision.asksOf, decision.asksWhat, decision.close, decision.trade], ["", undefined, undefined, undefined, undefined]);
+});
+
+test("with no offer shown a yes is sent back naming propose: a proposal is said, a second yes is not", async () => {
+  const proposing = { say: "Shall we?", route: "talk", request: "", village: { action: "propose" } };
+  const asked = await answered(noOfferShown(), VILLAGE_YES, proposing);
+  const back = asked.requests[1]?.at(-1)?.content ?? "";
+  assert.ok(back.includes(`"propose"`), back);
+  assert.deepEqual([asked.decision.say, asked.decision.village, asked.decision.acceptRefused], ["Shall we?", { action: "propose" }, undefined]);
+  const insisted = await answered(noOfferShown(), VILLAGE_YES, VILLAGE_YES);
+  assert.deepEqual([insisted.decision.say, insisted.decision.acceptRefused, insisted.requests.length], ["", undefined, 2]);
+  const refused = await answered(noOfferShown(), VILLAGE_YES, NOT_YET);
+  assert.deepEqual([refused.decision.say, refused.decision.village], ["I cannot yet, Steve.", { action: "refuse" }]);
+});
+
+test("a second reply that cannot be read drops the line, as any unreadable reply does", async () => {
+  await assert.rejects(answered(refusedOffer(), VILLAGE_YES, "no", "no", "no"), /LLM_BAD_REPLY/u);
+});
+
+test("the code is told whether the yes is about something else: a trade or an order", async () => {
+  for (const [name, reply, expected] of [
+    ["plain", {}, false],
+    ["act", { route: "act", request: "fetch wood", starts_now: true }, true],
+    ["later", { route: "later", request: "fetch wood" }, true],
+    ["trade", { trade: { action: "propose", give: [{ item: "bread", count: 1 }], first: "me" } }, true],
+  ] as const) {
+    const seen: boolean[] = [];
+    const input = { ...refusedOffer({ acceptProblem: (aboutElse) => { seen.push(aboutElse); return null; } }), relations: { block: "", tradeOn: true } };
+    await answered(input, { ...VILLAGE_YES, ...reply });
+    assert.deepEqual(seen, [expected], name);
+  }
+});
+
+// Guards. Mutants each must catch: every accept is sent back; the non-blank "say" condition dropped; any village action checked.
+for (const [name, input, reply] of [
+  ["the code finds no problem", refusedOffer({ acceptProblem: () => null }), VILLAGE_YES],
+  ["the input carries no check", refusedOffer({ acceptProblem: undefined }), VILLAGE_YES],
+  ["the yes has nothing to say", refusedOffer(), { ...VILLAGE_YES, say: "" }],
+  ["the reply refuses", refusedOffer(), NOT_YET],
+] as const) {
+  test(`one call, and the reply stands, when ${name}`, async () => {
+    const { decision, requests } = await answered(input, reply, reply);
+    assert.equal(requests.length, 1);
+    assert.deepEqual([decision.say, decision.village, decision.acceptRefused], [reply.say, reply.village, undefined]);
+  });
+}

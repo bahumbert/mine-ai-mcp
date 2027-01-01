@@ -62,6 +62,13 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The join of origin/main into phase5-poc (branch claude/join-main): the work-prompt text of both sides (phase5-poc's own budget went 6400 -> 6940, main's 9216) in one prompt: the death-trip facts line is red at 9216 and green at 10069, the smallest budget that keeps it whole (a bisection down to step 1, the respawn worst of the death-trip test).
   // The join of pvp-relations (branch claude/join-pvp): the two fight usage lines (fight_player, call_off_fight) in every work prompt: the death-trip facts line is red at 10069 and 10263, green at 10264 (estimate 10264, a bisection down to step 1); raise 10069 -> 10264 (owner 2026-12-20: raise as measured). The worst hit's floor is 9450.
   // The merge of main (10264) into level 6 (9378 = 9216 + 162 of level-6 text): both sides' work texts are in one prompt: the death-trip facts line is red at every budget from 9000 to 10410 and green from 10411 (estimate 10411) to 11000 (a scan in steps of 1, 2026-12-23); 10411 is the smallest budget that keeps it whole (the sum of the two sides' raises, 10264 + 162 = 10426, was 15 over).
+  // A pending village move's end of the `build` line (plan 2026-12-23-collab-s1-move-in Task 6; never shed, its room line is shed first): at its worst (16-character partner) the death-trip facts line is shed below 10438 (estimate +32 over 10406; a scan in steps of 1 from 9000 to 11500, 2026-12-24); raise 10411 -> 10438, the smallest budget that keeps it whole.
+  // The work prompt's wall line (plan 2026-12-23-collab-s5-walls Task 16: a member's stretch list, four stretches of 16-character holders in the work worst case): the death-trip facts line's edge moves from 10438 to 10589 (a scan in steps of 1 from 10400 to 10700, 2026-12-25); the budget rises 10438 -> 10589.
+  // The wall list's true worst (four gates at five-digit coordinates and a fifth run, four 16-character holders who dislike building): the edge moves to 10604 (a scan in steps of 1 from 10400 to 10900, 2026-12-25); raise 10589 -> 10604.
+  // Each entry of that list says what it takes and whether the bot carries it (plan 2026-12-23-collab-s5-walls Task 18b): the edge moves to 10638 (a scan in steps of 1 from 10550 to 10850, 2026-12-25); raise 10604 -> 10638.
+  // A short count names its block (the same task's review): four short stretches of the longest block name move the edge to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25); raise 10638 -> 10667.
+  // The wall list opens with which step builds this wall and writes that step whole once per kind (the same plan's Task 18c; on every entry the edge is 10780): the edge moves to 10728 (a scan in steps of 1 from 10500, 2026-12-25); raise 10667 -> 10728.
+  // The raises above are the collaboration track's, the ones below main's; each measured its own tree.
   // The health line of the shelter (plan 2026-12-23-r62-fixes T3, spec D3: the dig_shelter usage and fact texts name the closed cell and the food clause): the death-trip facts line is red at every budget from 10000 to 10448 and green from 10449 (estimate 10449) to 11000 (a scan in steps of 1, 2026-12-23); raise 10411 -> 10449, the smallest budget that keeps it whole (38 over the old edge).
   // The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3, 30 characters): the death-trip facts line is red at every budget from 10400 to 10457 and green from 10458 (estimate 10458) to 10500 (a scan in steps of 1, 2026-12-23); raise 10449 -> 10458, the smallest budget that keeps it whole (9 over the old edge, as measured).
   // The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1; the worst respawn of prompt-fixtures `situationWorst`:
@@ -88,10 +95,20 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The give_item usage field "in_return" (ticket #27, 2026-12-22: 47 more characters in a skill line shown to every bot; 10411 -> 10425 on main alone), joined
   // with the relation-score track: the death-trip facts line is red from 9000 to 10537 and green from 10538 (estimate 10538) to 11000 (a scan in steps
   // of 1, 2026-12-26); raise 10523 -> 10538, the smallest budget that keeps it whole.
+  // The join of origin/main into the collaboration track (2026-12-26, plan 2026-12-25-collab-after-trust Task 1): the track's village
+  // move and wall texts and main's persona, trust and give_item texts in one prompt: the death-trip facts line is red at every budget
+  // from 9000 to 10859 and green from 10860 to 12000 (a scan in steps of 1); 10860, the smallest budget that keeps it whole.
   // The join of the two (2026-12-26): the death-trip facts line is red at every budget from 10000 to 10703 and green from 10704 (estimate 10704) to 12500
   // (a scan in steps of 1), the two tracks' edges added up (10420 + 167 + 118) less one; raise 10573 and 10538 -> 10704, the smallest budget that keeps it whole (owner 2026-12-26).
+  // The second join of origin/main into the collaboration track (2026-12-26): main's joined texts above (10538 -> 10704, 166 tokens) on top of the
+  // track's 10859 edge: the death-trip facts line, with the track's move room and wall list, is red at every budget from 9000 to 11024 and green
+  // from 11025 to 13000 (a scan in steps of 1); raise 10860 and 10704 -> 11025, the smallest budget that keeps it whole.
+  // The farm line says whose a member's harvest is (plan 2026-12-27-collab-live-finds Task 3, 57 characters): the
+  // death-trip facts line is whole from 11042; raise 11025 -> 11042, the smallest budget that keeps it whole.
   // No change for the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3): the facts line's edge is the test's constant `DEATH_TRIP_FACTS_EDGE` (`llm-mind-budget.test.ts`), under the budget.
-  work: 10704,
+  // The third join of origin/main (level 7) into the collaboration track (2026-12-31), no change: the facts line is whole from 10990 and the asked-again
+  // form keeps its trip deaths from 11014 (a scan in steps of 1 from 10000 to 13000), both under the budget.
+  work: 11042,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -326,6 +343,11 @@ export function capLines(
     characters += length;
   }
   return lines.filter((_, index) => chosen.has(index));
+}
+
+/** A shrink level's cap on a list (the last level's value for a level past the table). */
+export function shownAt(table: readonly number[], level: number): number {
+  return table[Math.min(level, table.length - 1)] ?? Infinity;
 }
 
 /** The text cut to `maxChars` characters, the last one an ellipsis; unchanged when it already fits. */

@@ -112,7 +112,12 @@ export interface ScoreInput {
   readonly share?: number;
 }
 
-/** Words for a score in prompts; `friend` also sets the trust checks of `order-consent.ts` (`orderShare`, `isFriend`). */
+/**
+ * Words for a score in prompts. The friend band also sets the trust checks of `order-consent.ts` (`orderShare`,
+ * `isFriend`), the offer filter (`village/offer.ts`) and the board's check before a move (`village/board.ts`, which
+ * answers "not best friend" in the partner's place: a Rule #0 exception the owner reviews, spec
+ * 2026-12-23-collab-s1-move-in "For the owner's review").
+ */
 export type Band = "enemy" | "dislike" | "neutral" | "like" | "friend";
 
 /** Wall clock times (ms) of the scored events that halve on a repeat, newest last; only those inside the repeat window count. */

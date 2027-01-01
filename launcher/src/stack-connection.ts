@@ -1,6 +1,7 @@
 // Tells the player when a running bot loses its Minecraft connection, when it is back, and when it does not try again
 // (plan 2026-12-27-fix-lost-connection Task 4). The host's `GET /diagnostics/runtime` tells it (`runtime-supervisor-requests.ts`).
 import { describeKick } from "./listener/listener.ts";
+import { dropFromBrain, stopIdleBrainOrSay } from "./stack-brain.ts";
 import { isStopRequested, writeOtherAgents, type RunningBot, type StackState } from "./stack-state.ts";
 
 const WATCH_INTERVAL_MS = 5_000;
@@ -61,6 +62,9 @@ export async function watchBotConnection(state: StackState, bot: RunningBot): Pr
       bot.status = "ended";
       writeOtherAgents(state);
       state.deps.say(`${bot.username} lost the server (${reasonOf(outage)}) and does not try again: ${why}. Fix that, then: mine-ai bot start ${bot.id}`);
+      // As for a host that ended by itself (`stack-bots.ts`): the one brain gets the bot's remove, and an idle brain stops.
+      dropFromBrain(state, bot);
+      void stopIdleBrainOrSay(state);
       return;
     }
     if (outage !== null) {

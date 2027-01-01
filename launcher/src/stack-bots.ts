@@ -1,12 +1,12 @@
-// One bot = one host process and one brain process, started and stopped together (spec D3).
+// One bot = one host process, taken into the one brain of the stack (`stack-brain.ts`) on start and out of it on stop (spec D3).
 import { join } from "node:path";
 import { appEntry } from "./paths.ts";
 import { findPersona, listPersonas, type PersonaEntry } from "./personas.ts";
 import { isPersonaId, settingsPath } from "./settings.ts";
-import { isStopRequested, logFile, otherAgentsFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
+import { addToBrain, dropFromBrain, removeFromBrain, stopIdleBrainOrSay, stoppedWhileStarting } from "./stack-brain.ts";
+import type { ChildExit } from "./processes.ts";
+import { describeExit, isStopRequested, logFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
 import { watchBotConnection } from "./stack-connection.ts";
-
-export { writeOtherAgents };
 
 const HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 const BOT_STOP_TIMEOUT_MS = 10_000;
@@ -34,7 +34,7 @@ function unknownPersona(state: StackState, name: string): BotOutcome {
   return { ok: false, reason: "unknown-persona", message: `No persona "${name}": no file in ${personasFolder(state)} has that id or username. A persona file is <id>.json holding a "username" of 1 to 16 letters, digits or underscores; its id must not start with a dot.` };
 }
 
-/** Sets the status of a bot and tells the brains. */
+/** Sets the status of a bot and tells the brain (`writeOtherAgents`). */
 function setStatus(state: StackState, bot: RunningBot, status: BotStatus): void {
   bot.status = status;
   writeOtherAgents(state);
@@ -62,22 +62,6 @@ function hostArguments(state: StackState, bot: RunningBot): string[] {
   ];
 }
 
-function brainArguments(state: StackState, bot: RunningBot, persona: PersonaEntry): string[] {
-  return [
-    appEntry(state.deps.appRoot, "brain/src/main.ts"),
-    "--agent", `${persona.path}=http://127.0.0.1:${bot.hostPort}/mcp`,
-    "--other-agents-file", otherAgentsFile(state),
-    "--model-slots", String(state.manifest.brainModelSlots),
-  ];
-}
-
-/** The manifest's `brainEnv` plus the model endpoint from the settings: the brain's only configuration besides flags. */
-function brainEnvironment(state: StackState): Record<string, string> {
-  const { llm } = state.settings;
-  const endpoint: Record<string, string> = llm.kind === "remote" ? { MINE_AI_LLM_BASE_URL: llm.baseUrl, MINE_AI_LLM_API_KEY: llm.apiKey } : { MINE_AI_LLM_BASE_URL: `${state.ollama?.baseUrl}/v1` };
-  return { ...state.manifest.brainEnv, ...endpoint, MINE_AI_LLM_MODEL: llm.model };
-}
-
 function usedPorts(state: StackState): Set<number> {
   return new Set([state.settings.controlPort, ...[...state.bots.values()].map((bot) => bot.hostPort)]);
 }
@@ -90,27 +74,29 @@ async function hostIsHealthy(state: StackState, port: number): Promise<boolean> 
   }
 }
 
-function describeExit(exit: { code: number | null; error?: string }): string {
-  return exit.error ?? `code ${exit.code}`;
-}
-
-/** Tells the player when a process of a running bot ends by itself; its own stop is not reported. */
-function reportEndOf(state: StackState, bot: RunningBot, what: "host" | "brain", exited: Promise<{ code: number | null; error?: string }>): void {
+/**
+ * Tells the player when the host of a running bot ends by itself; its own stop is not reported. The bot is ended, its
+ * `remove` is written without waiting, and an idle brain stops (a failed stop is said on its own line).
+ */
+function reportEndOf(state: StackState, bot: RunningBot, exited: Promise<ChildExit>): void {
   void exited.then((exit) => {
     if (bot.status !== "running") return;
     setStatus(state, bot, "ended");
-    state.deps.say(`The ${what} of ${bot.username} ended (${describeExit(exit)}); ${bot.username} is no longer playing. See ${logFile(state, `${what}-${bot.id}`)}. Start it again with: mine-ai bot start ${bot.id}`);
+    state.deps.say(`The host of ${bot.username} ended (${describeExit(exit)}); ${bot.username} is no longer playing. See ${logFile(state, `host-${bot.id}`)}. Start it again with: mine-ai bot start ${bot.id}`);
+    dropFromBrain(state, bot);
+    void stopIdleBrainOrSay(state);
   });
 }
 
 /**
- * Starts the host, waits for its `/health`, then starts the brain. Returns the failure line, or null. The bot may be
- * stopped at any await (while it waits in the queue, for a port, for the health): it is looked at again after each, before
- * anything is spawned and before the outcome is classified, so a stopped bot leaves no host or brain behind.
+ * Starts the host, waits for its `/health`, then takes the bot into the brain. Returns the failure line, or null. The bot
+ * may be stopped at any await (while it waits in the queue, for a port, for the health, for the brain's answer): it is
+ * looked at again after each, before anything is spawned and before the outcome is classified, so a stopped bot leaves
+ * no host behind; `stopBot` takes it out of the brain.
  */
-async function launchBot(state: StackState, bot: RunningBot, persona: PersonaEntry): Promise<string | null> {
+async function launchBot(state: StackState, bot: RunningBot): Promise<string | null> {
   const { deps, manifest } = state;
-  const stopped = `${bot.username} was stopped while it was starting.`;
+  const stopped = stoppedWhileStarting(bot);
   const stillStarting = (): boolean => !isStopRequested(state) && state.bots.get(bot.id) === bot && bot.status === "starting";
   if (!stillStarting()) return stopped;
   bot.hostPort = await deps.freePort(state.settings.hostBasePort, usedPorts(state));
@@ -124,10 +110,20 @@ async function launchBot(state: StackState, bot: RunningBot, persona: PersonaEnt
     return `The host of ${bot.username} ${reason}. See ${logFile(state, `host-${bot.id}`)}.`;
   }
   writeOtherAgents(state);
-  const brain = state.children.spawn(`brain-${bot.id}`, deps.bunPath, brainArguments(state, bot, persona), { env: brainEnvironment(state), cwd: deps.appRoot, logFile: logFile(state, `brain-${bot.id}`) });
+  let failure = await addToBrain(state, bot);
+  // A stop that overtook the add ended the bot itself (`stopBot`: its remove, its host, the idle brain).
+  if (!stillStarting()) return failure === null ? stopped : failure;
+  // A host that ended while the brain took it in is the failure, whatever the brain answered: no running bot, and no fault of the brain.
+  if (!host.isRunning()) failure = `The host of ${bot.username} ended (${describeExit(await host.exited)}) while the brain took it in. See ${logFile(state, `host-${bot.id}`)}.`;
+  if (failure !== null) {
+    // Forgotten before the start's cleanup: `startBot` then asks the idle brain to stop, as no bot plays in it.
+    forgetBot(state, bot);
+    await removeFromBrain(state, bot);
+    await state.children.stop(`host-${bot.id}`, { timeoutMs: BOT_STOP_TIMEOUT_MS });
+    return failure;
+  }
   setStatus(state, bot, "running");
-  reportEndOf(state, bot, "host", host.exited);
-  reportEndOf(state, bot, "brain", brain.exited);
+  reportEndOf(state, bot, host.exited);
   // Watches the host's connection until the bot stops or is removed (`stack-connection.ts`); a stack test supplies a no-op.
   void (deps.watchBotConnection ?? watchBotConnection)(state, bot);
   return null;
@@ -141,8 +137,8 @@ function noServerToJoin(state: StackState): string {
 }
 
 /**
- * Starts the bot with the persona file `<root>/personas/<id>.json`: its host first, its brain once the host answers
- * `/health`. Starts run one at a time. A failure is reported to the player and leaves nothing running for that bot.
+ * Starts the bot with the persona file `<root>/personas/<id>.json`: its host first, then the one brain takes it in once the
+ * host answers `/health`. Starts run one at a time. A failure is reported to the player and leaves nothing running for that bot.
  */
 export async function startBot(state: StackState, name: string): Promise<BotOutcome> {
   const notReady = (message: string): BotOutcome => ({ ok: false, reason: "not-ready", message });
@@ -154,13 +150,17 @@ export async function startBot(state: StackState, name: string): Promise<BotOutc
   if (persona === null) return unknownPersona(state, name);
   const id = persona.id;
   const existing = state.bots.get(id);
-  if (existing?.status === "ended") await stopBot(state, id);
-  else if (existing?.status === "stopping") return notReady(`${persona.username} is stopping; start it again once it has stopped.`);
-  else if (existing) return { ok: false, reason: "already-running", message: `${persona.username} is already ${existing.status === "starting" ? "starting" : "running"}.` };
-  const bot: RunningBot = { id, username: persona.username, hostPort: 0, status: "starting" };
+  if (existing?.status === "ended") {
+    await stopBot(state, id);
+    // Looked at again from the top: another start of this bot, or a stop of the stack, may have come during that stop.
+    return startBot(state, name);
+  }
+  if (existing?.status === "stopping") return notReady(`${persona.username} is stopping; start it again once it has stopped.`);
+  if (existing) return { ok: false, reason: "already-running", message: `${persona.username} is already ${existing.status === "starting" ? "starting" : "running"}.` };
+  const bot: RunningBot = { id, username: persona.username, hostPort: 0, status: "starting", personaPath: persona.path };
   state.bots.set(id, bot);
   writeOtherAgents(state);
-  const run = state.botQueue.then(() => launchBot(state, bot, persona));
+  const run = state.botQueue.then(() => launchBot(state, bot));
   state.botQueue = run.catch(() => undefined);
   let failure: string | null;
   try {
@@ -174,6 +174,8 @@ export async function startBot(state: StackState, name: string): Promise<BotOutc
     if (bot.status === "starting") forgetBot(state, bot);
     await state.children.stop(`host-${id}`, { timeoutMs: BOT_STOP_TIMEOUT_MS });
   }
+  // The failed start may have been the last bot playing: the brain it left alone is stopped (no bot playing, no brain).
+  await stopIdleBrainOrSay(state);
   return { ok: false, reason: "failed", message: failure };
 }
 
@@ -185,15 +187,20 @@ function findRunningBot(state: StackState, name: string): RunningBot | null {
   return [...state.bots.values()].find((bot) => bot.username.toLowerCase() === wanted) ?? null;
 }
 
-/** Ends the brain, then the host. `name` is a persona id or username. A bot that does not run is a `not-running` answer, not an error. */
+/**
+ * Takes the bot out of the brain, ends its host, then stops the brain if no other bot plays in it. `name` is a persona id
+ * or username. A bot that does not run is a `not-running` answer, not an error. A brain that does not stop is said on its
+ * own line; the stop still answers ok.
+ */
 export async function stopBot(state: StackState, name: string): Promise<BotOutcome> {
   const bot = findRunningBot(state, name);
   if (!bot) return { ok: false, reason: "not-running", message: `${findStartablePersona(state, name)?.username ?? name} is not running.` };
   const id = bot.id;
   if (bot.status === "stopping") return { ok: false, reason: "not-running", message: `${bot.username} is already stopping.` };
   setStatus(state, bot, "stopping");
-  await state.children.stop(`brain-${id}`, { timeoutMs: BOT_STOP_TIMEOUT_MS });
+  await removeFromBrain(state, bot);
   await state.children.stop(`host-${id}`, { timeoutMs: BOT_STOP_TIMEOUT_MS });
   forgetBot(state, bot);
+  await stopIdleBrainOrSay(state);
   return { ok: true, message: `${bot.username} stopped.` };
 }

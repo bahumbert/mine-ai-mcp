@@ -13,7 +13,7 @@ import { writeThirdPartyNotices } from "./third-party-notices.ts";
 export const ENTRY_POINTS = [
   "launcher/src/main.ts", // the Start-menu entry, the setup's `install` steps and the background launcher (`client.ts` spawns `start`)
   "src/server/host.ts", // one per bot, spawned by the launcher (`stack-bots.ts`)
-  "brain/src/main.ts", // one per bot, spawned by the launcher (`stack-bots.ts`)
+  "brain/src/main.ts", // one for all bots, spawned by the launcher (`stack-brain.ts`)
   "launcher/src/listener/main.ts", // the chat-command listener of a remote server (`spawn-listener.ts`)
   "src/server/runtime-process.ts", // the MCP runtime, spawned by the host as its sibling (`host.ts`)
 ] as const;

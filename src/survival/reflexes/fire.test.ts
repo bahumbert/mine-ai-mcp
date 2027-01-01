@@ -25,6 +25,7 @@ import { hasFireDanger } from "../perception/fire-danger.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { confirmFakeDigs } from "../../test-support/life-saving-placements.js";
+import { holdStandingSignClaim, STANDING_SIGN } from "../../test-support/sign-claim-room.js";
 import { pendingLifeSavingPlacements, recordLifeSavingPlacement, setLifeSavingRemovalContext } from "../../world/life-saving-placements.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
@@ -534,6 +535,24 @@ test("a lava step placed in a foreign region is removed before the action resume
   assert.deepEqual(pendingLifeSavingPlacements(scene.bot), []);
 });
 
+test("a step another owner's sign now guards is left with the owner named and no advice to return", async () => {
+  await using resources = new AsyncDisposableStack();
+  const scene = foreignPoolScene(resources);
+  const cell = scene.bot.entity.position.floored().offset(1, 0, 0);
+  scene.fake.setCell(cell, "cobblestone");
+  const sign = cell.offset(0, 1, 0);
+  scene.fake.setCell(sign, STANDING_SIGN);
+  await holdStandingSignClaim(scene.data, scene.bot, sign, "Theo");
+  recordLifeSavingPlacement(scene.bot, cell, "block");
+  const { output } = await scene.startInterrupted();
+  await scene.leavePit();
+  await scene.clock.advance(500);
+  const told = ((await output).interruptions ?? []).join("|");
+  assert.match(told, /left a life-saving block in .*pool.* at -?\d+ \d+ -?\d+: it is "Theo"'s cobblestone: leave it\./u, told);
+  assert.doesNotMatch(told, /Return to remove/u, told);
+  assert.equal(scene.bot.blockAt(cell)?.name, "cobblestone");
+});
+
 test("a removal that cannot reach the step reports its region and retries at the next safe moment", async () => {
   await using resources = new AsyncDisposableStack();
   const scene = foreignPoolScene(resources);
@@ -546,7 +565,7 @@ test("a removal that cannot reach the step reports its region and retries at the
   await scene.leavePit();
   await scene.clock.advance(100);
   const finished = await output;
-  assert.match((finished.interruptions ?? []).join("|"), /left a life-saving block in .* at 12 65 0/);
+  assert.match((finished.interruptions ?? []).join("|"), /left a life-saving block in .* at 12 65 0\. Return to remove it when safe or ask its owner\./);
   assert.match(JSON.stringify(outcomes), /leftInRegion.*12.*65.*pool/);
   assert.equal(pendingLifeSavingPlacements(scene.bot).length, 1);
   assert.equal(scene.data.read("SELECT * FROM notes").length, 1);

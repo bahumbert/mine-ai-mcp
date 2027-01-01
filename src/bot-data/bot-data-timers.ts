@@ -1,5 +1,5 @@
-// The waits and timers of the store worker's client: the close wait follows the globals (a test's fake clock), the
-// bound of a replacement's open, the bound of a first open and the call limit are real time.
+// The waits and timers of the store worker's client. Every bound on the thread's answer is real time by default:
+// the close wait, a replacement's open, a first open and the call limit.
 
 /** How long `close()` waits for the worker's `closed` answer before it stops the thread without waiting for it. */
 export const BOT_DATA_CLOSE_WAIT_MS = 2_000;
@@ -32,8 +32,8 @@ export interface CallLimitClock {
   after(ms: number, fire: () => void): () => void;
 }
 
-/** Reads the global timers at each call, so a test's installed fake clock is the one that sees the close wait. */
-export const defaultBotDataTimers: BotDataTimers = {
+/** Reads the global timers at each call: a test that counts or drives the close wait on its installed fake clock passes it as `timers`. */
+export const globalBotDataTimers: BotDataTimers = {
   setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
 };

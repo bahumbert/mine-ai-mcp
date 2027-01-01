@@ -1,5 +1,6 @@
 // The words of a homeless bot's step question: the small home it can build now, and the step that builds it (spec 2026-12-27-fix-first-house).
-import { groundText, type HomeSite } from "../building/site-survey.ts";
+import { noHouseHereWords } from "../building/new-site.ts";
+import { groundText, surveyFor, type HomeSite } from "../building/site-survey.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { starterBlockCount } from "../building/small-home.ts";
 import { starterFor } from "../building/templates.ts";
@@ -7,8 +8,8 @@ import { BodyDown } from "../body-down.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { starterStep, type StarterFacts, type SiteDig } from "../caring-finders.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import type { Work } from "./work.ts";
-import { freeBag, starterFacts, surveyFor, type OpportunitySource } from "./house-opportunities.ts";
+import { isOwnGoal, type Work } from "./work.ts";
+import { freeBag, starterFacts, untoldByMove, type OpportunitySource } from "./house-opportunities.ts";
 
 /** A hostile this near (blocks) holds the step words: a fight comes first, the house after it. */
 export const HOSTILE_NEAR_BLOCKS = 16;
@@ -53,10 +54,13 @@ function bagCouldHoldStarter(source: OpportunitySource, snapshot: BotSnapshot): 
   return items >= starterBlockCount(template);
 }
 
-/** Whether the words can apply at all: a step of the bot's own, a homeless build-capable bot, in the overworld, by day, with no hostile close. */
+/**
+ * Whether the words can apply at all: a step of the bot's own (an errand for a member is not), a homeless build-capable bot,
+ * no village move that keeps other sites untold, in the overworld, by day, with no hostile close.
+ */
 function houseStepWanted(source: OpportunitySource, snapshot: BotSnapshot, work: Pick<Work, "objective" | "situation">, skills: readonly string[]): boolean {
-  if (work.situation !== null || work.objective.requester !== null || !skills.includes("build")) return false;
-  if (source.memory.hasOwnHome() || source.memory.building.unfinished !== null) return false;
+  if (!isOwnGoal(work) || !skills.includes("build")) return false;
+  if (source.memory.hasOwnHome() || source.memory.building.unfinished !== null || untoldByMove(source, snapshot.dimension)(null)) return false;
   if (!sameDimension(snapshot.dimension, "overworld") || snapshot.clock?.phase === "night") return false;
   return !snapshot.mobs.some((mob) => mob.hostile && mob.distance <= HOSTILE_NEAR_BLOCKS);
 }
@@ -65,10 +69,14 @@ function houseStepWanted(source: OpportunitySource, snapshot: BotSnapshot, work:
 export async function workHouseWords(source: OpportunitySource, snapshot: BotSnapshot, work: Pick<Work, "objective" | "situation">, skills: readonly string[]): Promise<string | undefined> {
   if (!houseStepWanted(source, snapshot, work, skills) || !bagCouldHoldStarter(source, snapshot)) return undefined;
   try {
-    const { sites } = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
+    const partner = source.village?.pendingMove?.()?.partner;
+    const { sites } = await surveyFor(source.runtime, source.log).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self, partner);
     const site = sites[0] ?? null;
-    const starter = await starterFacts(source, { ...snapshot, inventory: freeBag(source, snapshot.inventory) }, site?.door ?? null);
-    return starter === null ? undefined : houseStepWords(starter, snapshot.position, site);
+    const starter = await starterFacts(source, { ...snapshot, inventory: freeBag(source, snapshot.inventory) }, site?.door ?? null, false);
+    if (starter === null) return undefined;
+    // Too close to another's land, the build would not stand where the bot does: its own ground is not named, as in the goal hint.
+    const tooNear = noHouseHereWords(source.memory.areas, source.self, snapshot.dimension, snapshot.position, partner) !== "";
+    return houseStepWords(tooNear ? { ...starter, dig: null } : starter, snapshot.position, site);
   } catch (error) {
     if (error instanceof BodyDown) throw error;
     source.log(`could not work out the house step: ${String(error)}`);

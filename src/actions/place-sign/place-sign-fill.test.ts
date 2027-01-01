@@ -5,6 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { setSignScanner } from "../../world/claim-provider.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import type { RequestEvidence } from "../../session/request.js";
@@ -359,3 +360,179 @@ for (const rate of [20, 10]) {
     await finish(h, added);
   });
 }
+
+// A claim writes over a free village house's sign (collaboration S3 D6): line 1 blank, the claimer's name first.
+const claim = { x: 2, y: 64, z: 0, facing: "north", lines: ["Builder", "Hello"], claim_free: true };
+
+for (const rate of [20, 10]) {
+  for (const front of ["", "   ", "\nold line"]) test(`a claim writes over a sign whose line 1 is blank (${JSON.stringify(front)}) and confirms (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setText(h, front, "Back");
+    const result = await h.clock.settle(h.run({}), 6_000);
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.sign.confirmed, true);
+    assert.equal(result.sign.placed, false);
+    assert.deepEqual(result.sign.lines, ["Builder", "Hello", "", ""]);
+    assert.equal(packets(h).length, 1);
+    assert.equal(packets(h, "update_sign").length, 1);
+    assert.equal(h.bot.blockAt(target)?.getSignText()[0], "Builder\nHello\n\n");
+    assert.equal(h.checkpoint().mode, "fill");
+    await finish(h, added);
+  });
+
+  test(`a claim whose line 1 holds a name is taken: no packet, both sides unchanged (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setText(h, "Other", "Back");
+    const result = await h.clock.settle(h.run({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_CELL_TAKEN.*first line already names someone, so the house is claimed/);
+    assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+    assert.deepEqual(h.bot.blockAt(target)?.getSignText(), ["Other\n\n\n", "Back\n\n\n"]);
+    await finish(h, added);
+  });
+
+  test(`a claim at a cell with no standing sign is refused with no packet (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, { cells: {} }, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const result = await h.clock.settle(h.run({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_NO_STANDING_SIGN/);
+    assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+    await finish(h, added);
+  });
+
+  test(`a village home of another member is claimed (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: "Other", label: "village home", dimension: h.bot.game.dimension, min: target, max: target, plot: { kind: "home", centre: target }, village: true })]);
+    setText(h, "", "");
+    const result = await h.clock.settle(h.run({}), 6_000);
+    assert.equal(result.status, "succeeded");
+    await finish(h, added);
+  });
+
+  for (const [label, region] of [
+    ["another member's plain box", { owner: "Other", label: "Other's house" }],
+    ["another member's farm plot that is not a village", { owner: "Other", label: "Other's farm", plot: { kind: "farm" as const, centre: target } }],
+  ] as const) test(`a claim refuses ${label} with no packet (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, dimension: h.bot.game.dimension, min: target, max: target, ...region })]);
+    setText(h, "", "");
+    const result = await h.clock.settle(h.run({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /protected region/);
+    assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+    await finish(h, added);
+  });
+
+  test(`a village home with another member's plain box on the same cell still refuses a claim (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const dimension = h.bot.game.dimension;
+    setProtectedRegionsProvider(h.bot, () => [
+      protectedRegion({ regionId: 1, owner: "Other", label: "village home", dimension, min: target, max: target, plot: { kind: "home", centre: target }, village: true }),
+      protectedRegion({ regionId: 2, owner: "Third", label: "Third's house", dimension, min: target, max: target }),
+    ]);
+    setText(h, "", "");
+    const result = await h.clock.settle(h.run({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /protected region/);
+    assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+    await finish(h, added);
+  });
+
+  test(`a village home of another member still refuses a fill_blank without claim_free: no packet (${rate} tps)`, async (t) => {
+    const h = setup(t, rate);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: "Other", label: "village home", dimension: h.bot.game.dimension, min: target, max: target, plot: { kind: "home", centre: target }, village: true })]);
+    setText(h, "", "");
+    const result = await h.clock.settle(h.run({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /protected region/);
+    assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+    await finish(h, added);
+  });
+
+  for (const when of ["look", "editor"] as const) test(`a rival's name appears on line 1 during the claim's ${when}: taken, no text written (${rate} tps)`, async (t) => {
+    let change = () => {};
+    const h = setup(t, rate, when === "look" ? { overrides: { lookAt: async () => { change(); } } } : {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    change = () => setText(h, "Rival", "Back");
+    if (when === "editor") h.bot.once("signOpen", change);
+    const result = await h.clock.settle(h.run({}), 6_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_CELL_TAKEN/);
+    assert.equal(packets(h).length, when === "look" ? 0 : 1);
+    assert.equal(packets(h, "update_sign").length, 0);
+    assert.equal(h.bot.blockAt(target)?.getSignText()[0], "Rival\n\n\n");
+    await finish(h, added);
+  });
+
+  test(`a claim whose server answers other text than it wrote is partial, with no second write (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const remove = h.server.onPacket("update_sign", () => h.server.answer(() => {
+      setText(h, "Corrected", "Back");
+      h.bot._client.emit("tile_entity_data", { location: target, nbtData: h.bot.blockAt(target)!.entity });
+    }));
+    const result = await h.clock.settle(h.run({}), 6_000);
+    assert.equal(result.status, "partial");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_TEXT_UNCONFIRMED/);
+    assert.equal(packets(h).length, 1);
+    assert.equal(packets(h, "update_sign").length, 1);
+    remove();
+    await finish(h, added);
+  });
+
+  test(`a second claimer finds the first one's name and is taken, one click and one write (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    setText(h, "", "Back");
+    assert.equal((await h.clock.settle(h.run({}), 6_000)).status, "succeeded");
+    const rival = h.action.begin(h.action.parse({ ...claim, lines: ["Rival", "Hi"] }), new AbortController().signal, () => {});
+    const result = await h.clock.settle(rival({}), 1_000);
+    assert.equal(result.status, "failed");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_CELL_TAKEN/);
+    assert.equal(packets(h).length, 1);
+    assert.equal(packets(h, "update_sign").length, 1);
+    await finish(h, added);
+  });
+
+  test(`a claim scans the signs after its confirmed write, and a refused one does not (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, {}, claim);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    let scans = 0;
+    setSignScanner(h.bot, () => { scans += 1; });
+    setText(h, "Other", "");
+    assert.equal((await h.clock.settle(h.run({}), 1_000)).status, "failed");
+    assert.equal(scans, 0);
+    setText(h, "", "");
+    const retry = h.action.begin(h.action.parse(claim), new AbortController().signal, () => {});
+    assert.equal((await h.clock.settle(retry({}), 6_000)).status, "succeeded");
+    assert.equal(scans, 1);
+    setSignScanner(h.bot, null);
+    await finish(h, added);
+  });
+}
+
+test("a claim needs a non-empty first line and no sign item or fill_blank: refused at parse, no packet", (t) => {
+  const h = setup(t, 20, {}, claim);
+  assert.throws(() => h.action.parse({ ...claim, lines: ["  ", "Hello"] }), /PLACE_SIGN_CLAIM_NAME/);
+  assert.throws(() => h.action.parse({ ...claim, sign_item: "oak_sign" }), /PLACE_SIGN_CLAIM_EXCLUSIVE/);
+  assert.throws(() => h.action.parse({ ...claim, fill_blank: true }), /PLACE_SIGN_CLAIM_EXCLUSIVE/);
+  assert.equal(packets(h).length + packets(h, "update_sign").length, 0);
+});

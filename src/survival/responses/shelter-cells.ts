@@ -4,8 +4,10 @@ import { Vec3 } from "vec3";
 import { liveBlockReader } from "../../navigation/mineflayer/world.js";
 import { navigationFeet, safeSupportingCell } from "../../navigation/world/block-geometry.js";
 import { cellIntersectsBody } from "../../utils/geometry.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { entityDimensions } from "../../world/entity-dimensions.js";
 import type { WorldBlock } from "../../world/index.js";
+import { foreignRegionAt, regionRefusalText } from "../../world/protected-regions.js";
 import type { ResponseContext } from "../control/combat/context.js";
 import { isThreat } from "../perception/combat/threats.js";
 import { fullProtectionBlock } from "../positioning/combat/build-protection.js";
@@ -17,6 +19,29 @@ export type Entity = Parameters<Bot["attack"]>[0];
 export const SIDES = PROTECTION_SIDES;
 /** A mob this close is in the shaft with the bot, and the only fight left is the one at arm's length. */
 const SHAFT_REACH = 2;
+
+/**
+ * Why the shaft may not dig a cell of another owner's: a foreign protected region, or a container, sign or door another
+ * owner guards (`guardedBreak`, spec 2026-12-23-collab-s2a-chests D2). Null when the bot may dig it. The estimate and the
+ * construction both ask this one question, so they refuse the same cells.
+ */
+export function shaftCellRefusal(bot: Bot, block: { readonly name: string; readonly position: Vec3 }): string | null {
+  const region = foreignRegionAt(bot, block.position);
+  const reason = region !== null ? `it is ${regionRefusalText(region)}` : guardedBreak(bot, block.position);
+  if (reason === null) return null;
+  const { x, y, z } = block.position;
+  return `shaft cell ${block.name} at (${x}, ${y}, ${z}): ${reason}`;
+}
+
+/**
+ * What the bot can do once another owner's cell stops the shaft (`shaftCellRefusal`): another spot, or the ring of
+ * `wallInBlocks` that digs nothing. Both need placing for the cap, so with placing not permitted it names moving away.
+ */
+export function othersShaftNextStep(terrain: { readonly place: boolean }, wallInBlocks: number): string {
+  return terrain.place
+    ? `Another spot or ${wallInBlocks} blocks to wall in with would let the hide finish.`
+    : "Placing blocks is not permitted, so no shelter can be built here or elsewhere: move away instead.";
+}
 
 /**
  * Whether the floor under `feet` holds the cell's centre at the body's height. A bottom slab or a fence top beside the

@@ -5,7 +5,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { FakeCell, FakeHarness, ShotProjectile, Weather } from "../../../src/test-support/fake-bot/index.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
-import { joinOnFake, joinOnServer } from "./other-player.ts";
+import { type OtherPlayer, joinOnFake, joinOnServer } from "./other-player.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
 import { acknowledgedCommand } from "../drivers/server-commands.ts";
@@ -16,22 +16,7 @@ export { blockArgument } from "./subject-position.ts";
 /** A cell or a point written in arena-local coordinates, as the fixtures and the checks write them. */
 export type LocalPoint = readonly [number, number, number];
 
-/** The game modes a second player is put in. */
-export type OtherPlayerMode = "survival" | "spectator";
-
-/** A second player on the server: another client the bot hears of, not one a check acts through. */
-export interface OtherPlayer {
-  /** The server moves the player to `position` (a world position); the bot hears of it over the next ticks. */
-  moveTo(position: Vec3): Promise<void>;
-  /** The server puts the player in a game mode (`/gamemode`). */
-  setGameMode(mode: OtherPlayerMode): Promise<void>;
-  /** The player logs out. */
-  leave(): Promise<void>;
-  /** `/damage <name> <amount>` (type generic, no source): the player's health drops by `amount`; the client hears it in its metadata, the check waits for it. */
-  hurt(amount: number): Promise<void>;
-  /** `/kill <name>`: the player dies and the server brings them back with the same entity id (the check waits for the removal and the return). */
-  kill(): Promise<void>;
-}
+export type { OtherPlayer, OtherPlayerMode } from "./other-player.ts";
 
 /** Mineflayer keeps the ridden entity on the bot too; its typings leave it out. */
 export type ContractBot = Bot & { vehicle?: Entity | null };

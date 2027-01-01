@@ -5,6 +5,8 @@ import { recordChunk, temporaryBotData } from "../../../src/test-support/bot-dat
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { SqlBotData } from "../../../src/bot-data/sql-bot-data.js";
 import { plotBox } from "../../../src/world/plots.ts";
+import { homeSitesSql } from "../bot-data-sql.ts";
+import { nearOthersZone } from "../land/plots.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { siteBox } from "./house-site.ts";
@@ -97,6 +99,18 @@ test("a site whose north-facing box overlaps a protected area is dropped; one ov
   const behind = { x: door.x, y: door.y, z: siteBox(planTemplate(classicTemplate(style.id, "small")!, siteAt(door, null))).max.z };
   assert.ok(behind.z > north.max.z, "precondition: the cell is behind the starter's box");
   assert.equal((await homeSites(runtime, runtime.snapshot, [area(behind, behind)], style, "self")).length, 1);
+});
+
+test("a nether area over the same columns as a site drops no overworld site; an overworld one and an area with no dimension still drop it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 0, z: 0 });
+  const runtime = surveyRuntime(data);
+  const door = { x: 8, y: 64, z: 5 };
+  const north = starterBoxAt(door, null);
+  const area = (dimension?: string): ProtectedArea => ({ regionId: 1, label: "house", owner: "self", min: north.min, max: north.max, ...(dimension === undefined ? {} : { dimension }) });
+  assert.equal((await homeSites(runtime, runtime.snapshot, [area("minecraft:the_nether")], style, "self")).length, 1);
+  assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area("minecraft:overworld")], style, "self"), []);
+  assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area()], style, "self"), []);
 });
 
 test("a site is dropped when its 9 x 9 starter plot overlaps a home plot: 14 blocks off a normal home, kept at 15 (spec 2026-12-24-small-homes D7)", async (t) => {
@@ -244,6 +258,20 @@ test("the cache re-reads when the bot changes dimension within 60 s", async (t) 
   assert.deepEqual((await survey.sites(runtime, nether, style, "self")).sites.map(doorOf), [[40, 64, 5]], "the Nether bot gets Nether sites, not the overworld's");
 });
 
+test("the cache re-reads when a move's partner is named or gone within 60 s", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 1, z: 0 });
+  const runtime = surveyRuntime(data);
+  runtime.areas.push(aylaHome({ x: 50, y: 64, z: 8 }));
+  const survey = new HomeSurvey(() => {});
+  const sites = async (partner?: string) => (await survey.sites(runtime, runtime.snapshot, style, "Tom", partner)).sites.map(doorOf);
+  assert.deepEqual(await sites(), [], "too near Ayla's land");
+  assert.deepEqual(await sites("Ayla"), [[24, 64, 5]], "beside the partner");
+  assert.deepEqual(await sites(), []);
+});
+
 // Room to grow: the dry explored neighbours whose ground lies within 4 blocks of the site's (a plains neighbour counts,
 // a slope's does not). Unexplored neighbours are unknown, not bad.
 const neighbours = (x: number, z: number): [number, number][] =>
@@ -329,3 +357,52 @@ for (const [cx, cz] of [[5, 5], [-5, -5]] as const) {
     });
   }
 }
+
+/** Ayla's home plot row around `centre`: a base of others to any other bot. */
+function aylaHome(centre: Position): ProtectedArea {
+  const { min, max } = plotBox("home", centre);
+  return { regionId: 1, label: "home", owner: "Ayla", min, max, plot: { kind: "home", centre }, landId: 1 };
+}
+
+test("homeSitesSql leaves out a door 70 blocks from a land's edge and keeps one 71 blocks away, on x and on z, as nearOthersZone says", async (t) => {
+  // Chunk (5, 0) has its door at (88, 64, 5); chunk (0, 5) at (8, 64, 85).
+  for (const [chunk, boxAt] of [
+    [{ x: 5, z: 0 }, (away: number) => ({ min: { x: 0, y: 60, z: -6 }, max: { x: 88 - away, y: 70, z: 6 } })],
+    [{ x: 0, z: 5 }, (away: number) => ({ min: { x: -6, y: 60, z: 0 }, max: { x: 6, y: 70, z: 85 - away } })],
+    // The box east, then south, of the door: the statement's lower bound at its limit.
+    [{ x: 5, z: 0 }, (away: number) => ({ min: { x: 88 + away, y: 60, z: -6 }, max: { x: 108 + away, y: 70, z: 6 } })],
+    [{ x: 0, z: 5 }, (away: number) => ({ min: { x: -6, y: 60, z: 85 + away }, max: { x: 6, y: 70, z: 105 + away } })],
+  ] as const) {
+    const data = temporaryBotData({ closeAfter: t });
+    seedChunk(data, chunk);
+    const runtime = surveyRuntime(data);
+    const door = { x: chunk.x * 16 + 8, y: 64, z: chunk.z * 16 + 5 };
+    for (const [away, kept] of [[70, 0], [71, 1]] as const) {
+      const closed = boxAt(away);
+      const rows = await runtime.queryBotData(homeSitesSql(runtime.snapshot.position, 256, "overworld", 64, [closed])!);
+      assert.equal(rows.length, kept, `${away} from the edge`);
+      const base: ProtectedArea = { regionId: 1, label: "home", owner: "Ayla", seen: true, ...closed };
+      assert.equal(nearOthersZone([base], plotBox("home", door)).length, 1 - kept, `nearOthersZone at ${away}`);
+    }
+  }
+});
+
+test("a survey of 100 better chunks all beside another's land still lists the one outside it", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  // Ayla's home at (88, 88): doors x 8..168 and z 8..168 are too close, chunks 0..9 by 1..10.
+  for (let x = 0; x < 10; x += 1) for (let z = 1; z <= 10; z += 1) seedChunk(data, { x, z });
+  seedChunk(data, { x: 12, z: 1, spread: 2 });
+  const runtime = surveyRuntime(data);
+  const sites = await homeSites(runtime, runtime.snapshot, [aylaHome({ x: 88, y: 64, z: 88 })], style, "Tom");
+  assert.deepEqual(sites.map(doorOf), [[12 * 16 + 8, 64, 1 * 16 + 5]]);
+});
+
+test("a row the query let through is checked again: a site too close to another's land is not listed", async () => {
+  const runtime = new FakeRuntime();
+  runtime.queryBotData = async () => [[5, 0, 64, 0, 0, 0, 0, 0]];
+  const near = aylaHome({ x: 18, y: 64, z: 5 });
+  assert.deepEqual(await homeSites(runtime, runtime.snapshot, [near], style, "Tom"), []);
+  // Her own land is no base of hers, nor is land of another dimension.
+  assert.equal((await homeSites(runtime, runtime.snapshot, [{ ...near, owner: "Tom" }], style, "Tom")).length, 1);
+  assert.equal((await homeSites(runtime, runtime.snapshot, [{ ...near, dimension: "the_nether" }], style, "Tom")).length, 1);
+});

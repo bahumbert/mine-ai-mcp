@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
@@ -57,6 +57,10 @@ export interface Work {
   lastSnapshot: BotSnapshot | null;
   doneSteps: number;
   readonly doneLabels: string[];
+  /** Its last `store_items` that knew left things for lack of room: its work calls offer room in another's chest. */
+  noRoom?: boolean;
+  /** This work, for storing, was told once that a drop would bury what a store keeps: the next drop buries (`skills/drop-items.ts`). */
+  burialRefused?: boolean;
   readonly steps: StepRecord[];
   /** What was carried after each of `steps` (name:count, sorted; null when unknown); not shown to the model, so prompts do not change. */
   readonly carried: (string | null)[];
@@ -94,6 +98,8 @@ export interface Work {
   readonly sentBackSteps: Set<string>;
   /** The items its get_items, craft_item, hunt and trade steps went out to obtain, each with the count it wants to carry (`wantFromStep`): not junk when a full inventory is cleared. */
   readonly wanted: Map<string, number>;
+  /** Each block its collect_block steps mined, and what breaking it gives (game data): the block is had once its drop is carried. */
+  readonly mined: Map<string, readonly string[]>;
   /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
   built: boolean;
   /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
@@ -128,6 +134,10 @@ export interface Work {
   readonly toldPlaces: Set<string>;
   /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
   readonly animalsOffered: Set<string>;
+  /** The partner of the pending move this own building objective was picked for, or was running with its partner online when the move was pending: its end comes when that move is made (plan 2026-12-23-collab-s1-move-in Task 9m). */
+  move?: string;
+  /** For an own goal: when the facts it was chosen from were read (`monotonicNow`), before its goal call; a move agreed since was not among them. */
+  chosenAt?: number;
   /** An order to go and trade with someone: when its terms were proposed (wall ms), null before. Only a trade made since then ends it. */
   proposedAt: number | null;
 }
@@ -141,9 +151,27 @@ export function getsAnimalUses(work: Pick<Work, "objective" | "situation">): boo
   return work.objective.requester === null && (work.situation === null || isHungrySituation(work));
 }
 
+/**
+ * Whether the work is the bot's own goal: no order, situation, trade hand-off or village errand (its need is the poster's).
+ * Only then is a step's fetch hinted, a village notice given and `ask_help` run.
+ */
+export function isOwnGoal(work: Pick<Work, "objective" | "situation">): boolean {
+  const { requester, handoff, needErrand } = work.objective;
+  return requester === null && handoff === undefined && needErrand === undefined && work.situation === null;
+}
+
 /** The work of a hungry question's chosen step: its food need is open by definition. */
 export function isHungrySituation(work: Pick<Work, "situation">): boolean {
   return work.situation?.info.kind === "hungry";
+}
+
+/** What the bot says it is doing (the chat's "Currently doing"): the work on top of its stack with whose it is, then the objectives set aside. */
+export function activityText(stack: readonly Pick<Work, "objective" | "situation">[]): string {
+  const top = stack.at(-1);
+  if (top === undefined) return "idle";
+  const whose = top.situation !== null ? "an event" : top.objective.requester === null && top.objective.needErrand === undefined ? "your own goal" : `for ${top.objective.requester ?? top.objective.needErrand?.poster}`;
+  const paused = stack.slice(0, -1).map((work) => JSON.stringify(work.objective.text));
+  return `${JSON.stringify(top.objective.text)} (${whose})${paused.length === 0 ? "" : `; set aside: ${paused.join(", ")}`}`;
 }
 
 /** A decision to run a step. */
@@ -165,6 +193,8 @@ export interface StepRun {
   readonly died: string | null;
   /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
   readonly leftOpen?: string;
+  /** The door of a house whose sign was hung at the step's end, after its result was told. */
+  readonly signHungAt?: Position;
 }
 
 /** How many of each item is carried (totals per name). */
@@ -200,7 +230,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, turnedDownBy: new Set(), situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
+  return { objective, hint: null, asked: null, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, saidLeft: null, checkAway: 0, step: null, running: null, askedPartner: null, turnedDownBy: new Set(), situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), mined: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, proposedAt: null };
 }
 
 /**

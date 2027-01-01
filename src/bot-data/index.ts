@@ -12,6 +12,7 @@ export * from "./nearest-frontier.js";
 export * from "./observed-write.js";
 export * from "./sign-claims.js";
 export * from "./sign-observations.js";
+export * from "./operations/chest-grants.js";
 export * from "./minecraft-knowledge.js";
 export * from "./minecraft-identity.js";
 export * from "./sql-bot-data.js";

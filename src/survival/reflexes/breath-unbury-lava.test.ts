@@ -1,20 +1,28 @@
 /**
- * A covered head with lava the dig would let in (final review s2 B1, plan 2026-12-24-level6-f-fixes T6): the head block
- * stays, and the bot digs one side's head and feet cell and steps there. The bot stands at (0.5, 64, 0.5), its head cell
+ * A covered head whose block stays: lava the dig would let in (final review s2 B1, plan 2026-12-24-level6-f-fixes T6) or
+ * another owner's guarded block (plan 2026-12-25-collab-after-trust Task 1c). The bot digs one side's head and feet cell
+ * and steps there. The bot stands at (0.5, 64, 0.5), its head cell
  * is (0, 65, 0) and its floor y 63. The fake's lava flows as the game's does, so each lava cell is walled with stone on
  * its open sides: a pocket in rock, which only a dig lets out.
  */
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import { BodyAbort } from "../../session/abort.js";
 import { actionResultSchema, defineAction } from "../../actions/action.js";
+import { createNavigateAction } from "../../actions/navigate/navigate.js";
+import { createPlaceBlockAction } from "../../actions/place-block/place-block.js";
+import { createNavigationRuntime } from "../../navigation/index.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
 import { advanceUntil, buriedBody, type BuriedBody, type BuriedBodyOptions, HEAD, reflexRun } from "../../test-support/buried-body.js";
+import { claimsHeldBy, THEO_SIGN } from "../../test-support/chest-grant-scene.js";
 import { sendCellStates } from "../../test-support/fake-bot/fake-server-digging.js";
-import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { setAir } from "../../test-support/water.js";
+import { roomClaim } from "../../test-support/room-claim.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { attachBreathReflex } from "./breath.js";
 
@@ -155,6 +163,112 @@ for (const { name, cells, arrange, premise = LAVA_PREMISE } of REFUSED_SIDES) {
     assert.deepEqual(body.claims, []);
     assert.deepEqual(body.starts, []);
     assert.match(body.decisions.at(-1) ?? "", premise);
+  });
+}
+
+// A block another owner guards is refused as a protected region's is (`guardedBreak`, as the roof dig and the shaft ask).
+// Theo's room (x 0..2, y 63..66, z 0..2) is a sign claim, in no protected region.
+for (const [where, chest] of [["feet", "1,64,0"], ["head", "1,65,0"]] as const) {
+  test(`a side way out is refused for another owner's guarded chest in its ${where} cell: nothing is dug and the reflex names the lava`, async (t) => {
+    using body = lavaBody(t, { ...ONLY_EAST, "1,64,0": "dirt", "1,65,0": "dirt", "0,66,0": "lava", [chest]: "chest" });
+    await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
+    await reflexRun(body, 2_000, () => false);
+    assert.deepEqual([body.claims, body.starts, body.dug], [[], [], []]);
+    assert.match(body.decisions.at(-1) ?? "", LAVA_PREMISE);
+  });
+}
+
+test("a side way out is taken on the other side when the quicker one holds another owner's chest", async (t) => {
+  // East is one dig (the chest), west two logs: east would be the quicker side.
+  using body = lavaBody(t, { ...sidesOf("bedrock", SIDE_COLUMNS.slice(2)), "1,64,0": "chest", "-1,64,0": "oak_log", "-1,65,0": "oak_log", "0,66,0": "lava" });
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo");
+  await reflexRun(body, 20_000);
+  assert.equal(body.outcomes[0]?.kind, "freed");
+  assert.deepEqual([body.dug, column(body)], [["-1,65,0", "-1,64,0"], "-1,0"]);
+});
+
+/** A claimed door above the head: the block under a door is its owner's, whatever it is, so the head's gravel is Theo's. */
+async function headUnderTheosDoor(t: TestContext, body: BuriedBody): Promise<void> {
+  await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo", { ...roomClaim("Theo"), door: { x: 0, y: 66, z: 0 } });
+}
+
+// The decision is JSON: the owner's name is quoted inside it.
+const THEOS_GRAVEL = String.raw`it is \\"Theo\\"'s gravel: leave it`;
+const GUARDED_HEAD = String.raw`gravel at 0 65 0 fills the bot's head, and `;
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a covering block another owner guards is not dug: the bot digs a side column and steps there (${ticksPerSecond} tps)`, async (t) => {
+    using body = lavaBody(t, { ...ONLY_EAST, "1,64,0": "dirt", "1,65,0": "dirt" }, { ticksPerSecond });
+    await headUnderTheosDoor(t, body);
+    await reflexRun(body, 20_000);
+    assert.equal(body.outcomes[0]?.kind, "freed");
+    assert.deepEqual([body.dug, column(body), body.bot.blockAt(HEAD)?.name], [["1,65,0", "1,64,0"], "1,0", "gravel"]);
+    assert.match(body.decisions[0] ?? "", new RegExp(`${THEOS_GRAVEL}, so it leaves that block and moves its head clear of it`));
+    assert.deepEqual(controlsHeld(body), []);
+  });
+}
+
+const GUARDED_WITHOUT_A_WAY: ReadonlyArray<{ readonly name: string; readonly cells: Cells; readonly health?: number; readonly why: string }> = [
+  { name: "no safe side", cells: sidesOf("bedrock"), why: "no side way out is safe" },
+  { name: "too little health left for the side digs", cells: { ...ONLY_EAST, "1,64,0": "dirt", "1,65,0": "dirt" }, health: 2, why: "every safe side way out takes longer to dig than the health left lasts" },
+];
+
+for (const { name, cells, health, why } of GUARDED_WITHOUT_A_WAY) {
+  test(`a guarded covering block and ${name}: the reflex stands down and says whose the block is, never lava`, async (t) => {
+    using body = lavaBody(t, cells);
+    await headUnderTheosDoor(t, body);
+    if (health !== undefined) body.bot.health = health;
+    await reflexRun(body, 2_000, () => false);
+    assert.deepEqual([body.claims, body.starts], [[], []]);
+    assert.match(body.decisions.at(-1) ?? "", new RegExp(`${GUARDED_HEAD}${THEOS_GRAVEL}, and ${why}: the head stays covered. Move out of this block.`));
+    assert.doesNotMatch(body.decisions.join(" "), /lava/);
+  });
+}
+
+// `guardedBreak` is a break rule: a cell the way out does not dig is only walked into.
+for (const [where, y] of [["feet", 64], ["head", 65]] as const) {
+  test(`another owner's sign in the side column's ${where} cell, not dug, does not refuse that column`, async (t) => {
+    using body = lavaBody(t, { ...ONLY_EAST, "0,66,0": "lava", [`1,${y},0`]: "oak_wall_sign" });
+    const sign = { ...THEO_SIGN, position: { x: 1, y, z: 0 }, block: "oak_wall_sign" };
+    await claimsHeldBy(temporaryBotData({ closeAfter: t }), body.bot, "Theo", roomClaim("Theo"), sign);
+    assert.match(guardedBreak(body.bot, sign.position) ?? "", /^it is "Theo"'s oak_wall_sign: leave it$/u, "the sign cell is guarded");
+    await reflexRun(body, 20_000);
+    assert.equal(body.outcomes[0]?.kind, "freed");
+    assert.deepEqual([body.dug, column(body)], [[], "1,0"]);
+  });
+}
+
+// A protected region keeps main's rule: it is asked of both cells, dug or not.
+test("another owner's region over an open side cell still refuses that column", async (t) => {
+  using body = lavaBody(t, { ...ONLY_EAST, "0,66,0": "lava" });
+  setProtectedRegionsProvider(body.bot, () => [
+    protectedRegion({ regionId: 1, dimension: "overworld", min: new Vec3(1, 65, 0), max: new Vec3(1, 65, 0), owner: "Alice", label: "house" }),
+  ]);
+  await reflexRun(body, 2_000, () => false);
+  assert.deepEqual(body.claims, []);
+  assert.match(body.decisions.at(-1) ?? "", LAVA_PREMISE);
+});
+
+// Only another owner's block is the way out: the reflex leaves the body to the model (the end a protected region has).
+for (const ticksPerSecond of [20, 10]) {
+  test(`after the stand-down on a guarded block the body is free: one decision, a block placed elsewhere, a navigate that ends (${ticksPerSecond} tps)`, async (t) => {
+    // Bedrock at the feet of every side, the east head cell open: no column to stand in, one cell to place into.
+    const cells = { ...sidesOf("bedrock"), "1,65,0": "air" };
+    using body = lavaBody(t, cells, { ticksPerSecond });
+    await headUnderTheosDoor(t, body);
+    body.harness.inventory.updateSlot(38, itemOf(body.bot.registry, "cobblestone", 4));
+    await using navigation = createNavigationRuntime(body.bot);
+    await using _control = attachBreathReflex(body.bot, body.reflex);
+    await body.clock.advance(body.ticksMs(200));
+    assert.deepEqual([body.claims, body.decisions.length, body.reflex.runner.status().owner], [[], 1, "idle"]);
+    const place = createPlaceBlockAction(body.bot, navigation, temporaryBotData({ closeAfter: t }));
+    const placed = await body.clock.settle(body.reflex.runner.run(place, { block_name: "cobblestone", x: 1, y: 65, z: 0 }, new AbortController().signal), 10_000);
+    assert.equal(placed.result.status, "succeeded", JSON.stringify(placed.result));
+    const walk = createNavigateAction(body.bot, navigation);
+    const walked = await body.clock.settle(body.reflex.runner.run(walk, { x: 4, y: 64, z: 0, range: 0 }, new AbortController().signal), 60_000);
+    assert.equal(walked.result.status, "failed", JSON.stringify(walked.result));
+    assert.deepEqual([body.claims, body.decisions.length, body.bot.blockAt(HEAD)?.name], [[], 1, "gravel"]);
+    assert.equal(body.reflex.runner.status().owner, "idle");
   });
 }
 

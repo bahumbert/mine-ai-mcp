@@ -1,4 +1,5 @@
 // Fault probes for the pen and gate contract observers, not simulated game answers.
+import assert from "node:assert/strict";
 import { test, expect } from "bun:test";
 import { Vec3 } from "vec3";
 import { listenerCounts } from "../../../../src/test-support/fake-bot/index.ts";
@@ -233,7 +234,7 @@ for (const ticksPerSecond of [20, 10]) {
       expect(bot._client.write).toBe(write);
       expect(listenerCounts(bot)).toEqual(botBefore);
       expect(listenerCounts(bot._client)).toEqual(clientBefore);
-      expect(clock.pendingGlobalTimers()).toBe(timers);
+      assert.equal(clock.pendingGlobalTimers(), timers);
     });
   }
   for (const delay of [40, 41]) {

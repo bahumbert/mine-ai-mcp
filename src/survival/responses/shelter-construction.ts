@@ -6,7 +6,6 @@ import { nativeDigTicks } from "../../navigation/index.js";
 import { monotonicNow } from "../../utils/index.js";
 import { findPlacementSupport } from "../../world/index.js";
 import { occupiedCell } from "../../world/placement.js";
-import { foreignRegionAt, regionRefusalText } from "../../world/protected-regions.js";
 import { MS_PER_ON_TIME_TICK } from "../../world/world-age.js";
 import { isInFire, isInLava } from "../perception/body.js";
 import { recoveryAvailable } from "../perception/combat/recovery.js";
@@ -36,8 +35,10 @@ import {
   floorHoldsCentre,
   marginCells,
   nearestThreatDirection,
+  othersShaftNextStep,
   shelterFeet,
   shelterIntruder,
+  shaftCellRefusal,
   SIDES,
   sidesByThreat,
   solid,
@@ -107,20 +108,15 @@ function shaftAlreadyDug(build: ShelterBuild): string {
 }
 
 /**
- * The failure that stops the shaft before a cell inside another owner's protected region, or null (ADR-012; the bot's own
- * regions never refuse). Like a slow cell, skipping the cell leaves no shelter: the hide ends here, with the cells already
- * dug named, and the decision answers with the next response.
+ * The failure that stops the shaft before a cell another owner's (`shaftCellRefusal`: a protected region or a guarded
+ * container, sign or door), or null (ADR-012; the bot's own regions never refuse). Like a slow cell, skipping the cell
+ * leaves no shelter: the hide ends here, with the cells already dug named, and the decision answers with the next response.
  */
-function foreignRegionShaftFailure(build: ShelterBuild, block: DigBlock): StepFailure | null {
-  const region = foreignRegionAt(build.bot, block.position);
-  if (region === null) return null;
-  const { x, y, z } = block.position;
-  return {
-    kind: "failed",
-    error:
-      `shaft cell ${block.name} at (${x}, ${y}, ${z}) is ${regionRefusalText(region)}${shaftAlreadyDug(build)}. ` +
-      `Another spot or ${WALL_IN_BLOCKS} blocks to wall in with would let the hide finish.`,
-  };
+function othersShaftCellFailure(build: ShelterBuild, block: DigBlock): StepFailure | null {
+  const refusal = shaftCellRefusal(build.bot, block);
+  if (refusal === null) return null;
+  const next = othersShaftNextStep(build.options.threatContext.policy.terrain, WALL_IN_BLOCKS);
+  return { kind: "failed", error: `${refusal}${shaftAlreadyDug(build)}. ${next}` };
 }
 
 /** After a knock in the shaft: take the same cell again while the body kept it, else restart the pass or end the hide. */
@@ -184,8 +180,8 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   const below = bot.blockAt(standing.offset(0, -1, 0));
   const under = bot.blockAt(standing.offset(0, -2, 0));
   if (!diggable(below) || !solid(under)) return "blocked";
-  const foreign = foreignRegionShaftFailure(build, below);
-  if (foreign) return foreign;
+  const others = othersShaftCellFailure(build, below);
+  if (others) return others;
   const centered = await centerShelterCell(build, standing);
   if (typeof centered !== "boolean") return resumeShaft(build, standing, centered);
   if (shelterIntruder(bot, threatContext)) return "again";

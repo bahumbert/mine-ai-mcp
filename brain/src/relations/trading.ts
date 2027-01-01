@@ -4,6 +4,7 @@ import type { Activity } from "../activities.ts";
 import { ANSWERED_BY } from "../caring.ts";
 import { monotonicClock, pickPartner, positionOf, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import { isListed, manhattan } from "../conversation/state.ts";
+import { ASK_MEMORY_MS, Refusals, UnansweredAsks } from "./ask-refusals.ts";
 import { reachedBy } from "./checks.ts";
 import { namesWord } from "../llm-mind.ts";
 import type { OpenFacts } from "../conversation/controller.ts";
@@ -21,8 +22,6 @@ import { type ItemCount, MINUTE_MS, type Relation, type SaidItem, type Trade } f
 // takes monotonic readings (`now`). What is compared with a stored wall time takes the wall time (`wallNow`): a heard
 // need's `said.at`, a trade's `endedAt`/`createdAt`, a talk's `endedAt`, the `spent()` step records of `tradingShare`.
 
-/** A need, and a partner's refusal, are forgotten after this long. */
-const ASK_MEMORY_MS = 10 * MINUTE_MS;
 /** Two trading objectives that fail before any ask within this long pause trading for as long. */
 const FAST_FAILURE_WINDOW_MS = 5 * MINUTE_MS;
 const FAST_FAILURES_TO_PAUSE = 2;
@@ -152,56 +151,6 @@ class Needs {
   }
 }
 
-/** Who refused which item, per bot and for a few minutes only. */
-class Refusals {
-  private readonly at = new Map<string, number>();
-  /** When an ask to that partner for those items was last missed (the talk ended before the bot could ask). */
-  private readonly missedAt = new Map<string, number>();
-
-  private key = (partner: string, item: string): string => `${partner.toLowerCase()}\u0000${item}`;
-
-  add(partner: string, items: readonly string[], now: number): void {
-    for (const item of items) this.at.set(this.key(partner, item), now);
-  }
-
-  /** The bot never got to ask: the first miss is noted, a second within the memory time is a refusal (a partner who always ends the talk first cannot loop the bot). */
-  missed(partner: string, items: readonly string[], now: number): void {
-    const key = this.key(partner, [...items].sort().join(","));
-    if (now - (this.missedAt.get(key) ?? -Infinity) <= ASK_MEMORY_MS) this.add(partner, items, now);
-    else this.missedAt.set(key, now);
-  }
-
-  /** That partner refused any item lately. */
-  refusedAnything(partner: string, now: number): boolean {
-    const prefix = this.key(partner, "");
-    return [...this.at].some(([key, at]) => key.startsWith(prefix) && now - at <= ASK_MEMORY_MS);
-  }
-
-  /** Every item of the ask was refused by that partner lately. */
-  isRefused(partner: string, items: readonly string[], now: number): boolean {
-    return items.length > 0 && items.every((item) => now - (this.at.get(this.key(partner, item)) ?? -Infinity) <= ASK_MEMORY_MS);
-  }
-}
-
-/** The items an ask to anyone got no yes for, each for a few minutes. */
-class UnansweredAsks {
-  private readonly at = new Map<string, number>();
-
-  add(items: readonly string[], now: number): void {
-    for (const item of items) this.at.set(item, now);
-  }
-
-  /** The items not asked in vain lately: those left to ask anyone for. */
-  unasked(items: readonly string[], now: number): string[] {
-    return items.filter((item) => now - (this.at.get(item) ?? -Infinity) > ASK_MEMORY_MS);
-  }
-
-  /** Every one of the items was asked in vain lately. */
-  has(items: readonly string[], now: number): boolean {
-    return this.unasked(items, now).length === 0;
-  }
-}
-
 /** One bot's trade asks: what it needs, who said no and what nobody wanted to trade. In memory only, never shared between bots. */
 export class TradeAsks {
   readonly needs = new Needs();
@@ -210,6 +159,19 @@ export class TradeAsks {
   /** When the trading objectives that failed before any ask failed, within the window only. */
   private fastFailures: number[] = [];
   private pausedUntil = -Infinity;
+
+  /** `voteHold`: the fact of a village vote that holds a partner's answer (collaboration S4), or null. */
+  constructor(private readonly voteHold: (partner: string) => string | null = () => null) {}
+
+  /** The fact of the vote that holds that partner's answer now, or null. */
+  heldBy(partner: string): string | null {
+    return this.voteHold(partner);
+  }
+
+  /** That partner is not one to ask for these now: a vote holds its answer (noted against nobody), or it refused every one of them lately. */
+  leftOut(partner: string, items: readonly string[], now: number): boolean {
+    return this.heldBy(partner) !== null || this.refused.isRefused(partner, items, now);
+  }
 
   /**
    * An own objective failed: the items it was out to get, with the count each wanted to carry (`wanted`: item -> count),
@@ -306,7 +268,7 @@ export function heardNeeds(relations: readonly Relation[], inventory: Inventory,
   return relations
     .filter((record) => wanted === undefined || wanted.includes(record.partner.toLowerCase()))
     .flatMap((record) => record.saidNeeds
-      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(free, said.item) >= 1 && !metSince(record, said) && only.asks?.refused.isRefused(record.partner, [said.item], clocks.now) !== true)
+      .filter((said) => clocks.wallNow - said.at <= forgetMinutes * MINUTE_MS && carriedOf(free, said.item) >= 1 && !metSince(record, said) && only.asks?.leftOut(record.partner, [said.item], clocks.now) !== true)
       .map((said) => ({ partner: record.partner, item: said.item, carried: carriedOf(inventory, said.item), saidAt: said.at })))
     .sort((a, b) => b.saidAt - a.saidAt);
 }
@@ -347,9 +309,9 @@ export function partnersInReach(partners: readonly string[], snapshot: BotSnapsh
   });
 }
 
-/** The partners that did not refuse any trade lately. */
+/** The partners that can be asked: no vote holds their answer and they did not refuse any trade lately. */
 export function tradingPartners(partners: readonly string[], asks: TradeAsks, now: number): string[] {
-  return partners.filter((partner) => !asks.refused.refusedAnything(partner, now));
+  return partners.filter((partner) => asks.heldBy(partner) === null && !asks.refused.refusedAnything(partner, now));
 }
 
 /**
@@ -364,7 +326,7 @@ export function withoutRefusedTrading(available: readonly Activity[], partners: 
 
 /** The goal tier's trade-needs fact: what is needed, the partners not yet refused for it, and what can be offered (not the house's `bill`). */
 export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number, bill: readonly string[] = [], owed: readonly OwedItem[] = []): { items: string[]; partners: string[]; offer: ItemCount[] } {
-  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFor(inventory, needs, bill, owed) };
+  return { items: [...needs], partners: partners.filter((partner) => !asks.leftOut(partner, needs, now)), offer: offerFor(inventory, needs, bill, owed) };
 }
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -387,7 +349,7 @@ export interface TradeReach {
  */
 function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, { inReach, heard, bill = [], owed = [] }: TradeReach): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
   const asked = wantedItems(objective, []);
-  const offers = heard.filter((need) => carriedOf(givable(snapshot.inventory, owed), need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
+  const offers = heard.filter((need) => carriedOf(givable(snapshot.inventory, owed), need.item) >= 1 && !asks.leftOut(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
   const named = partners.find((partner) => namesWord(objective, partner));
   const pick = named === undefined ? offers.find((need) => inReach.some((partner) => sameName(partner, need.partner))) : offers.find((need) => sameName(need.partner, named));
   if (pick === undefined) return null;
@@ -444,14 +406,15 @@ export function tradePlan(objective: string, needs: readonly string[], partners:
   if (partners.length > 0 && inReach.length === 0) return { failed: `no one within reach to trade ${want.join(", ")} with` };
   // A partner the objective names is the only one asked: when each of them refused, the plan fails and says so, it does not ask another.
   // One the objective already asked and was turned down by is not held: its second ask goes on to the others.
-  const namedPartners = inReach.filter((partner) => namesWord(objective, partner) && !(around.turnedDown ?? []).includes(partner));
-  if (namedPartners.length > 0) {
-    const eligibleNamed = namedPartners.filter((partner) => !asks.refused.isRefused(partner, want, now));
-    if (eligibleNamed.length === 0) return { failed: `${namedPartners.join(" and ")} did not trade ${want.join(", ")} lately; ask someone else, or get the items yourself` };
-  }
-  const eligible = (namedPartners.length > 0 ? namedPartners : inReach).filter((partner) => !asks.refused.isRefused(partner, want, now));
+  // Nor is one whose answer a village vote holds, which refused nothing: the others are asked meanwhile.
+  const namedPartners = inReach.filter((partner) => namesWord(objective, partner) && !(around.turnedDown ?? []).includes(partner) && asks.heldBy(partner) === null);
+  const candidates = namedPartners.length > 0 ? namedPartners : inReach;
+  const eligible = candidates.filter((partner) => !asks.leftOut(partner, want, now));
+  if (namedPartners.length > 0 && eligible.length === 0) return { failed: `${namedPartners.join(" and ")} did not trade ${want.join(", ")} lately; ask someone else, or get the items yourself` };
   const partner = eligible.length === 0 ? null : pickPartner(objective, eligible, snapshot);
-  return partner === null ? { failed: `no one to trade ${want.join(", ")} with` } : { want, partner };
+  if (partner !== null) return { want, partner };
+  const held = candidates.map((name) => asks.heldBy(name)).find((fact) => fact !== null);
+  return { failed: `no one to trade ${want.join(", ")} with${held === undefined ? "" : `: ${held}`}` };
 }
 
 /** {@link TradeReach} with what it wants once its house's materials are counted (`Needs.wanted`), and who is a bot of this brain. */
@@ -553,9 +516,12 @@ async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
   try {
     // Why the latest talk that failed did: what an ask never said reports.
     let failure = "";
+    // The latest talk left unanswered because a village vote holds the partner's answer.
+    let held: SkillResult | null = null;
     const talk = async (from: number): Promise<SkillResult> => {
       const result = await socialise({ ...deps, since: from, openWaitMs: deps.openWaitMs ?? OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
       if (result.status === "failed") failure = result.detail;
+      held = result.status === "done" && result.voteWait === true ? result : null;
       return result;
     };
     // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come or answer is a miss like one who never let the bot ask; a model with nothing to say is neither.
@@ -586,7 +552,10 @@ async function askPartner(deps: TradeRoutineDeps): Promise<Asked> {
     if (trade !== null && AGREED_STATES.has(trade.state)) {
       return ended({ status: "done", detail: agreedDetail(partner, trade) });
     }
-    if (talks.askedSince(partner, sinceMonotonic) || (trade !== null && DECLINED.has(trade.state))) {
+    const declined = trade !== null && DECLINED.has(trade.state);
+    // No answer yet is no no: nothing is noted against them (collaboration S4).
+    if (held !== null && !declined) return ended(held);
+    if (talks.askedSince(partner, sinceMonotonic) || declined) {
       asks.refused.add(partner, want, now());
       return turnedDown({ status: "failed", detail: `${partner} did not trade ${want.join(", ")}` });
     }

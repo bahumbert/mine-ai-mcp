@@ -211,6 +211,18 @@ test("farming near a known farm without a house dispatches a tend, not a new plo
   assert.match(result.status === "done" ? result.detail : "", /tended your wheat_seeds farm around 4 63 6/u);
 });
 
+test("a leveling that fails for no area is not read as a refusal of the ground by a nether area over the farm's columns (plan 2026-12-23-collab-s3-warehouse Task 6b)", async () => {
+  // The ground is one dirt block low, so the leveling fills it, and the fill is refused. Only then does the farm read
+  // the ground again: a stored nether area over its columns must not hold the place out or tell the farm to take no height.
+  const runtime = farmRuntime(haveForFarm);
+  runtime.groundTop = 62;
+  runtime.failures.build_structure = "[BUILD_FAILED] the fill was refused";
+  runtime.areas.push({ regionId: 9, owner: "Steve", label: "steve's nether field", dimension: "minecraft:the_nether", min: { x: -3, y: 60, z: 1 }, max: { x: 3, y: 75, z: 7 } });
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "could not level the site of a 5x5 wheat_seeds farm: leveling stopped at 1/1: [BUILD_FAILED] the fill was refused" });
+  assert.deepEqual(calls(runtime), ["collect_block", "build_structure"]);
+});
+
 test("a farm in another dimension does not permit a new farm without a house", async () => {
   const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }]);
   runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:overworld" };
@@ -972,6 +984,27 @@ test("a farm plot inside another bot's area is refused naming it, with nothing p
   assert.match(detail, /is clear of protected area "bruno's field" of another bot \(held by Bruno, owner Bruno\)/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+});
+
+test("a claim of the nether at the same columns blocks no farm in the overworld, and a stored area of the nether blocks none; a stored area of the overworld still refuses it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async () => {
+  const inventory = [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }];
+  // Wider than the site search (16) around every offered spot: in the overworld no plot beside the land is clear of it.
+  const box = { min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } };
+  const netherClaim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:the_nether", ...box, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;
+  const claimed = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(farmRuntime(inventory), { claims: [netherClaim] }));
+  assert.equal(claimed.status, "done", JSON.stringify(claimed));
+
+  // A stored area of the nether (a row of this bot's own store, carrying its dimension) at the same columns.
+  const netherArea = farmRuntime(inventory);
+  netherArea.areas.push({ regionId: 9, owner: "Steve", label: "steve's nether field", dimension: "minecraft:the_nether", ...box });
+  const areaHome = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(netherArea));
+  assert.equal(areaHome.status, "done", JSON.stringify(areaHome));
+
+  // Control: the same stored area with no dimension (this dimension) still refuses the farm with its words.
+  const overArea = farmRuntime(inventory);
+  overArea.areas.push({ regionId: 9, owner: "Steve", label: "steve's nether field", ...box });
+  const refusedArea = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(overArea));
+  assert.match(refusedArea.status === "failed" ? refusedArea.detail : "", /protected area #9 "steve's nether field" \(owned by Steve\)/u);
 });
 
 test("a farm site over a protected area and a claim never offers ignore_claims, which would not lift the area", async () => {

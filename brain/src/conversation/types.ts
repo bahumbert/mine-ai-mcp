@@ -4,6 +4,7 @@ import type { Memory } from "../memory.ts";
 import type { ChatLine, GistPartner, Mind, OpeningInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { MoveTalk } from "../village/move-talk.ts";
 import type { ConversationBudget } from "./budget.ts";
 import type { EndReason } from "./state.ts";
 
@@ -34,6 +35,8 @@ export interface ControllerDeps {
    * that finds it false is skipped; a deliberate one that may wait is queued for its slot and does not ask.
    */
   readonly modelFree: () => boolean;
+  /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a bot's own turn only polls {@link modelFree}. */
+  readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean>;
   /** The brain's shutdown: ends a talk's summary that waits in line or runs. */
   readonly shutdown?: AbortSignal;
   /** Blocks (Manhattan) talk carries: the Localized Chat range, else the staying distance. */
@@ -50,7 +53,8 @@ export interface ControllerDeps {
   /** Resolves once the line is sent; rejects when it was not. `place`: what a trade line to a bot ends with (relations/places.ts). */
   readonly speak: (text: string, to: readonly string[], whisperTo: string | null, shout: boolean, place?: Position) => Promise<void>;
   readonly journal: (event: ConversationEvent) => void;
-  readonly memorize: (memory: ConversationMemory) => void;
+  /** Saves a memory; a returned promise is awaited (the talk's end waits for it, see `ConversationController.finished`). */
+  readonly memorize: (memory: ConversationMemory) => unknown;
   readonly log: (line: string) => void;
   readonly history: () => readonly ChatLine[];
   /**
@@ -68,6 +72,8 @@ export interface ControllerDeps {
   readonly tradeOn?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
+  /** Absent: no village move is proposed in an opening (move-in plan Task 5f). */
+  readonly village?: Pick<MoveTalk, "chatInput" | "speaking" | "underVote" | "silentByVote">;
 }
 
 export interface OpenFacts {
@@ -95,6 +101,8 @@ export interface TalkEnd {
   readonly answered: boolean;
   /** Wall time, as {@link Talk.endedAt}. */
   readonly endedAt: number;
+  /** It was whispered: the lines reached the partner at any distance, with Localized Chat too. */
+  readonly whisper: boolean;
 }
 
 export interface CarriedIntent {

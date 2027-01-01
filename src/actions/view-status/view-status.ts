@@ -115,6 +115,7 @@ export async function observeLiveSituation(
     mobility: observeMobility(bot),
     clock: {
       timeOfDay: snapshot.timeOfDay,
+      ...(bot.time?.age != null && { worldAge: bot.time.age }),
       phase,
       ticksUntilChange,
       minutesUntilChange: ticksUntilChange === null ? null : round(ticksToMinutes(ticksUntilChange), 1),

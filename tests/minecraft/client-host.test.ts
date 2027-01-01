@@ -25,6 +25,10 @@ import { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import { runObservedScenario, scenarioFailureDetail } from "./scenario-transport.ts";
 import { createMinecraftRuntime, loadBotPlugins, type MinecraftRuntime } from "@aibengineering/mine-ai-mcp";
 import { createMovements } from "../../src/navigation/index.ts";
+import { answeredWhileClockMoves } from "../../src/test-support/answered-while-clock-moves.ts";
+
+/** The run that keeps its evidence opens its store on a worker thread: a hang bound in real time, 8 times the worst starved wait (2 318 ms, 2026-12-23). */
+const RUNTIME_ANSWER_REAL_MS = 20_000;
 
 /**
  * The real client host, booted ahead of its trial and handed over (Mine Labs' `clientProvider`), or started the old way.
@@ -315,7 +319,7 @@ for (const rate of [20, 10]) {
       return { status: "succeeded" };
     };
     try {
-      const answer = await f.clock.settle(runWithRuntime({ run }, f.bot, f.session, arenaFrame(ZERO_ARENA)), 60_000);
+      const answer = await answeredWhileClockMoves(f.clock, runWithRuntime({ run }, f.bot, f.session, arenaFrame(ZERO_ARENA)), RUNTIME_ANSWER_REAL_MS);
       assert.equal(opened.mock.callCount(), 1, "the host's store is the one opened here");
       assert.ok(clicks >= 1, "the real action reached the server seam (cursor rescue may also click)");
       assert.equal(delivered, false, "post-call guard prevents the unguarded sibling parse");

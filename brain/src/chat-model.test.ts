@@ -103,6 +103,39 @@ test("a request that outlives the mocked timeout is ModelUnavailable", async (t)
   }
 });
 
+test("a request leaves no deadline timer once it is answered, refused or aborted by its caller", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  let reply: "answer" | "refuse" | "hang" = "answer";
+  const fetchMock = t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    if (!String(input).endsWith("/chat/completions")) return Response.json({ models: [] });
+    if (reply === "refuse") return new Response("overloaded", { status: 500 });
+    if (reply === "answer") return Response.json({ choices: [{ message: { content: "{}" } }] });
+    const signal = init?.signal;
+    assert.ok(signal);
+    return new Promise<Response>((_resolve, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  try {
+    const model = new OpenAiCompatibleModel(config("http://model.invalid/v1"));
+    await model.complete(ASK, new AbortController().signal);
+    assert.equal(clock.pendingGlobalTimers(), 0, "the answered request left its deadline timer armed");
+    reply = "refuse";
+    await assert.rejects(model.complete(ASK, new AbortController().signal), ModelUnavailable);
+    assert.equal(clock.pendingGlobalTimers(), 0, "the refused request left its deadline timer armed");
+    reply = "hang";
+    const controller = new AbortController();
+    const asked = model.complete(ASK, controller.signal);
+    controller.abort(new Error("stopped"));
+    await assert.rejects(asked, (error) => !(error instanceof ModelUnavailable));
+    assert.equal(clock.pendingGlobalTimers(), 0, "the aborted request left its deadline timer armed");
+  } finally {
+    fetchMock.mock.restore();
+  }
+});
+
 test("an HTTP 503 is ModelUnavailable and keeps the status and the body in its message", async () => {
   const { server, baseUrl } = await failingServer((response) => response.writeHead(503).end("model is loading"));
   try {

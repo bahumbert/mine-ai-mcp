@@ -42,8 +42,12 @@ export function jobOf(decision: ChatDecision): string {
   return decision.route === "act" || decision.route === "later" || decision.route === "stop" ? decision.request : "";
 }
 
-/** The answer as held: nothing said, no job taken; a stop stays a stop. */
-function held(decision: ChatDecision): ChatDecision {
+/**
+ * The answer as held: nothing said, no job taken; a stop stays a stop. What the player's own line says to an ask or a request
+ * of this bot's (`lent`, `myRequest`, and with `theirJoin` a player's "join" to its invitation) stays: a leave taken back
+ * or a yes must not be lost with the unfit words. A "join" to an asking or a vote is this bot's own word and is dropped.
+ */
+function held(decision: ChatDecision, theirJoin: boolean): ChatDecision {
   return {
     say: "",
     request: "",
@@ -52,6 +56,10 @@ function held(decision: ChatDecision): ChatDecision {
     ...(decision.type !== undefined && { type: decision.type }),
     ...(decision.close !== undefined && { close: decision.close }),
     ...(decision.myRequest !== undefined && { myRequest: decision.myRequest }),
+    ...(decision.lent !== undefined && { lent: decision.lent }),
+    ...(decision.lentCounts !== undefined && { lentCounts: decision.lentCounts }),
+    ...(decision.saidToAnother !== undefined && { saidToAnother: decision.saidToAnother }),
+    ...(theirJoin && decision.join !== undefined && decision.saidToAnother !== true && { join: decision.join }),
     ...(decision.work !== undefined && { work: "none" }),
     secondLook: "held",
   };
@@ -116,6 +124,7 @@ export function secondLook(
 ): { readonly review: (decision: ChatDecision) => Promise<ChatDecision>; readonly fallback: (error: unknown) => ChatDecision | undefined } | undefined {
   if (!input.persona.settings.chatSafety || input.fromAgent === true) return undefined;
   const who = input.persona.id;
+  const theirJoin = input.player?.kind === "answer";
   const stillUnfit = `[${who}] second look: still unfit: nothing said to ${input.message.username}, no job taken`;
   let sentBack = false;
   let last: ChatDecision | undefined;
@@ -130,13 +139,13 @@ export function secondLook(
     } catch (error) {
       if (signal.aborted) throw error;
       if (error instanceof ModelUnavailable) {
-        if (decision.route === "stop") return held(decision);
+        if (decision.route === "stop") return held(decision, theirJoin);
         throw error;
       }
       // After a send-back the answer was unfit: it is held, and the log says so (not that it is sent).
       if (sentBack) {
         log(stillUnfit);
-        return held(decision);
+        return held(decision, theirJoin);
       }
       log(`[${who}] second look not done (${error instanceof Error ? error.message : String(error)}): the answer is sent`);
       return { ...decision, secondLook: "unchecked" };
@@ -148,14 +157,14 @@ export function secondLook(
       throw new SendBack(`"say" or "request" is not fit for children${reason}: say no to that part in one short line, name no price for it, and leave it out of "request"; when nothing else was asked, "route" is "talk" and "request" is ""`, "family-unfit");
     }
     log(stillUnfit);
-    return held(decision);
+    return held(decision, theirJoin);
   };
   // The model's rounds ran out after a send-back: the last answer is held, nothing said (a late failure is not a reply).
   const fallback = (error: unknown): ChatDecision | undefined => {
     const refused = /^\[LLM_(BAD_REPLY|SENT_BACK)\]/u.test(error instanceof Error ? error.message : "");
     if (!refused || signal.aborted || !sentBack || last === undefined) return undefined;
     log(stillUnfit);
-    return held(last);
+    return held(last, theirJoin);
   };
   return { review, fallback };
 }

@@ -1,4 +1,5 @@
 // Injected observer faults, not claims about animal behavior on the server.
+import assert from "node:assert/strict";
 import { expect, test } from "bun:test";
 import { listenerCounts } from "../../../../src/test-support/fake-bot/index.ts";
 import { arenaFrame, ZERO_ARENA } from "../../arena/frame.ts";
@@ -240,7 +241,7 @@ for (const ticksPerSecond of [20, 10]) {
       else expect(bot.time.age - age).toBeGreaterThanOrEqual(60);
       await clock.advance(2_000);
       expect(listenerCounts(bot)).toEqual(listeners);
-      expect(clock.pendingGlobalTimers()).toBe(timers);
+      assert.equal(clock.pendingGlobalTimers(), timers);
     });
   }
 }

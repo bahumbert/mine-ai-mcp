@@ -14,6 +14,7 @@ import type { FakeEntities } from "./fake-bot-items.js";
 import { onServerTick } from "./fake-bot-server-ticks.js";
 import { EQUIPMENT_SLOTS, type FakeInventory, itemOf } from "./fake-inventory.js";
 import type { FakeServer } from "./fake-server.js";
+import type { FakeWindowServer } from "./fake-window-server.js";
 
 type Registry = ReturnType<typeof minecraftData>;
 type ItemClass = typeof Item & { toNotch(item: Item | null): unknown };
@@ -62,10 +63,33 @@ interface LyingItem {
   inFlight: boolean;
 }
 
+/** The slots a pickup reads and fills. */
+type PickupSlots = Pick<FakeInventory, "slots" | "quickBarSlot" | "updateSlot">;
+
 interface EntityParts {
   readonly server: FakeServer;
   readonly inventory: FakeInventory;
   readonly entities: FakeEntities;
+  /** The windows, asked at each pickup: with a container window open it goes into that window's player slots. */
+  readonly windows: () => Pick<FakeWindowServer, "openPlayerSlots" | "setPlayerSlot">;
+}
+
+/**
+ * Where the server's pickup goes: the bot's inventory, or with a container window open the slots that window shows, each
+ * change told as that window's `set_slot` (contract check `window-pickup-answers`). The off hand, which the window does
+ * not show, is told as the player window's slot **(unverified)**: no check measured it.
+ */
+function pickupSlots(inventory: FakeInventory, windows: EntityParts["windows"]): PickupSlots {
+  const open = windows().openPlayerSlots();
+  if (open === null) return inventory;
+  return {
+    quickBarSlot: inventory.quickBarSlot,
+    slots: open,
+    updateSlot: (slot, item) => {
+      open[slot] = item;
+      windows().setPlayerSlot(slot, item);
+    },
+  };
 }
 
 /** Whether `item` touches the bot's box grown for a pickup. */
@@ -83,12 +107,12 @@ function canPickUp(bot: FakeBot): boolean {
 }
 
 /** The slots a pickup tops up, in the order `Inventory.add` tries them (`getSlotWithRemainingSpace`): the selected slot, the off hand, then 0 to 35. */
-function stackSlotOrder(inventory: FakeInventory): number[] {
+function stackSlotOrder(inventory: PickupSlots): number[] {
   return [...new Set([HOTBAR_START + inventory.quickBarSlot, EQUIPMENT_SLOTS["off-hand"], ...PICKUP_SLOT_ORDER])];
 }
 
 /** How much of `name` the slots a pickup fills can take: room in its stacks (off hand too), then the empty slots (`getFreeSlot`: never the off hand). */
-function roomFor(inventory: FakeInventory, registry: Registry, name: string): number {
+function roomFor(inventory: PickupSlots, registry: Registry, name: string): number {
   const stackSize = itemOf(registry, name).stackSize;
   const stacks = stackSlotOrder(inventory).reduce((room, slot) => {
     const held = inventory.slots[slot];
@@ -98,7 +122,7 @@ function roomFor(inventory: FakeInventory, registry: Registry, name: string): nu
 }
 
 /** `Inventory.add`: fill the partial stacks of `name`, then the empty slots, up to `count`; returns how many went in. */
-function addToInventory(inventory: FakeInventory, registry: Registry, name: string, count: number): number {
+function addToInventory(inventory: PickupSlots, registry: Registry, name: string, count: number): number {
   const stackSize = itemOf(registry, name).stackSize;
   let left = count;
   for (const slots of [stackSlotOrder(inventory), PICKUP_SLOT_ORDER]) {
@@ -174,11 +198,12 @@ export function attachFakeEntities(bot: FakeBot, parts: EntityParts): ServerEnti
   const pickUp = (lyingItem: LyingItem) => {
     lyingItem.inFlight = false;
     const { entity, name } = lyingItem;
-    const room = roomFor(inventory, bot.registry, name);
+    const target = pickupSlots(inventory, parts.windows);
+    const room = roomFor(target, bot.registry, name);
     if (lying.get(entity.id) !== lyingItem || room === 0 || !canPickUp(bot)) return;
     const all = room >= lyingItem.count;
     if (all) collect(bot.entity, entity, lyingItem.count);
-    lyingItem.count -= addToInventory(inventory, bot.registry, name, lyingItem.count);
+    lyingItem.count -= addToInventory(target, bot.registry, name, lyingItem.count);
     if (all) remove(entity.id);
   };
 
@@ -195,7 +220,7 @@ export function attachFakeEntities(bot: FakeBot, parts: EntityParts): ServerEnti
     if (!canPickUp(bot)) return;
     for (const lyingItem of [...lying.values()]) {
       const waiting = lyingItem.inFlight || server.gameTime < lyingItem.pickableAtTick;
-      if (waiting || !inReach(bot, lyingItem.entity) || roomFor(inventory, bot.registry, lyingItem.name) === 0) continue;
+      if (waiting || !inReach(bot, lyingItem.entity) || roomFor(pickupSlots(inventory, parts.windows), bot.registry, lyingItem.name) === 0) continue;
       lyingItem.inFlight = true;
       server.answer(() => pickUp(lyingItem));
     }

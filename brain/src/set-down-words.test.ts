@@ -33,6 +33,12 @@ test("setDownWords: a chest with no home says nothing", () => {
   assert.equal(setDownWords(stack("chest"), false), null);
 });
 
+test("setDownWords: with a warehouse the bot may use, a bed's and a chest's words name the home, where the step alone may go to the warehouse", () => {
+  assert.equal(setDownWords(stack("white_bed"), true, true), 'store_items with "to":"home" stands your bed in your home');
+  assert.equal(setDownWords(stack("chest"), true, true), 'store_items with "to":"home" puts your chest down at your home when you store something and no chest there has room');
+  assert.equal(setDownWords(stack("white_bed"), false, true), null);
+});
+
 test("setDownWords: a furnace says no step sets it down, and names the step that places it", () => {
   assert.equal(setDownWords(stack("furnace"), true), FURNACE_WORDS);
   assert.equal(setDownWords(stack("furnace"), false), FURNACE_WORDS);

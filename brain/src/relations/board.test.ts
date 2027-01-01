@@ -3,7 +3,7 @@ import test from "node:test";
 import type { TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
-import { TradeBoard } from "./board.ts";
+import { type BoardOffer, type BoardPeer, TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { TradeController } from "./controller.ts";
 import type { Handoff } from "./handoff.ts";
@@ -616,6 +616,92 @@ test("a gift to a bot of this brain whose give is not taken twice ends cancelled
   await finn.c.settled();
   for (const trade of [ayla.latest("Finn")!, finn.latest("Ayla")!]) assert.equal(trade.state, "cancelled");
   assert.equal(ayla.book.get("Finn")!.facts.iFailedToPay, 0);
+});
+
+/** A board peer that writes down what it is told; its trade records are not needed here. */
+function recordingPeer(): { peer: BoardPeer; told: string[][] } {
+  const told: string[][] = [];
+  const peer: BoardPeer = {
+    offerAccepted: async (id, by) => { told.push(["accepted", id, by]); },
+    offerDeclined: async (id, by, why) => { told.push(["declined", id, by, why]); },
+    partnerEnded: async () => undefined,
+    receivedFor: () => null,
+    cannotReach: async () => undefined,
+    waitsAt: async () => undefined,
+    onItsWay: async () => undefined,
+    askAnswered: async () => undefined,
+    ownChest: async () => null,
+    leftInChest: async () => undefined,
+  };
+  return { peer, told };
+}
+
+const offer = (id: string, proposer: string, partner: string): BoardOffer => ({ id, proposer, partner, give: bread(8), get: logs(8), first: "me", postedAt: t0 });
+
+test("leave keeps the leaver's open ask on the board, and its end signal unaborted (the join of main's ask to all and the collaboration track's leave)", () => {
+  const board = new TradeBoard();
+  board.join("Ayla", recordingPeer().peer);
+  board.join("Brea", recordingPeer().peer);
+  const ask = { from: "Brea", want: ["bread"], offer: logs(8), place: { x: 0, y: 64, z: 0 } };
+  board.postAsk(ask);
+  const end = board.askEndSignal(ask);
+  board.leave("Brea");
+  assert.equal(board.isLocal("Brea"), false);
+  assert.equal(board.askFrom("Brea"), ask);
+  assert.deepEqual(board.openAsks(), [ask]);
+  assert.equal(end.aborted, false);
+});
+
+test("leave declines the proposals a leaver was asked, drops its own, and takes it off the board", () => {
+  const board = new TradeBoard();
+  const ayla = recordingPeer();
+  const brea = recordingPeer();
+  board.join("Ayla", ayla.peer);
+  board.join("Brea", brea.peer);
+  board.post(offer("Ayla-Brea-1", "Ayla", "Brea"));
+  board.post(offer("Brea-Ayla-1", "Brea", "Ayla"));
+  board.leave("Brea");
+  assert.equal(board.isLocal("Brea"), false);
+  assert.equal(board.offerFrom("Brea", "Ayla"), undefined, "its own proposal is gone");
+  assert.equal(board.offerFrom("Ayla", "Brea"), undefined, "a proposal to it is declined");
+  assert.deepEqual(ayla.told, [["declined", "Ayla-Brea-1", "Brea", "left the game"]]);
+  assert.deepEqual(brea.told, [], "the leaver is not told of its own proposals");
+  board.join("Brea", recordingPeer().peer);
+  assert.equal(board.isLocal("Brea"), true, "a character that left can join again");
+  board.post(offer("Ayla-Brea-2", "Ayla", "Brea"));
+  assert.notEqual(board.offerFrom("Ayla", "Brea"), undefined);
+});
+
+test("leave matches the name without case, and an unknown name leaves the board as it is", () => {
+  const board = new TradeBoard();
+  const ayla = recordingPeer();
+  const brea = recordingPeer();
+  board.join("Ayla", ayla.peer);
+  board.join("Brea", brea.peer);
+  board.post(offer("Ayla-Brea-1", "Ayla", "Brea"));
+  board.post(offer("Brea-Ayla-2", "Brea", "Ayla"));
+  board.leave("Ghost");
+  assert.equal(board.isLocal("Ayla"), true);
+  assert.notEqual(board.offerFrom("Ayla", "Brea"), undefined, "an unknown name answers nothing");
+  board.leave("brea");
+  assert.equal(board.isLocal("Brea"), false);
+  assert.equal(board.offerFrom("Brea", "Ayla"), undefined, "the leaver's own proposal is dropped, its name in any case");
+  assert.deepEqual(ayla.told, [["declined", "Ayla-Brea-1", "Brea", "left the game"]]);
+});
+
+test("a second leave of a name no longer on the board still ends the offers posted under it; a name with no offer changes nothing", () => {
+  const board = new TradeBoard();
+  const ayla = recordingPeer();
+  board.join("Ayla", ayla.peer);
+  // Brea's remove already took it off the board; a chat line of Brea's posts a proposal under its name afterwards.
+  board.post(offer("Brea-Ayla-3", "Brea", "Ayla"));
+  board.post(offer("Ayla-Brea-3", "Ayla", "Brea"));
+  board.leave("Brea");
+  assert.equal(board.offerFrom("Brea", "Ayla"), undefined, "the offer posted under the removed name is ended");
+  assert.deepEqual(ayla.told, [["declined", "Ayla-Brea-3", "Brea", "left the game"]], "a proposal to the removed name is declined, its proposer told");
+  board.leave("Ghost");
+  assert.equal(board.isLocal("Ayla"), true, "a name with no offer and not on the board changes nothing");
+  assert.equal(board.offerFrom("Ayla", "Ghost"), undefined);
 });
 
 // A trade of mine becomes agreed: my other offers that can no longer be paid (review 2026-12-24 level6-fixes s4 B1, plan review G3, G4).

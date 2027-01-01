@@ -143,7 +143,7 @@ test("a launcher the console started stops itself when no console ever attaches"
 
 test("a launcher started by hand (no --expect-console) waits for a stop even when no console attaches", () =>
   withBoot(async ({ run, stop }) => {
-    await until(() => run.fixture.events.includes("spawn brain-ayla"));
+    await until(() => run.fixture.events.includes("spawn brain"));
     assert.ok(!run.fixture.events.includes("stop ollama"));
     assert.equal(await stop(), 0);
   }));
@@ -177,7 +177,7 @@ for (const [trigger, reason, fire] of STOP_TRIGGERS) {
   test(`${trigger} runs the ordered stop and launcher.log says "${reason}", each step and the end`, () =>
     withBoot(async (launched) => {
       const { run, finished } = launched;
-      await until(() => run.fixture.events.includes("spawn brain-ayla"));
+      await until(() => run.fixture.events.includes("spawn brain"));
       await fire(launched);
       assert.equal(await finished, 0);
       assertStopLines(run.fixture.root, reason);
@@ -227,7 +227,7 @@ test("a bot started through the control endpoint runs, and one stopped there end
       const phase = async () => ((await (await fetch(`${base}/status`)).json()) as { phase: string }).phase;
       for (let i = 0; i < 300 && (await phase()) !== "running"; i++) await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal((await post("/bots/ayla/start")).status, 200);
-      assert.ok(run.fixture.events.includes("spawn brain-ayla"));
+      assert.ok(run.fixture.events.includes("spawn brain"));
       const status = (await (await fetch(`${base}/status`)).json()) as { bots: unknown[] };
       assert.equal(status.bots.length, 1);
       assert.equal((await post("/bots/ayla/stop")).status, 200);

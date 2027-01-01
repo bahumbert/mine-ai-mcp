@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 import { MAX_KEEP_ITEMS, itemIdSchema, reserveCountsOf, reserveItemsInputSchema } from "../reserve-items.js";
+import { ownerWords } from "../../world/protected-regions.js";
 
 export const NAVIGATE = "navigate" as const;
 export const NAVIGATE_DESCRIPTION =
@@ -224,9 +225,12 @@ export const navigationEvidenceSchema = z.strictObject({
     .optional()
     .describe("The land the bot swam to first, when it started at sea with no boat; absent when none."),
   regionsOpened: z
-    .array(z.strictObject({ heldBy: z.string(), regionId: z.number().int().nullable(), owner: z.string(), peer: z.boolean() }))
+    .array(z.strictObject({
+      heldBy: z.string(), regionId: z.number().int().nullable(), owner: z.string(), peer: z.boolean(),
+      village: z.literal(true).optional(), seen: z.literal(true).optional(),
+    }))
     .optional()
-    .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file); absent when none."),
+    .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file; village and seen: the row is a village's or a seen row, whose owner is a sign's text); absent when none."),
   steppedOut: z
     .literal(true)
     .optional()
@@ -260,14 +264,15 @@ export type NavigationEvidence = z.output<typeof navigationEvidenceSchema>;
 export type NavigateResult = z.output<typeof navigateResultSchema>;
 export type NavigateOutput = ActionOutput<typeof NAVIGATE, NavigateResult>;
 
-/** A region a leg out opened: its holder, its id (null for a peer's: ids belong to one file), its owner, whether another bot stored it. */
+/** A region a leg out opened: its holder, its id (null for a peer's: ids belong to one file), its owner, whether another bot stored it, and whether it is a village or a seen row. */
 export type OpenedRegion = NonNullable<NavigationEvidence["regionsOpened"]>[number];
 
-/** How a result names an opened region: a peer's by its holder only, since its id is one of another bot's file. */
+/** How a result names an opened region: a peer's by its holder only, since its id is one of another bot's file; its owner as a sign's text quotes it when it is one. */
 export function describeOpenedRegion(region: OpenedRegion): string {
+  const owner = ownerWords(region);
   return region.peer
-    ? `${region.heldBy}'s protected area (owner ${region.owner})`
-    : `${region.heldBy}'s protected area #${region.regionId} (owner ${region.owner})`;
+    ? `${region.heldBy}'s protected area (owner ${owner})`
+    : `${region.heldBy}'s protected area #${region.regionId} (owner ${owner})`;
 }
 
 /** The code of a leg that got almost no nearer; the whole error text is built by `slowWalkText` (`slow-walk.ts`). */

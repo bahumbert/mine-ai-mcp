@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import type { Child, ChildExit, SpawnChildOptions, StopOptions, StopResult } from "./processes.ts";
 import type { ProcessInfo } from "./process-list.ts";
 import type { ProbeResult } from "./install/probe.ts";
+import { parseRosterCommand, rosterEventLine, type RosterCommand, type RosterEvent } from "../../brain/src/roster-protocol.ts";
 import { loadManifest, type Manifest } from "./manifest.ts";
 import { loadSettings, type Settings } from "./settings.ts";
 import { startStack, type ChildRunner, type StackDeps } from "./stack.ts";
@@ -31,16 +32,30 @@ export interface SpawnCall {
   readonly pid: number;
 }
 
+/** What the fake brain answers to one command line; `emit` writes an event to the brain's stdout (as the brain would). */
+export type BrainAnswer = (command: RosterCommand, emit: (event: RosterEvent) => void) => void;
+
 /** `events` is shared with the fake fetch so a test can assert the order of spawns, stops and requests. */
 export class FakeChildren implements ChildRunner {
   readonly spawns: SpawnCall[] = [];
   readonly stdinText = new Map<string, string>();
   readonly stopOptions = new Map<string, StopOptions>();
+  /**
+   * The brain child's answers, by default: an `add` is `added` and a `remove` is `removed`, both a microtask later. A test
+   * replaces it to leave an answer out, to answer late, or to end a character by itself (`stopped`).
+   */
+  brain: BrainAnswer = (command, emit) =>
+    queueMicrotask(() => emit({ event: command.cmd === "add" ? "added" : "removed", seq: command.seq, id: command.id }));
   private readonly scripts = new Map<string, ChildScript>();
   private readonly running = new Map<string, (exit: ChildExit) => void>();
   private nextPid = 4000;
 
   constructor(readonly events: string[]) {}
+
+  /** Every command the brain child was sent on its stdin, in order. */
+  brainCommands(): RosterCommand[] {
+    return (this.stdinText.get("brain") ?? "").split("\n").flatMap((line) => parseRosterCommand(line) ?? []);
+  }
 
   script(name: string, script: ChildScript): void {
     this.scripts.set(name, script);
@@ -68,6 +83,7 @@ export class FakeChildren implements ChildRunner {
     const script = this.scripts.get(name) ?? {};
     const stdin = options.stdin === "pipe" ? new PassThrough() : null;
     stdin?.on("data", (chunk: Buffer) => this.stdinText.set(name, (this.stdinText.get(name) ?? "") + chunk.toString()));
+    if (name === "brain" && stdin) this.answerCommands(stdin, options);
     let alive = true;
     let finish: (exit: ChildExit) => void = () => {};
     const exited = new Promise<ChildExit>((resolve) => {
@@ -83,6 +99,19 @@ export class FakeChildren implements ChildRunner {
       if (script.exitsWith !== undefined) finish({ code: script.exitsWith, signal: null });
     });
     return { name, pid, stdin, exited, isRunning: () => alive };
+  }
+
+  /** Each complete stdin line of the brain is a command, answered by `brain` on the brain's stdout. */
+  private answerCommands(stdin: PassThrough, options: SpawnChildOptions): void {
+    let partial = "";
+    stdin.on("data", (chunk: Buffer) => {
+      const lines = (partial + chunk.toString()).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) {
+        const command = parseRosterCommand(line);
+        if (command) this.brain(command, (event) => options.onLine?.(rosterEventLine(event), "stdout"));
+      }
+    });
   }
 
   async stop(name: string, options: StopOptions): Promise<StopResult> {

@@ -166,6 +166,8 @@ export interface MineRequest extends DropLossObserver {
   readonly breakInPlace: BreakBlockInPlace;
   /** Injectable physical placement: how a lava face is closed before a target break. */
   readonly placeInto: PlaceIntoCell;
+  /** How many carried blocks `placeInto` may spend; absent, unbounded. */
+  readonly placeableBlocks?: () => number;
   /**
    * How the bot uses its water bucket to cast this request's block out of a
    * lava source, or null when the block cannot be made that way — which is

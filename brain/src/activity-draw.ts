@@ -27,10 +27,10 @@ export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activ
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
  * is in sight where it needs a target (ranching an animal that is not hostile, hunting one of them outside protected areas,
- * mob combat a hostile mob, socialising someone to talk with: `partners`, trading someone and something to give).
+ * mob combat a hostile mob, socialising someone to talk with: `company`, trading someone of `partners` and something to give).
  * Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
  */
-export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[] = [], caringNeeds?: number): Activity[] {
+export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[] = [], caringNeeds?: number, company: readonly string[] = partners): Activity[] {
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
   const animals = snapshot.mobs.filter((mob) => !mob.hostile);
   const quarry = animals.some((mob) => freeAnimals(mob) !== null);
@@ -41,7 +41,7 @@ export function availableActivities(skills: readonly SkillName[], snapshot: BotS
     if (activity === "hunting") return quarry;
     if (activity === "ranching") return animals.length > 0;
     if (activity === "mob_combat") return monsters;
-    if (activity === "socialising") return partners.length > 0;
+    if (activity === "socialising") return company.length > 0;
     if (activity === "trading") return partners.length > 0 && hasStackToGive(snapshot);
     return true;
   });
@@ -95,11 +95,25 @@ function pick(chances: readonly ActivityChance[], random: number): ActivityChanc
 
 /**
  * Two different activities drawn by their chances (the second from the rest): what the character is told it feels like
- * doing now, "this, or else that". Fewer when fewer are available. `random` is injected, so tests are deterministic.
+ * doing now, "this, or else that". Fewer when fewer are available. `covered` activities (a member does that work for it,
+ * spec S2b D6) are never drawn; they stay in `chances`, so the character may still name one. `random` is injected, so
+ * tests are deterministic.
  */
-export function drawTwo(chances: readonly ActivityChance[], random: () => number): Activity[] {
-  if (chances.length === 0) return [];
-  const first = pick(chances, random());
-  const rest = chances.filter((entry) => entry !== first);
+export function drawTwo(chances: readonly ActivityChance[], random: () => number, covered: ReadonlySet<Activity> = new Set()): Activity[] {
+  const open = chances.filter((entry) => !covered.has(entry.activity));
+  if (open.length === 0) return [];
+  const first = pick(open, random());
+  const rest = open.filter((entry) => entry !== first);
   return rest.length === 0 ? [first.activity] : [first.activity, pick(rest, random()).activity];
+}
+
+/**
+ * The agreed activity (a pending move's work the bot has agreed to) takes the second place of the draw, as trading does
+ * (plan 2026-12-23-collab-s1-move-in-ref Task 9l): not when none is agreed, when it is not among the `chances`, or when
+ * it is drawn already. The first place stays the character's own feeling. A trade to make takes the second place over it
+ * after this (`withTrading`, `trade-work.ts`).
+ */
+export function withAgreed(drawn: readonly Activity[], chances: readonly ActivityChance[], agreed: Activity | null): Activity[] {
+  if (agreed === null || !chances.some((entry) => entry.activity === agreed) || drawn.includes(agreed)) return [...drawn];
+  return drawn[0] === undefined ? [agreed] : [drawn[0], agreed];
 }

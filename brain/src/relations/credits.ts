@@ -1,7 +1,7 @@
 // Crediting what reached the bag to the trades it pays: gains seen between two ticks, and items that arrived unseen.
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { CollectFallback, CollectView } from "./collects.ts";
-import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger } from "./earlier.ts";
+import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger, nearPlayers } from "./earlier.ts";
 import { sideText } from "./items.ts";
 import type { PickupAllowance } from "./pickup-allowance.ts";
 import { attributeGains, creditTrade, inventoryGains, isOpen, lessCounts, owedItems, ownGains, settleTrade } from "./trade.ts";
@@ -18,9 +18,23 @@ export interface CreditHost {
   readonly collects: CollectFallback;
   readonly log: (line: string) => void;
   recordReceived(trade: Trade): Promise<void>;
+  /** Goods of these items came from the partner outside any trade: my requests for them are paid. */
+  paid(partner: string, items: readonly string[]): Promise<void>;
   giveRunning(tradeId: string): boolean;
   pausedMs(trade: Trade): number;
   collectView(): CollectView;
+  /** What of the tick's gains is no payment: what pays the needs the bot posted (spec collab-s2b-needs D5; their items, and taking them), and what a member's care brought (collaboration S3 D8). */
+  readonly receipts?: {
+    readonly items: ReadonlySet<string>;
+    receive(gains: readonly ItemCount[], near: ReadonlySet<string>): readonly ItemCount[];
+    care(gains: readonly ItemCount[], near: ReadonlySet<string>, awaited: (carer: string, item: string) => number): readonly ItemCount[];
+  };
+}
+
+/** How much of `item` my trades with `partner` still await from them: the open ones, proposed too, and one they broke that may be paid late. */
+function awaitedFrom(trades: readonly Trade[], partner: string, item: string): number {
+  return trades.filter((t) => t.partner.toLowerCase() === partner.toLowerCase() && (isOpen(t) || (t.state === "broken" && t.brokenBy === "them")))
+    .flatMap(owedItems).reduce((sum, owed) => sum + (owed.item === item ? owed.count : 0), 0);
 }
 
 /** The host with what pickups cover: nothing more than that is credited as a payment. */
@@ -88,10 +102,19 @@ async function creditThese(host: CappedCreditHost, gained: readonly ItemCount[],
   const partners = new Map(around.partners);
   for (const t of collecting) partners.set(t.partner, around.self);
   // A gift's collect starts only while no step of mine is out for its items (`CollectFallback.start`): a yield seen since is a later step's, so mine.
-  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting.filter((t) => t.give.length > 0));
+  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting.filter((t) => t.give.length > 0), host.receipts?.items);
   const where = { ...around, partners, handoffDistance: host.settings.handoffDistance };
   const likely = around.likely ?? new Set<string>();
-  const credited = attributePaymentsFirst({ gains, trades, ownStepYields: mined, ...where }, likely);
+  const recentlyNear = likely.size > 0 ? likely : where.recentlyNear;
+  // What came for a posted need is no payment: it is taken off before a trade or the earlier ledger can claim it.
+  const near = new Set(nearPlayers({ ...around, recentlyNear, handoffDistance: host.settings.handoffDistance }).keys());
+  const delivered = host.receipts?.receive(gains.filter((g) => !mined.has(g.item)), near) ?? [];
+  const cared = host.receipts?.care(lessCounts(gains, delivered).filter((g) => !mined.has(g.item)), near, (carer, item) => awaitedFrom(host.trades, carer, item)) ?? [];
+  const received = [...delivered, ...cared];
+  allowance.spend(received);
+  collects.arrivals.explain(received);
+  const paying = lessCounts(gains, received);
+  const credited = attributePaymentsFirst({ gains: paying, trades, ownStepYields: mined, ...where }, likely);
   const crediting: Trade[] = [];
   for (const [id, items] of credited) {
     const trade = trades.find((t) => t.id === id);
@@ -105,14 +128,15 @@ async function creditThese(host: CappedCreditHost, gained: readonly ItemCount[],
     collects.paid(id, owedItems(next).length > 0);
     crediting.push(next);
   }
-  collects.arrivals.explain(gains.filter((g) => mined.has(g.item)));
+  collects.arrivals.explain(paying.filter((g) => mined.has(g.item)));
   // The surplus of this tick is kept before any credited trade is written: a gift that ends with it counts what it kept (spec section 8).
-  const kept = earlier.keepUnpaidFor({ gains, credited, mined, ...where, recentlyNear: likely.size > 0 ? likely : where.recentlyNear }, at.now);
+  const kept = earlier.keepUnpaidFor({ gains: paying, credited, mined, ...where, recentlyNear }, at.now);
   // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
   if (kept !== null) {
     allowance.spend(kept.items);
     collects.arrivals.explain(kept.items);
     host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
+    await host.paid(kept.player, kept.items.map(({ item }) => item));
   }
   for (const next of crediting) await host.recordReceived(next);
 }

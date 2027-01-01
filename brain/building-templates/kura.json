@@ -1,0 +1,127 @@
+{
+  "id": "kura",
+  "family": "east-asia",
+  "name": "village kura",
+  "description": "Kura storehouse: a high stone plinth, tall plain pale walls with small slit windows high up, a steep dark roof with a heavy ridge.",
+  "warehouse": true,
+  "palette": {
+    "foundation": "cobblestone",
+    "floor": "dark_oak_planks",
+    "wall": "birch_planks",
+    "pillar": "dark_oak_log",
+    "trim": "dark_oak_planks",
+    "roof": "dark_oak_planks",
+    "window": "dark_oak_fence",
+    "door": "birch_door",
+    "accent": "torch"
+  },
+  "variants": {
+    "roof": {
+      "stairs": "dark_oak_stairs",
+      "slab": "dark_oak_slab"
+    }
+  },
+  "sign": { "x": 6, "y": 1, "z": 0, "facing": "north" },
+  "key": {
+    "f": { "role": "foundation" },
+    "_": { "role": "air" },
+    "D": { "role": "door" },
+    "T": { "role": "accent" },
+    "w": { "role": "wall" },
+    "r": { "role": "roof", "shape": "slab", "half": "bottom" },
+    "e": { "role": "window" },
+    "a": { "role": "roof" }
+  },
+  "layers": [
+    [
+      "...........",
+      ".fffffffff.",
+      ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".f.......f.",
+      ".fffffffff."
+    ],
+    [
+      "....._.....",
+      ".ffffDffff.",
+      ".fT_____Tf.",
+      ".f_______f.",
+      ".f_______f.",
+      ".f_______f.",
+      ".fffffffff."
+    ],
+    [
+      "....._.....",
+      ".fwfw.wfwf.",
+      ".w_______w.",
+      ".f_______f.",
+      ".w_______w.",
+      ".f_______f.",
+      ".fwfwfwfwf."
+    ],
+    [
+      "....rrr....",
+      ".wfwfwfwfw.",
+      ".f.......f.",
+      ".w.......w.",
+      ".f.......f.",
+      ".w.......w.",
+      ".wfwfwfwfw."
+    ],
+    [
+      "...........",
+      ".wwewwweww.",
+      ".w.......w.",
+      ".w.......e.",
+      ".w.......w.",
+      ".w.......w.",
+      ".wwwwwwwww."
+    ],
+    [
+      "...........",
+      ".wwwwwwwww.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".w.......w.",
+      ".wwwwwwwww."
+    ],
+    [
+      "...........",
+      "rawwwewwwar",
+      "ra.......ar",
+      "ra.......ar",
+      "ra.......ar",
+      "ra.......ar",
+      "rawwwwwwwar"
+    ],
+    [
+      "...........",
+      "..rawwwar..",
+      "..ra...ar..",
+      "..ra...ar..",
+      "..ra...ar..",
+      "..ra...ar..",
+      "..rawwwar.."
+    ],
+    [
+      "...........",
+      "....rar....",
+      "....rar....",
+      "....rar....",
+      "....rar....",
+      "....rar....",
+      "....rar...."
+    ],
+    [
+      "...........",
+      ".....r.....",
+      ".....r.....",
+      ".....r.....",
+      ".....r.....",
+      ".....r.....",
+      ".....r....."
+    ]
+  ]
+}

@@ -7,7 +7,10 @@ import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
-import { replacedHouseNote } from "./new-site.ts";
+import type { VillageWarehouse } from "../village/warehouse-build.ts";
+import { plotBox, plotGap } from "../../../src/world/plots.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
+import { ownSiteRule, replacedHouseNote } from "./new-site.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import { classicTemplate, templateFor } from "./templates.ts";
@@ -75,6 +78,21 @@ test("the nearest clear site keeps the step's facing", async () => {
   const south = siteBox(planTemplate(template, siteAt({ x: Number(x), y: 64, z: Number(z) }, null, "south")));
   assert.equal(overlapsBox(south, claim), false, "the suggested door's box, planned facing south as the step asks, keeps clear of the claim");
 });
+
+// Village run Z5: the site named to Ayla for a newcomer's house kept the house clear of her pen, but not the 9 x 9 square
+// its sign then claims, which took a column of the pen's plot.
+for (const [kind, x] of [["pen", 256], ["farm", 255]] as const) {
+  test(`the clear site a refusal names keeps the house's sign square off a ${kind} plot`, async () => {
+    const ground = plotRow(2, kind, { x, y: 64, z: 402 }, "Ayla");
+    const runtime = botAtOrigin([]);
+    runtime.areas = [plotRow(1, "home", { x: 256, y: 64, z: 384 }, "Ayla"), ground, plotRow(3, "home", { x: 235, y: 64, z: 387 }, "Dirk")];
+    const step = { skill: "build", structure: "house", template: "small-home-europe", x: 246, y: 64, z: 394, own: false, for: "newcomer" } as const;
+    const detail = failure(await runStep(step, contextFor(runtime, { self: "Ayla" })));
+    const [, atX, atZ] = /nearest site clear of them .* at x=(-?\d+) (?:y=64 )?z=(-?\d+)/u.exec(detail)!;
+    const door = { x: Number(atX), y: 64, z: Number(atZ) };
+    assert.notEqual(plotGap(ground, plotBox("home", door, true)), -1, `${detail}: the square on that door takes the ${kind}'s plot`);
+  });
+}
 
 // T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): a wall's site is named by its start, never a door.
 test("a wall's site in a protected area is refused naming its start, and the nearest clear start", async () => {
@@ -173,6 +191,16 @@ test("a new house's site refusal names the asker only when an order is on: the n
   const everywhere = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 }, sign: { x: -61, y: 65, z: -60 }, lines: ["Tom", "", "", ""] } as const;
   const none = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [everywhere], requester: "Mira" })));
   assert.match(none, /no site clear of protected areas and claimed places within \d+ blocks: give the order up saying why: Mira hears your reason, or build somewhere else/u);
+});
+
+test("a site refusal of a build \"as\" names \"as\" with the coordinates to build there", async () => {
+  const claims = [claimOver(await defaultHouseBox())];
+  // A free house is a member's, beside the village land: Theo's plot and Ayla's own, the asked door beside Theo's.
+  const member = { pendingMove: () => null, moveDone: () => undefined, warehouse: { movingTo: () => null, isMember: () => true } as unknown as VillageWarehouse };
+  const runtime = botAtOrigin();
+  runtime.areas = [plotRow(50, "home", { x: 21, y: 64, z: -2 }, "Theo", { village: true }), plotRow(51, "home", { x: 21, y: 64, z: 19 }, "Ayla", { village: true })];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south", as: "free", x: 0, y: 64, z: -2 }, contextFor(runtime, { style: "medieval", self: "Ayla", claims, villageMove: member })));
+  assert.match(detail, /build there with those coordinates and "as":"free"/u);
 });
 
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {
@@ -288,6 +316,29 @@ test("a site given far from the bot reads the other bots' areas around its door,
   assert.deepEqual(runtime.peerReads[0], { center: { x: 300, y: 64, z: 0 }, radius: PEER_AREA_RADIUS });
 });
 
+test("a claim or a stored area of the nether at the same columns blocks no house in the overworld; a stored area of the overworld still refuses it (plan 2026-12-23-collab-s3-warehouse Task 6b)", async () => {
+  const box = await defaultHouseBox();
+  const netherClaim = { ...claimOver(box), dimension: "minecraft:the_nether" };
+  const netherClaimed = botAtOrigin();
+  const claimedHere = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(netherClaimed, { style: "medieval", self: "Ayla", claims: [netherClaim] })));
+  assert.doesNotMatch(claimedHere, /^the site of/u, claimedHere);
+
+  // A stored area of the nether (this bot's own store, its row carrying the dimension) at the same columns.
+  const netherArea = botAtOrigin();
+  netherArea.areas.push({ regionId: 9, owner: "Tom", label: "tom's nether house", dimension: "minecraft:the_nether", ...box });
+  const areaHere = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(netherArea, { style: "medieval", self: "Ayla" })));
+  assert.doesNotMatch(areaHere, /^the site of/u, areaHere);
+
+  // Controls: the same claim in this dimension, and the same stored area with no dimension (this dimension), still refuse the house with their words.
+  const overworldClaimed = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claimOver(box)] })));
+  assert.match(overworldClaimed, /^the site of a small medieval house .* overlaps a place claimed by a sign \("Tom"/u);
+  const overworldArea = botAtOrigin();
+  overworldArea.areas.push({ regionId: 9, owner: "Tom", label: "tom's nether house", ...box });
+  const areaOverworld = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(overworldArea, { style: "medieval", self: "Ayla" })));
+  // Tom's box is in the home plot's way: the site rule refuses the standing spot, so the refusal does not name it.
+  assert.match(areaOverworld, /^the site of a small medieval house overlaps protected area #9 "tom's nether house" \(owned by Tom\)/u);
+});
+
 test("a failed peer read leaves the site check as before", async () => {
   // Guard (mutant: the .catch of everyArea removed).
   const claim = claimOver(await defaultHouseBox());
@@ -296,4 +347,12 @@ test("a failed peer read leaves the site check as before", async () => {
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claim] })));
   assert.match(detail, /overlaps a place claimed by a sign \("Tom"/u);
   assert.match(detail, /"ignore_claims":true/u);
+});
+
+test("a small home's site is searched with its 9 x 9 kept off the bot's own plots, not a full home plot's 21 x 21", () => {
+  // The own plot spans x -10..10: a door at x 15 has its 9 x 9 from x 11 and a full home plot from x 5.
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla")];
+  const door = { x: 15, y: 64, z: 0 };
+  assert.equal(ownSiteRule(rows, "Ayla", "overworld", true).fits(door), true);
+  assert.equal(ownSiteRule(rows, "Ayla", "overworld").fits(door), false);
 });

@@ -12,7 +12,7 @@ import { HOLE_LEFT_REASONS } from "../../navigation/processes/building/build-end
 export { DIG_CLEAR_BLOCK } from "./dig-clear.js";
 export const BUILD_STRUCTURE = "build_structure" as const;
 export const BUILD_STRUCTURE_DESCRIPTION =
-  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched. A door may ask its hinge side and a door, trapdoor or gate to stand open (used by hand once placed); a slab cell may ask half double; stair corners follow the facings of the stairs beside them.";
+  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched. village_wall says the cells are a village wall, so a village member's plot does not refuse one on its outer columns, except inside a signed house's room. A door may ask its hinge side and a door, trapdoor or gate to stand open (used by hand once placed); a slab cell may ask half double; stair corners follow the facings of the stairs beside them.";
 
 /** How many cells one build may describe; a portal preset is twenty and a small shelter under a hundred. */
 export const MAX_STRUCTURE_CELLS = 256;
@@ -104,6 +104,10 @@ export const buildStructureInputSchema = z.strictObject({
     .optional()
     .describe("The id of this bot's own protected region the structure stands in: routes dig no block standing inside it except this call's own cells and the scaffold its routes placed, so what earlier calls built stays without listing it in keep."),
   reserve_items: reserveItemsInputSchema,
+  village_wall: z
+    .boolean()
+    .default(false)
+    .describe("The cells are a village wall: a village member's plot does not refuse one on its outer columns, except inside a signed house's room."),
 });
 
 export interface StructureCell {
@@ -146,6 +150,8 @@ export interface BuildStructureRequest {
   readonly keepRegion?: number;
   /** Counts the routes keep back of a scaffold item (blocks kept for later work): placed only above the count. Absent: none. */
   readonly reserveItems?: ReadonlyMap<string, number>;
+  /** The cells are a village wall: a village plot does not refuse one on its outer columns (`WallCell`). */
+  readonly villageWall?: boolean;
 }
 
 /**
@@ -209,12 +215,14 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
     refillRouteDigs: value.refill_route_digs ?? false,
     ...(value.keep_region !== undefined && { keepRegion: value.keep_region }),
     ...(value.reserve_items.length > 0 && { reserveItems: reserveCountsOf(value.reserve_items) }),
+    ...(value.village_wall && { villageWall: true }),
   };
 }
 
 /** Why a wrong cell was left, in the words of what was observed there. */
 export const LEFT_REASONS = [
   "holds_another_block",
+  "covered_on_every_side",
   "nothing_to_place_against",
   "block_not_carried",
   "would_seal_bot_in",
@@ -244,6 +252,28 @@ export const leftCellSchema = z.strictObject({
   cause: z.enum(REFUSAL_CAUSES).optional(),
 });
 
+/** Why a block that came down is not back: why its cell was left, or why nothing can put it back. */
+const FALLEN_REASONS = [...LEFT_REASONS, "sign_text_lost", "no_item_places_it"] as const;
+
+/** The blocks that came down when the build dug their support: how many it put back, and those that are not back. */
+export const fallenAuditSchema = z.strictObject({
+  restored: z.number().int().nonnegative(),
+  left: z.array(z.strictObject({
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int(),
+    block: z.string(),
+    reason: z.enum(FALLEN_REASONS),
+    /** What refused it, when something did. */
+    detail: z.string().optional(),
+    /** The words for what puts it back. */
+    step: z.string(),
+  })).max(NAMED_CELLS_PER_REASON),
+  leftCount: z.number().int().nonnegative(),
+});
+
+export type FallenAudit = z.output<typeof fallenAuditSchema>;
+
 export const structureAuditSchema = z.strictObject({
   dimension: z.string(),
   cells: z.number().int().nonnegative(),
@@ -264,6 +294,8 @@ export const structureAuditSchema = z.strictObject({
   missing: z.array(z.strictObject({ block: z.string(), count: z.number().int().positive() })),
   passes: z.number().int().nonnegative(),
   complete: z.boolean(),
+  /** How many of the refused cells are digs the server did not confirm, all of them, named or not. */
+  unconfirmed: z.number().int().positive().optional(),
   /** Present when the routes placed scaffold: how many blocks, how many were taken down, and where the rest still stands. */
   scaffold: z
     .strictObject({
@@ -284,6 +316,8 @@ export const structureAuditSchema = z.strictObject({
       leftCount: z.number().int().nonnegative(),
     })
     .optional(),
+  /** Present when a block came down because the build dug its support. */
+  fallen: fallenAuditSchema.optional(),
 });
 
 export const buildStructureResultSchema = z.discriminatedUnion("status", [

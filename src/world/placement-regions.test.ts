@@ -4,6 +4,8 @@ import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, type FakeServer } from "../test-support/fake-bot/index.js";
 import { placementAt } from "../test-support/placement-request.js";
 import { protectedRegion } from "../test-support/protected-region.js";
+import { temporaryBotData } from "../test-support/bot-data.js";
+import { holdRoomClaim } from "../test-support/sign-claim-room.js";
 import { pendingLifeSavingPlacements } from "./life-saving-placements.js";
 import { placeBlock, placeSolidBlockInto, type InventoryItem } from "./placement.js";
 import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
@@ -16,12 +18,12 @@ const regionOf = (owner: string, regionId = 7): ProtectedRegion => protectedRegi
   regionId, dimension: "overworld", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 }, owner, label: "Tom's place",
 });
 
-function placer(regions: () => readonly ProtectedRegion[]) {
+function placer(regions: () => readonly ProtectedRegion[], carried: Record<string, number> = { cobblestone: 1 }) {
   const harness = createFakeBot({
     username: "Ayla",
     gameMode: "creative",
     position: STANDING,
-    carried: { cobblestone: 1 },
+    carried,
     clock: createFakeClock({ mode: "mocked" }),
   });
   setProtectedRegionsProvider(harness.bot, regions);
@@ -150,3 +152,56 @@ test("placeSolidBlockInto with lifeSaving places in a foreign region and records
   assert.equal(placed.kind, "placed");
   assert.deepEqual(pendingLifeSavingPlacements(bot).map((entry) => entry.regionId), [4]);
 });
+
+// A village wall on the edge of a member's plot (collaboration S5 Task 23): only a placement the build marks as a wall
+// cell passes, and only on the plot's outer columns.
+const tomsVillageHome: ProtectedRegion = {
+  ...regionOf("Tom", 5), min: { x: -2, y: 60, z: -2 }, max: { x: 0, y: 70, z: 2 }, village: true,
+  plot: { kind: "home", centre: { x: -1, y: 64, z: 0 } },
+};
+
+test("a wall-cell placement passes a village plot's outer column, not one block inward, and only when marked", async () => {
+  const { bot, clock, server, item } = placer(() => [tomsVillageHome]);
+  using _timers = clock.install();
+  const place = (cell: Vec3, extra = {}) => clock.settle(placeBlock(bot, placementAt(bot, item, cell, extra)), SERVER_ANSWER_MS);
+  const unmarked = await place(CELL);
+  assert.equal(unmarked.kind === "failed" && unmarked.cause, "policy", "an ordinary placement on the edge is refused");
+  const inward = await place(new Vec3(-1, 64, 0), { villageWall: true });
+  assert.equal(inward.kind === "failed" && inward.cause, "policy", "a wall cell inside the plot is refused");
+  assert.equal(placePackets(server), 0);
+  assert.equal((await place(CELL, { villageWall: true })).kind, "placed");
+});
+
+test("a wall-cell placement on an edge column inside another's signed room is refused", async (t) => {
+  const { bot, clock, server, item } = placer(() => [tomsVillageHome]);
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), bot, "Theo"); // the room is x 0-2, y 63-66, z 0-2
+  using _timers = clock.install();
+  const refused = await clock.settle(placeBlock(bot, placementAt(bot, item, CELL, { villageWall: true })), SERVER_ANSWER_MS);
+  assert.equal(refused.kind === "failed" && refused.cause, "policy");
+  assert.equal(placePackets(server), 0);
+});
+
+// Collaboration S3 (D5): a village warehouse of another member opens to a storage placement (a chest) only.
+const villageWarehouse = protectedRegion({
+  regionId: 8, dimension: "overworld", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 }, owner: "Tom", label: "Tom's warehouse",
+  village: true, plot: { kind: "warehouse", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+});
+
+test("a village warehouse of another member lets a chest be placed in it", async () => {
+  const { bot, clock, server, item } = placer(() => [villageWarehouse], { chest: 1 });
+  using _timers = clock.install();
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, CELL)), SERVER_ANSWER_MS);
+  assert.equal(result.kind, "placed");
+  assert.equal(placePackets(server), 1);
+});
+
+// Only a storage block goes in: a hopper, dropper or dispenser could drain or fill a member's chest.
+for (const name of ["cobblestone", "hopper", "dropper", "dispenser"]) {
+  test(`a village warehouse refuses a ${name}: it is no storage block`, async () => {
+    const { bot, clock, server, item } = placer(() => [villageWarehouse], { [name]: 1 });
+    using _timers = clock.install();
+    const refused = await clock.settle(placeBlock(bot, placementAt(bot, item, CELL)), SERVER_ANSWER_MS);
+    assert.equal(refused.kind === "failed" && refused.cause, "policy");
+    assert.equal(placePackets(server), 0);
+  });
+}

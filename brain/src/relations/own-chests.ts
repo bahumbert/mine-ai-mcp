@@ -1,7 +1,9 @@
 // What the bot's own chests hold, as its trades count it (private ticket #27): near ones can be promised, farther ones only spoken of.
+import type { KnownContainer } from "../bot-data-sql.ts";
+import { areasOnce, withoutWarehouseChests } from "../chest-facts.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import { CHEST_FETCH_RANGE } from "../gathering/limits.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 
 /** How far (horizontally) an own chest may be for its items to be promised in a trade: the partner waits during the walk (owner 2026-12-22). */
 export const TRADE_CHEST_REACH = 64;
@@ -20,15 +22,20 @@ export const NO_STOCK: OwnStock = { near: [], far: [] };
 
 /**
  * The stock of the bot's own chests: the ones it placed, and the ones it opened inside a protected region it owns
- * (`knownContainers`), never another's. Null when the read failed: that says nothing of the chests.
+ * (`knownContainers`), never another's nor the village warehouse's ({@link withoutWarehouseChests}, as `privateContainers`
+ * leaves them out). Null when the read of the chests failed, or the protected areas were not read whole: that says nothing
+ * of the chests.
  */
-export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers">, self: string, snapshot: BotSnapshot): Promise<OwnStock | null> {
+export async function readOwnStock(runtime: Pick<BotRuntime, "knownContainers" | "readProtectedRegions">, self: string, snapshot: BotSnapshot): Promise<OwnStock | null> {
   const { position, dimension } = snapshot;
-  const known: readonly KnownContainer[] | null = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
+  const areas = areasOnce(runtime);
+  const read: readonly KnownContainer[] | null = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension, areas.readProtectedRegions).catch(() => null);
+  if (read === null) return null;
+  const known = await withoutWarehouseChests(areas, read, dimension).catch(() => null);
   if (known === null) return null;
-  const rows = known.flatMap(({ x, y, z, blockName, items = [] }) => {
+  const rows = known.flatMap(({ x, y, z, blockName, items = [], observedAt }) => {
     const distance = Math.hypot(x - position.x, z - position.z);
-    return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance }));
+    return items.filter(({ count }) => count > 0).map(({ item, count }): HeldStock => ({ x, y, z, blockName, item, count, distance, ...(observedAt !== undefined && { observedAt }) }));
   });
   return { near: rows.filter((row) => row.distance <= TRADE_CHEST_REACH), far: rows.filter((row) => row.distance > TRADE_CHEST_REACH) };
 }

@@ -25,8 +25,8 @@ export function whyUnpayable(holds: HoldsInput, trade: Trade): string | null {
  */
 export function promisedElsewhere(holds: HoldsInput, trade: Trade): string | null {
   const taken = trade.give.some(({ item, count }) => {
-    const { promised, held, offered, free } = holdsOf(holds, item, trade);
-    return promised + held.count + offered.count > 0 && free < count;
+    const { promised, held, offered, lent, free } = holdsOf(holds, item, trade);
+    return promised + held.count + offered.count + lent.count > 0 && free < count;
   });
   return taken ? whyUnpayable(holds, trade) : null;
 }

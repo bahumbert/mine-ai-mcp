@@ -4,6 +4,7 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { areaKey, BodyDown, type BotRuntime, type ItemCount, type Position } from "../runtime-client.ts";
 import { DOORS_TAG } from "../skills/house-parts.ts";
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
+import { readHouse } from "./house-read.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
 import { STRUCTURE_WORDS } from "./structures.ts";
@@ -57,23 +58,16 @@ export function stageCells(plan: HousePlan, stage: Pick<Stage, "first" | "last">
 }
 
 /**
- * The cells a stage still has to place. With `runtime`, the stage's box is read and the cells whose block is already right
- * (a stage a stop cut in the middle) are left out; the read gives block names, not states, so a stair facing wrong counts
- * as right and `build_structure`'s audit still turns it. A read that fails gives the whole stage; a body that is down is
- * not a failed read.
+ * The cells a stage still has to place. With `runtime`, the stage is read (`readHouse`) and the cells that count as right
+ * (a stage a stop cut in the middle, a cell nobody sees) are left out; the read gives block names, not states, so a stair
+ * facing wrong counts as right and `build_structure`'s audit still turns it. A read that fails gives the whole stage; a
+ * body that is down is not a failed read.
  */
 export async function stageCellsNow(plan: HousePlan, stage: Pick<Stage, "first" | "last">, runtime: Pick<BotRuntime, "blocksIn"> | null): Promise<WorldCell[]> {
   const cells = stageCells(plan, stage);
   if (runtime === null || cells.length === 0) return cells;
-  const axis = (pick: (cell: WorldCell) => number) => [Math.min(...cells.map(pick)), Math.max(...cells.map(pick))] as const;
-  const [[minX, maxX], [minY, maxY], [minZ, maxZ]] = [axis((cell) => cell.x), axis((cell) => cell.y), axis((cell) => cell.z)];
-  try {
-    const { blocks } = await runtime.blocksIn({ x: minX, y: minY, z: minZ }, { x: maxX, y: maxY, z: maxZ });
-    return cells.filter((cell) => blocks.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block);
-  } catch (error) {
-    if (error instanceof BodyDown) throw error;
-    return cells;
-  }
+  const read = await readHouse(runtime, cells);
+  return read === null ? cells : cells.filter((cell) => read.world.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block);
 }
 
 /**
@@ -206,6 +200,9 @@ export function fetchClause({ missing, scaffold }: Pick<StageShortfall, "missing
 /** The phrase naming stage `index` ("the walls (stage 2)"). */
 const stageName = (plan: HousePlan, index: number) => `the ${plan.stages[index]!.name} (stage ${index + 1})`;
 
+/** What may be chosen instead of `plan`: of a village warehouse only another design, any house being refused for it. */
+const otherNoun = (plan: HousePlan) => (plan.template.warehouse === true ? "warehouse design" : STRUCTURE_WORDS[plan.template.structure].noun);
+
 /** The other ways out of a stop besides fetching: another structure of its noun, which a resumed one's record the model gives up first. */
 const otherChoice = (noun: string) => `; or choose another ${noun} ({"skill":"abandon_house"} gives this one up)`;
 /** A new structure's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed one, except a door that can be had now). */
@@ -221,7 +218,7 @@ const otherBlocksChoice = (noun: string) => `; or build that stage from blocks y
  */
 export function missingForStage(plan: HousePlan, index: number, what: string, shortfall: StageShortfall, how: { readonly fresh: boolean; readonly newSite?: string; readonly again?: FirstStepChoices }): string {
   const { owedNote } = shortfall;
-  const noun = STRUCTURE_WORDS[plan.template.structure].noun;
+  const noun = otherNoun(plan);
   return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan, how.again)} again${how.fresh && shortfall.scaffold === null ? otherBlocksChoice(noun) : otherChoice(noun)}`;
 }
 
@@ -233,6 +230,6 @@ export function missingForStage(plan: HousePlan, index: number, what: string, sh
 export function stagesBuilt(plan: HousePlan, from: number, index: number, shortfall: StageShortfall, again?: FirstStepChoices): string {
   const { door } = plan.site;
   const { owedNote } = shortfall;
-  const { entry, noun } = STRUCTURE_WORDS[plan.template.structure];
-  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(noun)}`;
+  const { entry } = STRUCTURE_WORDS[plan.template.structure];
+  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(otherNoun(plan))}`;
 }

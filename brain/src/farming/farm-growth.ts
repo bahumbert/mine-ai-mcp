@@ -12,7 +12,9 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { LEVEL_LIMITS } from "../building/terrain.ts";
 import { buildLevel, farmSoilTest } from "../land/build-level.ts";
 import { protectBuilt } from "../land/reserve.ts";
-import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
+import { workedFarmPlots, workedOwnPlots } from "../land/farm-land.ts";
+import { sameCentre, type Plot } from "../land/plots.ts";
+import { joinedPlots } from "../village/land.ts";
 import type { KnownFarm } from "../memory.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
@@ -20,8 +22,9 @@ import { areaKey } from "../runtime-types.ts";
 import type { SkillContext } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { releaseArea } from "../skills/protect-area.ts";
-import { carried, newFarm, ownRegionsOf, tendPlot } from "./farm-skill.ts";
-import { keptFarmsText, tendHow } from "./farm-take-up.ts";
+import { carried, newFarm, ownRegionsOf } from "./farm-skill.ts";
+import { keptFarmsText } from "./farm-take-up.ts";
+import { tendHow, tendPlot } from "./farm-tend.ts";
 import { farmBox, farmPlot, FARM_SIZES, growSize, type FarmSize } from "./plot.ts";
 import { farmStandsOnSoil, growthSite, SITE_RADIUS } from "./site.ts";
 
@@ -84,11 +87,11 @@ interface FarmRoom {
  * use with `seeds` wins; else the first whose ring waits for more.
  */
 async function farmWithRoom(context: SkillContext, dimension: string, known: KnownFarm, plot: Plot, seeds: number): Promise<FarmRoom | undefined> {
-  const plots = ownPlots(await context.runtime.protectedRegions(), context.self ?? "", dimension);
+  const land = joinedPlots(workedFarmPlots(await context.runtime.protectedRegions(), context.self ?? "", dimension, context.home?.() ?? null), plot);
   let waiting: FarmRoom | undefined;
   for (const farm of context.farms ?? []) {
     const near = Math.hypot(farm.centre.x - known.centre.x, farm.centre.z - known.centre.z) <= SITE_RADIUS;
-    const onLand = plots.some((own) => own.kind === "farm" && own.landId === plot.landId && sameCentre(own.centre, farm.centre));
+    const onLand = land.some((own) => own.member === undefined && own.kind === "farm" && sameCentre(own.centre, farm.centre));
     const sameKind = farm.crop === known.crop && (farm.dimension === undefined || sameDimension(farm.dimension, dimension));
     if (!near || !onLand || !sameKind || sameCentre(farm.centre, known.centre)) continue;
     if (!(await farmStandsOnSoil(context.runtime, farmPlot(farm.centre, farm.size as FarmSize), context.soil))) continue;
@@ -137,7 +140,7 @@ export async function growFarm(context: SkillContext, snapshot: BotSnapshot, kno
   const self = context.self;
   if (self === undefined) return { kind: "none" };
   const areas = await context.runtime.protectedRegions();
-  const plot = ownPlots(areas, self, snapshot.dimension).find((own) => own.kind === "farm" && sameCentre(own.centre, known.centre));
+  const plot = workedOwnPlots(areas, self, snapshot.dimension, context.home?.() ?? null).find((own) => own.kind === "farm" && sameCentre(own.centre, known.centre));
   if (plot === undefined) return { kind: "none" };
   const centre = known.centre;
   if (known.size === FARM_SIZES[FARM_SIZES.length - 1]) return { kind: "full", plot };

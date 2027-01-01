@@ -12,6 +12,7 @@ interface ClimbableDigBot {
   on(event: "physicsTick", listener: () => void): unknown;
   off(event: "physicsTick", listener: () => void): unknown;
   setControlState(control: HorizontalSteeringControl | "jump" | "sneak", active: boolean): void;
+  getControlState?(control: "sneak"): boolean;
 }
 
 export type DigStanceControl = (control: HorizontalSteeringControl | "jump" | "sneak", active: boolean) => void;
@@ -26,7 +27,7 @@ function bodyHangs(bot: ClimbableDigBot, read: WorldView["blockAt"]): boolean {
 /**
  * Hold `sneak` while the body hangs: it slides 0.15 a tick otherwise, out of reach before the dig ends (run vg5,
  * 2026-12-27). Never `jump`. It writes `sneak` only when its own press changes; an abort or the release lets that
- * press go once, so a `sneak` the body's next owner presses stays down.
+ * press go once, so a `sneak` the body's next owner presses stays down. A body that sneaks already is left alone.
  */
 function holdSneakWhileHanging(
   bot: ClimbableDigBot,
@@ -34,7 +35,7 @@ function holdSneakWhileHanging(
   setControl: DigStanceControl,
   read: WorldView["blockAt"],
 ): () => void {
-  if (signal?.aborted) return () => undefined;
+  if (signal?.aborted || bot.getControlState?.("sneak") === true) return () => undefined;
   let pressed = false;
   const press = (want: boolean) => {
     if (want === pressed) return;

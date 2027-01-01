@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import { type UseContainerDependencies, useContainer } from "../actions/use-container/use-container.js";
 import { temporaryBotData } from "./bot-data.js";
 import { setCarriedCount } from "./carried-counts.js";
-import { type ContainerStack, createFakeBot } from "./fake-bot/index.js";
+import { type ContainerStack, type FakeCell, createFakeBot } from "./fake-bot/index.js";
 
 /** The container block's cell, beside a bot standing at the origin. */
 export const CELL = "1,64,1";
@@ -39,19 +39,25 @@ function containerOf(harness: ReturnType<typeof createFakeBot>) {
 }
 
 /** The bot beside a container block at 1,64,1: the fake server holds the stacks and opens the window (Mineflayer's own `openContainer`). */
+/** A block with its states, as the fake world takes it (a name alone is a string cell). */
+type BlockWithStates = Extract<FakeCell, { readonly name: string }>;
+
 function testBot(
-  blockName: string,
+  block: string | BlockWithStates,
   contents: readonly ContainerStack[] | number,
   carried: Readonly<Record<string, number>> = { cobblestone: 10 },
-  cells: Readonly<Record<string, string>> = {},
+  cells: Readonly<Record<string, string | FakeCell>> = {},
   position: Vec3 = new Vec3(0, 64, 0),
+  ticksPerSecond?: number,
 ) {
+  const blockName = typeof block === "string" ? block : block.name;
   const harness = createFakeBot({
     username: "StorageBot",
     position,
-    cells: { [CELL]: blockName, ...cells },
+    cells: { [CELL]: block, ...cells },
     carried,
     containers: { [CELL]: {} },
+    ...(ticksPerSecond !== undefined && { server: { ticksPerSecond } }),
   });
   const container = containerOf(harness);
   const stacks: readonly ContainerStack[] = typeof contents === "number" ? (contents === 0 ? [] : [{ slot: 0, name: "cobblestone", count: contents }]) : contents;
@@ -74,18 +80,22 @@ export function scene(
     carried,
     cells,
     position,
+    ticksPerSecond,
   }: {
-    block?: string;
+    /** The container at `CELL`: a block name, or a block with its states (a chest's `type` and `facing`). */
+    block?: string | BlockWithStates;
     contents?: readonly ContainerStack[] | number;
     carried?: Readonly<Record<string, number>>;
-    /** Other cells of the world, by `"x,y,z"` (a wall, a second chest), beside the container at `CELL`. */
-    cells?: Readonly<Record<string, string>>;
+    /** Other cells of the world, by `"x,y,z"` (a wall, a second chest, the other half of a double chest), beside the container at `CELL`. */
+    cells?: Readonly<Record<string, string | FakeCell>>;
     /** The bot's feet; the bot stands at the origin when omitted. */
     position?: Vec3;
+    /** The server's tick rate (`createFakeBot`'s default when omitted): the grant cases run at 20 and 10 (test-writing T4). */
+    ticksPerSecond?: number;
   } = {},
 ) {
   const data = temporaryBotData({ closeAfter: t });
-  const { harness, container } = testBot(block, contents, carried, cells, position);
+  const { harness, container } = testBot(block, contents, carried, cells, position, ticksPerSecond);
   const { bot, inventory, clock } = harness;
   /** A call of the action, run on the fake clock until it ends, with the server's last answer (the close) delivered. */
   const settled = async <T>(call: Promise<T>): Promise<T> => {

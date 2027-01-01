@@ -8,9 +8,12 @@ import type { FixedGameData } from "../gathering/fixed-game-data.ts";
 import type { LocalizedChat } from "../llm-mind.ts";
 import type { Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
+import type { ChestBoard } from "../relations/chest-board.ts";
+import type { Follows } from "../skills/follows.ts";
 import type { TradeBoard } from "../relations/board.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import type { SpeakerBudget } from "../speaker-budget.ts";
+import type { VillageBoard } from "../village/board.ts";
 
 export interface AgentOptions {
   readonly persona: Persona;
@@ -24,7 +27,7 @@ export interface AgentOptions {
    */
   readonly otherAgents: { names(): readonly string[] };
   /** Conversations (spec 2026-10-18-conversations-design); absent: the character holds none. */
-  readonly conversations?: { readonly budget: ConversationBudget; readonly modelFree: () => boolean; readonly shutdown?: AbortSignal };
+  readonly conversations?: { readonly budget: ConversationBudget; readonly modelFree: () => boolean; readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean>; readonly shutdown?: AbortSignal };
   /**
    * The lines to everyone the brain's agents heard, shared by all of them: a greeting that asks nothing is answered by
    * the bot nearest the speaker only. Absent: such a line is never answered.
@@ -36,6 +39,12 @@ export interface AgentOptions {
   readonly stopWords?: readonly string[];
   /** The trade board shared by the agents of one process: a trade between two of them is made on the proposer's terms. Absent: every partner is outside the brain. */
   readonly tradeBoard?: TradeBoard;
+  /** The chest board of this process: the asks between its bots for items out of their chests. Absent: no bot is asked through it. */
+  readonly chestBoard?: ChestBoard;
+  /** The village board of this process: offers to live together and the land cards between its bots. Absent: no move is offered or answered. */
+  readonly villageBoard?: VillageBoard;
+  /** Who follows whom among the bots of this process, so none follows back its follower. Absent: not checked. */
+  readonly follows?: Follows;
   /** The server's Localized Chat, when the brain is told it runs: talk carries its range, and a call may be shouted. */
   readonly localizedChat?: LocalizedChat;
   readonly log: (line: string) => void;

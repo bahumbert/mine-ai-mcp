@@ -60,6 +60,7 @@ const PUBLISHED: ReadonlyArray<
   ["smelt_item", "resumable_task", false, true],
   ["use_bucket", "resumable_task", false, true],
   ["use_container", "resumable_task", false, true],
+  ["chest_access", "concurrent", false, false],
   ["use_gate", "task", false, false],
   ["use_on_animals", "task", false, false],
   ["breed_animals", "task", false, false],

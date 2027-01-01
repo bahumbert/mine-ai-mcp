@@ -3,11 +3,16 @@ import type { MaterialCount, SignSpot } from "../building/blueprint.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
 import { builderStand, type HousePlan } from "../building/plan.ts";
+import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { BodyDown, parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
+import { carried as carriedCount } from "../gathering/stacks.ts";
 import type { SkillContext } from "../skills.ts";
+import { warehouseWords } from "../village/warehouse-build.ts";
+import { moveOfHouse } from "../village/move-house.ts";
 import { houseScaffoldReserveFrom, walkKeeping } from "../walks.ts";
 import { RESUME_RANGE } from "./build-house.ts";
+import { claimWritten } from "./house-finished.ts";
 import { distanceBetween } from "./positions.ts";
 import { sameCell } from "./structure-audit.ts";
 
@@ -18,10 +23,13 @@ export interface HouseClaim {
   readonly dimension: string;
   /** The house's resume anchor; older callers can supply only the sign spot. */
   readonly door?: Position;
+  /** What an unfinished house is built as: such a house is never a village move's. */
+  readonly as?: BuildAs | undefined;
 }
 
 export interface ClaimResult {
-  readonly status: "standing" | "placed" | "filled" | "no_sign" | "taken" | "blank" | "unknown" | "stopped" | "failed";
+  /** `unwritten`: a free house's sign with no words yet (the model gave none). */
+  readonly status: "standing" | "placed" | "filled" | "no_sign" | "taken" | "blank" | "unwritten" | "unknown" | "stopped" | "failed";
   readonly detail: string;
   readonly claim: { readonly position: Position; readonly facing: SignSpot["facing"]; readonly attach: "ground" | "wall"; readonly placed: boolean } | null;
 }
@@ -49,9 +57,10 @@ interface ClaimRun {
   record: ClaimResult["claim"];
 }
 
-/** A carried family member needs neither a recipe query nor a name convention. */
-function carriedSign(inventory: BotSnapshot["inventory"]): SignChoice | null {
-  const stack = inventory.find(({ count, families }) => count > 0 && families?.includes("sign"));
+/** A carried family member needs neither a recipe query nor a name convention. One `reserved` (a trade owes it) is left alone. */
+export function carriedSign(inventory: BotSnapshot["inventory"], reserved: readonly MaterialCount[] = []): SignChoice | null {
+  const kept = (item: string) => reserved.reduce((sum, entry) => sum + (entry.item === item ? entry.count : 0), 0);
+  const stack = inventory.find(({ name, families }) => families?.includes("sign") === true && carriedCount(inventory, name) > kept(name));
   return stack === undefined ? null : { item: stack.name, carried: true };
 }
 
@@ -74,7 +83,7 @@ async function readySign(runtime: BotRuntime, reserved: readonly MaterialCount[]
 
 /** Choose an already carried sign, or a ready recipe using no reserved item. */
 export async function signToUse(runtime: BotRuntime, reserved: readonly MaterialCount[]): Promise<SignChoice | null> {
-  return carriedSign((await runtime.status()).inventory) ?? (await readySign(runtime, reserved)).sign;
+  return carriedSign((await runtime.status()).inventory, reserved) ?? (await readySign(runtime, reserved)).sign;
 }
 
 /** Preserve an observed sign even when its text has not yet been confirmed. */
@@ -94,20 +103,36 @@ function canAct(run: ClaimRun, at: ClaimAt): boolean {
     && distanceBetween(at.position, run.house.door ?? run.house.spot.position) <= RESUME_RANGE;
 }
 
-/** Unknown text always takes precedence over an apparently matching owner line. */
-function signState(reading: SignReading, owner: string): "standing" | "blank" | "taken" | "unknown" {
+/**
+ * Unknown text always takes precedence over an apparently matching owner line. A claim sign stands with its owner's name on
+ * line 1; a free house's with line 1 empty, so it names nobody, and words below.
+ */
+function signState(reading: SignReading, { owner, as }: HouseClaim): "standing" | "blank" | "taken" | "unknown" {
   if (!reading.known) return "unknown";
-  if (reading.front[0] === owner) return "standing";
-  return [...reading.front, ...reading.back].every((line) => line === "") ? "blank" : "taken";
+  if (as !== "free" && reading.front[0] === owner) return "standing";
+  if ([...reading.front, ...reading.back].every((line) => line === "")) return "blank";
+  return as === "free" && reading.front[0] === "" && reading.front.some((line) => line !== "") ? "standing" : "taken";
 }
 
-/** A failed model request leaves the mandatory owner line intact. */
-async function claimLines(context: ClaimContext, house: HouseClaim): Promise<string[]> {
+/** What a standing sign of this house is, for the answer that keeps it. */
+function standingWords({ as }: HouseClaim): string {
+  return as === "free" ? "A sign with no name on line 1 is standing; keep its text." : "The owner's claim is standing; keep its text.";
+}
+
+/**
+ * The lines to write. A claim sign: the mandatory owner line, then the model's (a failed request leaves the owner's). A free
+ * house's: an empty first line, then the model's; none when the model gives no words, so nothing is written yet.
+ */
+async function claimLines(context: ClaimContext, { owner, what, as }: HouseClaim): Promise<string[]> {
+  const free = as === "free";
+  let words: string[];
   try {
-    return [house.owner, ...await context.signLines?.({ occasion: "claim", owner: house.owner, what: house.what }, context.signal) ?? []];
+    words = await context.signLines?.({ occasion: free ? "free" : "claim", owner, what }, context.signal) ?? [];
   } catch {
-    return [house.owner];
+    words = [];
   }
+  if (!free) return [owner, ...words];
+  return words.some((line) => line !== "") ? ["", ...words] : [];
 }
 
 /** Fill calls use the same cell regardless of the existing sign's attachment. */
@@ -116,7 +141,7 @@ async function writeSign(run: ClaimRun, lines: readonly string[], attach: Attach
   const outcome = await run.context.body.act("place_sign", {
     ...run.house.spot.position, facing: run.house.spot.facing, attach, lines,
     ...(item === undefined ? { fill_blank: true } : { sign_item: item }),
-  }, `Write the claim for ${run.house.owner}'s ${run.house.what}.`, { signal: run.context.signal });
+  }, run.house.as === "free" ? `Write the free sign of the ${run.house.what}.` : `Write the claim for ${run.house.owner}'s ${run.house.what}.`, { signal: run.context.signal });
   if (outcome.result !== undefined) {
     const evidence = parsePlaceSign(outcome.result).sign;
     if (evidence?.block !== null && evidence?.block !== undefined && evidence.placed) rememberSign(run, evidence.attach);
@@ -148,10 +173,10 @@ async function recoverBlank(run: ClaimRun, lines: readonly string[], attach: Att
   if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped; inspect the placed sign on the next visit.");
   if (observed === undefined) return result(run, "unknown", "The placed sign is not visible; move closer and read it again.");
   rememberSign(run, attach);
-  const state = signState(observed, run.house.owner);
+  const state = signState(observed, run.house);
   if (state === "blank") return fillSign(run, lines, attach);
-  // Our own placement, re-read with the owner on line 0: it stands and is ours.
-  if (state === "standing") return result(run, "placed", "The claim sign stands with the owner's line; keep its text.");
+  // Our own placement, re-read with its first line as written: it stands and is ours.
+  if (state === "standing") return result(run, "placed", run.house.as === "free" ? standingWords(run.house) : "The claim sign stands with the owner's line; keep its text.");
   return result(run, state, "The sign was re-read; keep its text and inspect it on the next visit.");
 }
 
@@ -187,7 +212,7 @@ async function craftSign(run: ClaimRun, sign: SignChoice, reserved: readonly Mat
 async function supplySign(run: ClaimRun, options: ClaimOptions): Promise<SuppliedSign | ClaimResult> {
   const snapshot = await run.context.runtime.status();
   if (!canAct(run, snapshot)) return result(run, "stopped", "Claim stopped; return to the house before trying again.");
-  const carried = carriedSign(snapshot.inventory);
+  const carried = carriedSign(snapshot.inventory, options.reserved);
   if (carried !== null) return { ...carried, at: snapshot };
   if (!options.craft) return result(run, "no_sign", "No carried sign: obtain a sign from the sign item family before claiming this house.");
   const ready = await readySign(run.context.runtime, options.reserved);
@@ -212,11 +237,12 @@ async function checkClaimCell(run: ClaimRun): Promise<ClaimResult | null> {
 }
 
 /**
- * What the sign read at the spot settles by itself: the owner's claim standing, or a sign to keep as it is. Null when none
- * was read or a blank one was (its attachment then recorded): those are still to write.
+ * What the sign read at the spot settles by itself: the owner's claim standing (a free house's: a sign with no name on its
+ * first line), or a sign to keep as it is. Null when none was read or a blank one was (its attachment then recorded): those
+ * are still to write.
  */
 async function settledByReading(run: ClaimRun, reading: SignReading | undefined): Promise<ClaimResult | null> {
-  const state = reading === undefined ? null : signState(reading, run.house.owner);
+  const state = reading === undefined ? null : signState(reading, run.house);
   if (reading !== undefined && (state === "standing" || state === "blank")) {
     const attach = run.record?.attach ?? await observedAttachment(run.context.runtime, reading);
     if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped while checking its attachment.");
@@ -224,7 +250,7 @@ async function settledByReading(run: ClaimRun, reading: SignReading | undefined)
     rememberSign(run, attach);
   }
   if (state === null || state === "blank") return null;
-  return result(run, state, state === "standing" ? "The owner's claim is standing; keep its text." : "Keep the sign as it is; read it on the next visit before claiming.");
+  return result(run, state, state === "standing" ? standingWords(run.house) : "Keep the sign as it is; read it on the next visit before claiming.");
 }
 
 /** Continue from the initial observation without touching signs that already have text. */
@@ -239,13 +265,14 @@ async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<C
   }
   const lines = await claimLines(run.context, run.house);
   if (run.context.signal.aborted) return result(run, "stopped", "Claim stopped after choosing its lines.");
+  if (lines.length === 0) return result(run, "unwritten", "No words for the free sign yet; a later visit writes it.");
   if (reading !== undefined) return fillSign(run, lines, run.record!.attach);
   const supplied = await supplySign(run, options);
   return "status" in supplied ? supplied : placeClaim(run, lines, supplied.item, supplied.at);
 }
 
 /** Shipped block tags identify attachment without guessing from a block's name. */
-async function observedAttachment(runtime: BotRuntime, reading: SignReading): Promise<Attachment | null> {
+export async function observedAttachment(runtime: BotRuntime, reading: SignReading): Promise<Attachment | null> {
   const tags = (await runtime.blockKinds([reading.block]))[reading.block]?.tags ?? [];
   return tags.includes("wall_signs") ? "wall" : tags.includes("standing_signs") ? "ground" : null;
 }
@@ -261,9 +288,15 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
   try {
     if (context.signal.aborted) return { status: "stopped", detail: "Claim stopped before the read.", claim: null };
     const baseline = options.at ?? await context.runtime.status();
-    run = { context, house, baseline, record: recordAt(options.knownClaim, house.spot) };
+    // A house beside the partner of a pending village move: its sign is told whom the bot lives with; a warehouse's, who shares it.
+    const move = house.as === undefined ? await moveOfHouse(context, house) : null;
+    const claimed = house.as === "warehouse" ? { ...house, what: warehouseWords(context.areas ?? [], house.owner) } : move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
+    run = { context, house: claimed, baseline, record: recordAt(options.knownClaim, house.spot) };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
-    return await claimFromReading(run, options);
+    const outcome = await claimFromReading(run, options);
+    // Only the claim of the house built for the move ends it; while it is being built it is not remembered yet, and `build` ends it.
+    if (move !== null && claimWritten(outcome) && context.ownHouses?.().some((own) => own.house?.forMove === true && sameCell(own.house.door, house.door!))) context.villageMove?.moveDone(house.door!);
+    return outcome;
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: run?.record ?? null };
   }
@@ -274,13 +307,15 @@ interface PlannedHouse {
   readonly plan: HousePlan;
   readonly identity: { readonly owner?: string; readonly dimension?: string };
   readonly what: string;
+  /** What the house is built as (the warehouse, a free house); none: an ordinary house. */
+  readonly as?: BuildAs | undefined;
 }
 
 /** The claim of a planned house. Old notes without an owner or dimension cannot safely acquire an automatic claim. */
-export async function claimHouse(context: SkillContext, { plan, identity, what }: PlannedHouse, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
+export async function claimHouse(context: SkillContext, { plan, identity, what, as }: PlannedHouse, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
   if (plan.sign === null || identity.owner === undefined || identity.dimension === undefined) return null;
   try {
-    return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what }, { craft: false, reserved: plan.bill, knownClaim });
+    return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what, as },{ craft: false, reserved: plan.bill, knownClaim });
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: null };
   }
@@ -291,7 +326,7 @@ export async function claimHouse(context: SkillContext, { plan, identity, what }
  * door) that does not stand yet, and no sign stands at its spot, whatever claim is noted (a lost porch cell is built again
  * first). Placed before it, the sign keeps the ground under it, and the part that builds that cell is refused for good.
  */
-async function claimWaitsForSupport(context: SkillContext, plan: HousePlan): Promise<boolean> {
+export async function claimWaitsForSupport(context: SkillContext, plan: HousePlan): Promise<boolean> {
   if (plan.sign === null) return false;
   const { support, position } = plan.sign;
   const planned = plan.cells.find((cell) => sameCell(cell, support));
@@ -323,14 +358,14 @@ async function walkBackToClaim(context: SkillContext, plan: HousePlan): Promise<
  * nothing to judge). A claim: what is known without writing. What the spot's sign settles is read from where the bot stands,
  * and only a blank sign to fill or a carried one to place is worth the walk. Null: it could not be tried this time.
  */
-async function claimFromAfar(context: SkillContext, { plan, identity: { owner, dimension }, what }: PlannedHouse, known: ClaimResult["claim"] | undefined): Promise<ClaimResult | "here" | null> {
+async function claimFromAfar(context: SkillContext, { plan, identity: { owner, dimension }, what, as }: PlannedHouse, known: ClaimResult["claim"] | undefined): Promise<ClaimResult | "here" | null> {
   const spot = plan.sign;
   if (spot === null || owner === undefined || dimension === undefined) return "here";
   try {
     const snapshot = await context.runtime.status();
     // In another dimension the coordinates mean nothing: the claim says it is stopped.
     if (!sameDimension(snapshot.dimension, dimension) || distanceBetween(snapshot.position, plan.site.door) <= RESUME_RANGE) return "here";
-    const run: ClaimRun = { context, house: { spot, door: plan.site.door, owner, dimension, what }, baseline: snapshot, record: recordAt(known, spot) };
+    const run: ClaimRun = { context, house: { spot, door: plan.site.door, owner, dimension, what, as }, baseline: snapshot, record: recordAt(known, spot) };
     const reading = (await context.runtime.readSigns(spot.position))[0];
     const settled = await settledByReading(run, reading);
     if (settled !== null) return settled;

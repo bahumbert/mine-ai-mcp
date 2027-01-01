@@ -5,14 +5,18 @@ import type { Inbox } from "../inbox.ts";
 import type { ChatLine } from "../mind.ts";
 import type { Memory } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { isMemberBot } from "../order-consent.ts";
+import type { ProtectedArea } from "../runtime-regions.ts";
 import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks, describeShort } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
 import { ToldPlaces, type PlaceHold } from "../relations/places.ts";
-import type { Position } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { isListedAgent } from "../words-carry.ts";
 import type { AgentOptions } from "./agent-options.ts";
+import { rememberOwnLine } from "./chat-history.ts";
 import type { TalkState } from "./chat-routing.ts";
+import type { VillageController } from "../village/controller.ts";
 import { objectiveWork, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
@@ -21,9 +25,11 @@ export interface TalkSetupHost {
   readonly options: AgentOptions;
   readonly body: Body;
   readonly inbox: Inbox;
-  readonly history: readonly ChatLine[];
+  readonly history: ChatLine[];
   readonly stack: readonly Work[];
   readonly state: TalkState;
+  /** The bot's own protected areas, which its village members are read from. */
+  ownAreas(): readonly ProtectedArea[];
   takeHandoff(handoff: Handoff): void;
   /** The requests on the stack asked by `name` (any case). */
   openOrdersOf(name: string): number;
@@ -48,23 +54,30 @@ function placeHold(host: TalkSetupHost, relations: AgentRelations | null, talks:
   return talks?.holds(name) === true ? "talk" : null;
 }
 
-/** The relations, the conversations and the told places, which the first two feed and hold. */
-export function createTalkParts(host: TalkSetupHost): { readonly relations: AgentRelations | null; readonly talks: ConversationController | null; readonly tradePlaces: TradePlaces } {
+/**
+ * The relations, the conversations and the told places, which the first two feed and hold. `makeVillage`: the village
+ * part, made between the relations it reads and the conversations it speaks in; absent: none.
+ */
+export function createTalkParts(host: TalkSetupHost, makeVillage: (relations: AgentRelations | null) => VillageController | null = () => null): { readonly relations: AgentRelations | null; readonly village: VillageController | null; readonly talks: ConversationController | null; readonly tradePlaces: TradePlaces } {
   const places = new ToldPlaces();
-  const relations = createRelations(host, places);
-  const talks = createTalks(host, relations, places);
+  // The village reads each status of the relations poll: what it tells the board (who is in the game, the world age) stays
+  // fresh while a step or a model call lasts.
+  const relations = createRelations(host, places, (snapshot) => village?.saw(snapshot));
+  const village = makeVillage(relations);
+  const talks = createTalks(host, relations, places, village);
   const sayToAll = (line: string, place: Position): Promise<void> => host.speak(line, undefined, undefined, null, false, place);
-  return { relations, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name), sayToAll } };
+  return { relations, village, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name), sayToAll } };
 }
 
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
-function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelations | null {
+function createRelations(host: TalkSetupHost, places: ToldPlaces, seen: (snapshot: BotSnapshot) => void): AgentRelations | null {
   const { options, state } = host;
   const { persona, localizedChat } = options;
   if (!persona.settings.relations.enabled) return null;
   return new AgentRelations({
-    persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
+    seen, persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
     isAgent: (name) => isListedAgent(options.otherAgents, name),
+    memberOf: (name) => isMemberBot(name, { persona, otherAgents: options.otherAgents.names(), areas: host.ownAreas() }),
     localized: localizedChat !== undefined,
     told: (name) => places.of(name),
     tellPlace: (name, at) => places.told(name, at),
@@ -76,6 +89,9 @@ function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelation
     shortOfObjective: (inventory) => describeShort(objectiveWork(host.stack)?.wanted ?? new Map(), inventory),
     journal: (event) => options.journal?.(event), log: (line) => options.log(line),
     ...(options.tradeBoard !== undefined && { board: options.tradeBoard }),
+    ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }),
+    ...(options.villageBoard !== undefined && { villageBoard: options.villageBoard }),
+    recordOwnWhisper: (text, to) => rememberOwnLine(host.history, persona.username, text, [to]),
     ...(options.obeyRandom !== undefined && { obeyRandom: options.obeyRandom }),
   });
 }
@@ -91,7 +107,7 @@ function tradeOver(host: TalkSetupHost, relations: AgentRelations, partner: stri
 }
 
 /** Its conversations (spec 2026-10-18-conversations-design); null when the brain runs without them. */
-function createTalks(host: TalkSetupHost, relations: AgentRelations | null, places: ToldPlaces): ConversationController | null {
+function createTalks(host: TalkSetupHost, relations: AgentRelations | null, places: ToldPlaces, village: VillageController | null): ConversationController | null {
   const { options } = host;
   const { conversations, persona, localizedChat } = options;
   if (conversations === undefined) return null;
@@ -101,7 +117,9 @@ function createTalks(host: TalkSetupHost, relations: AgentRelations | null, plac
     mind: options.mind,
     budget: conversations.budget,
     modelFree: conversations.modelFree,
+    ...(conversations.waitForModel !== undefined && { waitForModel: conversations.waitForModel }),
     ...(conversations.shutdown !== undefined && { shutdown: conversations.shutdown }),
+    ...(village !== null && { village: village.talk }),
     talkRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     localized: localizedChat !== undefined,
     random: options.random ?? Math.random,

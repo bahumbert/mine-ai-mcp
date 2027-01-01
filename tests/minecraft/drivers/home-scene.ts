@@ -36,6 +36,9 @@ const CARRIED_BLOCKS: readonly string[] = ["dirt", "cobblestone", "netherrack"];
 /** The step's own words for the model: the same step both times. */
 const FIRST_TEXT = "build your small home here";
 const SECOND_TEXT = "hang the door and the sign of your small home";
+const DOOR_TEXT = "hang the door of your small home";
+/** A walk that stays by the home, from the door (x and z): under the 6 blocks its sign is looked at from. */
+const SHORT_WALK = { x: 2, z: -3 };
 /** The sign the bot is given for the second call. */
 const SIGN_ITEM = "oak_sign";
 
@@ -99,10 +102,15 @@ export async function walkAway(scene: Scene, door: Cell, signal: AbortSignal): P
   assert.equal(walked.status, "succeeded", `walk away from the house to ${cellText(target)}: ${walked.error ?? walked.status}`);
 }
 
+/** Asks the scripted model for `step` once, then the order `text` that makes the real Agent send it; `done` ends that order. */
+function askStep(scene: Scene, step: object, text: string, done = "walk ended"): void {
+  scene.action.reply({ step }, { done });
+  scene.agent["take"]({ text, requester: "Player", purpose: null });
+}
+
 /** Asks the scripted model for the build step once, then the order that makes the real Agent send it. */
 export function askBuild(scene: Scene, step: object, text: string): void {
-  scene.action.reply({ step }, { done: "house step ended" });
-  scene.agent["take"]({ text, requester: "Player", purpose: null });
+  askStep(scene, step, text, "house step ended");
 }
 
 /** What one read of a claim found: what is wrong with it (null: it is as wanted) and what was read. */
@@ -152,12 +160,11 @@ async function assertHomePlot(scene: Scene, door: Cell): Promise<string> {
   return `C home plot ${box.join(" ")} on door ${cellText(door)}`;
 }
 
-/** The door and the sign the bot carries from now on, given as the bot's own items (a hand-opened door and a sign). */
-async function giveDoorAndSign(bot: Bot, signal: AbortSignal): Promise<void> {
-  bot.chat(`/give ${bot.username} birch_door 1`);
-  bot.chat(`/give ${bot.username} ${SIGN_ITEM} 1`);
+/** One of each of `items` the bot carries from now on, given as its own (a hand-opened door, a sign). */
+async function give(bot: Bot, items: readonly string[], signal: AbortSignal): Promise<void> {
+  for (const item of items) bot.chat(`/give ${bot.username} ${item} 1`);
   const carries = (name: string) => bot.inventory.items().some((item) => item.name === name);
-  await waitFor(bot, "the bot carries the given door and sign", GIFT_TICKS, () => carries("birch_door") && carries(SIGN_ITEM), signal);
+  await waitFor(bot, `the bot carries the given ${items.join(" and ")}`, GIFT_TICKS, () => items.every(carries), signal);
 }
 
 /**
@@ -206,9 +213,30 @@ export async function buildShell(scene: Scene, bot: Bot, home: Home, found: stri
   found.push(await assertHomePlot(scene, home.door));
 }
 
+/**
+ * The second call with a door only, then a sign got beside the home: the door hangs and the build asks for a sign, and one
+ * short walk within SHORT_WALK of the door ends with the sign hung (D). No build is asked for the sign.
+ */
+export async function hangDoorThenSign(scene: Scene, bot: Bot, home: Home, found: string[], signal: AbortSignal): Promise<void> {
+  await give(bot, ["birch_door"], signal);
+  askBuild(scene, home.step, DOOR_TEXT);
+  await waitFor(bot, "the door's build ends", SECOND_BUILD_TICKS, () => skillSteps(scene.events, "build").length >= 2, signal);
+  const second = skillSteps(scene.events, "build")[1]!;
+  assert.equal(second.outcome, "done", `the door's build is done: ${second.detail}`);
+  assert.ok(second.detail.includes("it has no sign yet"), `the door's build asks for a sign: ${second.detail}`);
+  await give(bot, [SIGN_ITEM], signal);
+  const beside = { x: home.door.x + SHORT_WALK.x, y: home.door.y, z: home.door.z + SHORT_WALK.z };
+  askStep(scene, { skill: "go_to", ...beside }, "take a few steps in front of your home");
+  await waitFor(bot, "the short walk ends", SECOND_BUILD_TICKS, () => skillSteps(scene.events, "go_to").length >= 1, signal);
+  const walk = skillSteps(scene.events, "go_to")[0]!;
+  assert.equal(walk.outcome, "done", `the short walk is done: ${walk.detail}`);
+  found.push(await assertDoorAndSign(scene, home.door, home.sign));
+  assert.equal(skillSteps(scene.events, "build").length, 2, "no build was asked for the sign");
+}
+
 /** The second call, with a door and a sign given: both hang (D); reports when the sign left the inventory. */
 export async function hangDoorAndSign(scene: Scene, bot: Bot, home: Home, found: string[], signal: AbortSignal): Promise<void> {
-  await giveDoorAndSign(bot, signal);
+  await give(bot, ["birch_door", SIGN_ITEM], signal);
   const taken = watchSignTaken(bot, home.sign);
   try {
     askBuild(scene, home.step, SECOND_TEXT);

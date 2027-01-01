@@ -1,6 +1,7 @@
 // Tests of the house step words a homeless bot's work question shows (spec 2026-12-27-fix-first-house, Tasks 1 and 7).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BodyDown } from "../body-down.ts";
 import { snapshotWith, workWorst } from "../prompt-fixtures.ts";
@@ -195,4 +196,34 @@ test("workHouseWords: undefined for a situation, a requester, no build skill, an
   assert.equal(await run(ownWork(), BUILD, undefined, snapshotOf(FULL_DIRT, { clock: { phase: "night", minutesUntilChange: null } })), undefined, "night");
   const hostile = { name: "zombie", hostile: true, count: 1, distance: HOSTILE_NEAR_BLOCKS };
   assert.equal(await run(ownWork(), BUILD, undefined, snapshotOf(FULL_DIRT, { mobs: [hostile] })), undefined, "hostile at 16");
+});
+
+test("workHouseWords: an errand for a member of the village is not the bot's own time: no words", async () => {
+  const own = ownWork();
+  const errand = { ...own, objective: { ...own.objective, needErrand: { needId: "n1", poster: "Ayla", items: [{ item: "bread", count: 3 }] } } };
+  assert.equal(await workHouseWords(sourceFor(new FakeRuntime()), snapshotOf(FULL_DIRT), errand, BUILD), undefined);
+});
+
+test("workHouseWords: an agreed move keeps every other site untold while the partner is here, and only then", async () => {
+  const moving = (partnerOnline: boolean): OpportunitySource => ({
+    ...sourceFor(new FakeRuntime()),
+    village: { opportunityFacts: () => undefined, coveredWork: () => new Set(), agreedWork: () => null, pendingMove: () => ({ partner: "Ayla", door: { x: 500, y: 70, z: 0 }, partnerOnline }) },
+  });
+  assert.equal(await workHouseWords(moving(true), snapshotOf(FULL_DIRT), ownWork(), BUILD), undefined, "partner online");
+  assert.equal(await workHouseWords(moving(false), snapshotOf(FULL_DIRT), ownWork(), BUILD), `${COVERED}${STEP()} builds it where you stand`, "partner away");
+});
+
+test("workHouseWords: where the bot stands too close to another's home, its own ground is not named; the known site still is", async () => {
+  const near = (runtime: FakeRuntime): OpportunitySource => {
+    const source = sourceFor(runtime);
+    const centre = { x: 12, y: 70, z: 0 };
+    source.memory.areas.push({ regionId: 1, label: "Ayla's home", owner: "Ayla", dimension: "overworld", plot: { kind: "home", centre }, ...plotBox("home", centre) });
+    return source;
+  };
+  assert.equal(await workHouseWords(near(new FakeRuntime()), snapshotOf(FULL_DIRT), ownWork(), BUILD), undefined, "no known site: no words");
+  const runtime = new FakeRuntime();
+  runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[40, 2, 70, 1, 0, 4, 5, 6]] : [[2, 5]]);
+  const words = await workHouseWords(near(runtime), snapshotOf(FULL_DIRT), ownWork(), BUILD);
+  assert.match(words ?? "", /builds it at the best known spot/u);
+  assert.doesNotMatch(words ?? "", /where you stand/u);
 });

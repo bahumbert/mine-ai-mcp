@@ -6,10 +6,9 @@ import type { Vec3 } from "vec3";
 import { selectHarvestTool, toolSelection } from "../../navigation/mineflayer/harvest-tool.js";
 import { expectedDropOfBreak } from "../../navigation/processes/mining/expected-drop.js";
 import { likeliestOrdinaryDrop } from "../../world/block-drops.js";
-import { foreignRegionAt } from "../../world/protected-regions.js";
 import { fullProtectionBlock } from "../positioning/combat/build-protection.js";
 import { countCapBlocks, HIDE_CAP_BLOCKS } from "../positioning/combat/hide-blocks.js";
-import { diggable, enclosedInPlace, shelterFeet, shelterShell, SIDES, solid } from "./shelter-cells.js";
+import { diggable, enclosedInPlace, othersShaftNextStep, shaftCellRefusal, shelterFeet, shelterShell, SIDES, solid } from "./shelter-cells.js";
 import { HIDE_DEPTH, WALL_IN_BLOCKS } from "./shelter-construction.js";
 
 export interface ShelterEstimate {
@@ -24,12 +23,12 @@ export interface ShelterEstimate {
 type ShelterTerrain = { dig: boolean; place: boolean };
 type MinecraftBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 
-type ShaftCells = { cells: MinecraftBlock[]; foreign: boolean };
+type ShaftCells = { cells: MinecraftBlock[]; foreign: string | null };
 
 /**
  * The cells the shaft would dig from the feet down, at most `HIDE_DEPTH`: each needs a diggable cell under the body and a
- * solid one under that (`digShelterShaftCell`). A foreign protected region on such a cell fails the whole hide
- * (`foreignRegionShaftFailure`): `foreign` is set, and the cells above the region are kept for the reason.
+ * solid one under that (`digShelterShaftCell`). A cell another owner's (`shaftCellRefusal`) fails the whole hide
+ * (`othersShaftCellFailure`): `foreign` is its refusal, and the cells above it are kept for the reason.
  */
 function shaftCellsOf(bot: Bot, feet: Vec3): ShaftCells {
   const cells: MinecraftBlock[] = [];
@@ -37,10 +36,11 @@ function shaftCellsOf(bot: Bot, feet: Vec3): ShaftCells {
     const below = bot.blockAt(feet.offset(0, -depth, 0));
     const under = bot.blockAt(feet.offset(0, -depth - 1, 0));
     if (!diggable(below) || !solid(under)) break;
-    if (foreignRegionAt(bot, below.position)) return { cells, foreign: true };
+    const refusal = shaftCellRefusal(bot, below);
+    if (refusal !== null) return { cells, foreign: refusal };
     cells.push(below);
   }
-  return { cells, foreign: false };
+  return { cells, foreign: null };
 }
 
 /** The ring: closes when the carried blocks fill every open cell of the shell, and the placement is allowed. */
@@ -86,8 +86,11 @@ function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks:
     (total, cell) => total + Math.ceil(toolSelection(bot, cell, selectHarvestTool(bot, cell)).expectedTicks),
     0,
   );
-  // A foreign region stops the shaft and fails the hide: no cap is tried, so nothing here closes.
-  if (foreign) return { path: "shaft", capBlocks, shaftCells: cells.length, closes: false, digTicks, why: shaftWhy(cells, terrain, false, false) };
+  // Another owner's cell stops the shaft and fails the hide: no cap is tried, so nothing here closes.
+  if (foreign !== null) {
+    const why = `${foreign}. ${othersShaftNextStep(terrain, WALL_IN_BLOCKS)}`;
+    return { path: "shaft", capBlocks, shaftCells: cells.length, closes: false, digTicks, why };
+  }
   const cap = feet.offset(0, 2 - cells.length, 0);
   const capRest = cells.length >= 2 && capRests(bot, cap);
   const capOpen = capBlocks > 0 || cells.some((cell) => dropCapsHide(bot, cell, capNames));
@@ -105,7 +108,7 @@ export function estimateShelter(bot: Bot, terrain: ShelterTerrain, blockNames?: 
   const capBlocks = countCapBlocks(bot, capNames);
   const feet = shelterFeet(bot);
   if (enclosedInPlace(bot, blockNames)) return { path: "enclosed", capBlocks, shaftCells: 0, closes: true, digTicks: null, why: null };
-  const shaft = terrain.dig && capBlocks < WALL_IN_BLOCKS ? shaftCellsOf(bot, feet) : { cells: [], foreign: false };
-  if (shaft.cells.length === 0 && !shaft.foreign) return ringEstimate(bot, feet, terrain, capBlocks);
+  const shaft = terrain.dig && capBlocks < WALL_IN_BLOCKS ? shaftCellsOf(bot, feet) : { cells: [], foreign: null };
+  if (shaft.cells.length === 0 && shaft.foreign === null) return ringEstimate(bot, feet, terrain, capBlocks);
   return shaftEstimate(bot, feet, terrain, capBlocks, capNames, shaft);
 }

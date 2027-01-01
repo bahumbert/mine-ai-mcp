@@ -2,6 +2,7 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ActionOutput } from "../action.js";
 import { BLOCK_USE_REACH } from "../block-in-sight.js";
+import { SIGN_LINE_MAX } from "../place-sign/contract.js";
 import { registryNameSchema } from "../registry-name.js";
 
 export const USE_CONTAINER = "use_container" as const;
@@ -218,6 +219,8 @@ export const useContainerResultSchema = z.discriminatedUnion("status", [
     error: z.string(),
     target: containerTargetSchema,
     container: containerUseEvidenceSchema.optional(),
+    /** On the refusal of a deposit a reflex cut and resumed: what the earlier attempts put in, empty for nothing. */
+    alreadyPut: z.array(z.strictObject({ item: z.string(), transferred: z.number().int().positive() })).optional(),
   }),
 ]);
 
@@ -244,6 +247,14 @@ function batchItemText(result: ContainerTransferResult): string {
 }
 
 export const useContainerOutcomes = {
+  /** A deposit or organize in another owner's container. The ask that may open it to a deposit is the brain's to offer (`ask_chest` with `op: "put"`, after a store that found no room). */
+  notYoursToPut: (block: string, position: { readonly x: number; readonly y: number; readonly z: number }, owner: string) =>
+    `the ${block} at ${position.x} ${position.y} ${position.z} is ${JSON.stringify(owner)}'s, not yours: nothing is put in it or sorted; use a chest of your own, or give them the items`,
+  /** Another owner's container (spec D2): the owner's name is JSON-quoted; a line that is not a player name ends at "not yours". */
+  notYours: (block: string, position: { readonly x: number; readonly y: number; readonly z: number }, owner: string) =>
+    `the ${block} at ${position.x} ${position.y} ${position.z} is ${JSON.stringify(owner)}'s, not yours${
+      /^\w{3,16}$/.test(owner) ? ": ask them (ask_chest) and wait for their yes" : ""
+    }`,
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CONTAINER_ITEMS] Minecraft has no item registry entries named: ${itemList(items)}.`,
   unavailable: (operation: "deposit" | "withdraw", item: string, available: number, requested: number) =>
@@ -262,6 +273,52 @@ export const useContainerOutcomes = {
     `[CONTAINER_TRANSFER_FAILED] Could not ${operation}: ${cause instanceof Error ? cause.message : String(cause)}`,
   transferIncomplete: (operation: "deposit" | "withdraw", transferred: number, requested: number) =>
     `[CONTAINER_TRANSFER_INCOMPLETE] Observed ${operation} transfer ${transferred}/${requested}.`,
+  /** `got` lists the items ("64 bread, 3 torch"), or "nothing"; `listsOpening`: the result's contents are those read before the close. */
+  windowClosed: (got: string, listsOpening: boolean) =>
+    `[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the withdraw: you got ${got}. ${
+      listsOpening ? "The contents listed are from when it opened: look" : "Look"
+    } at the chest again before taking more.`,
+  /** `put` lists the items the deposit put in before the close, or "nothing"; `listsOpening` as for a withdraw. */
+  windowClosedOnDeposit: (put: string, listsOpening: boolean) =>
+    `[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the deposit: you had put in ${put}. ${
+      listsOpening ? "The contents listed are from when it opened: look" : "Look"
+    } at the chest again (it may be gone) before putting more.`,
+  /** `allowed` is what the grant let this attempt take of `item` (0: the grant does not name it). */
+  overGrant: (taken: number, item: string, allowed: number, owner: string, why: string) => {
+    const name = JSON.stringify(owner.slice(0, SIGN_LINE_MAX));
+    const beyond = allowed > 0 ? `more than the ${allowed} ${name} let you take` : `which ${name} did not let you take`;
+    return `[CONTAINER_OVER_GRANT] you got ${taken} ${item}, ${beyond}: ${why}. That grant is used up.`;
+  },
+  overGrantBecause: {
+    serverClosedWithStack: "the window closed while a stack was in your hand, and the server gave it to you",
+    noRoomToPutBack: "the chest had no room to take the rest back, so it went to your inventory when the window closed",
+    inventoryGain: "that is what your inventory gained during the withdraw",
+  },
+  /** A deposit that left the bag with more than the put grant allowed (the chest's slot changed under a click). */
+  overPut: (put: number, item: string, allowed: number, owner: string) =>
+    `[CONTAINER_OVER_GRANT] you put ${put} ${item} in, more than the ${allowed} ${JSON.stringify(owner.slice(0, SIGN_LINE_MAX))} let you put: that is what your inventory gave up during the deposit. That grant is used up.`,
+  /** No resend of the inventory after a close: the server's, or the bot's own with a stack in hand. */
+  countUnknown: (closedByServer: boolean, operation: "deposit" | "withdraw") =>
+    `[CONTAINER_COUNT_UNCONFIRMED] ${
+      closedByServer
+        ? `the server closed the chest window during the ${operation} and did not resend your inventory`
+        : "the chest window was closed with a stack in your hand and the server did not resend your inventory"
+    }: ${
+      operation === "deposit"
+        ? "how much you put in is unknown. Check what you carry before putting more."
+        : "how much you got is unknown. Check what you carry before taking more."
+    }`,
+  unansweredClick:
+    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what moved may differ from these counts: check what you carry before moving more.",
+  /** Added to a later attempt's refusal: what the attempts before it got or put in (`moved` lists the items). */
+  alreadyMoved: (operation: "deposit" | "withdraw", moved: string) =>
+    operation === "deposit" ? `Before this stop the deposit had already put in ${moved}.` : `Before this stop the withdraw had already got you ${moved}.`,
+  /**
+   * The refusal of a deposit a reflex cut and the runtime resumed; `leaveUsed`: the cut attempt's reserve from a put grant
+   * stays spent. The brain reads the code as the body being taken (`brain/src/skills/step-outcome.ts`).
+   */
+  putCut: (refusal: string, leaveUsed: boolean) =>
+    `[CONTAINER_PUT_CUT] a reflex cut in on this deposit${leaveUsed ? ", and the leave it had set aside stays used" : ""}: ${refusal}`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
     `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,

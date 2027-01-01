@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
+import { runInFreshProcess } from "../test-support/fresh-process.js";
 
 test("closing a store frees its file for an exclusive lock, in a fresh process", (t) => {
   // A fresh process: after many test files in one process, Bun can keep a closed store's connection open until a later
@@ -22,7 +22,5 @@ test("closing a store frees its file for an exclusive lock, in a fresh process",
     other.close();
     process.stdout.write("taken");
   `;
-  const child = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
-  assert.equal(child.status, 0, child.stderr);
-  assert.equal(child.stdout, "taken");
+  assert.equal(runInFreshProcess(script), "taken");
 });

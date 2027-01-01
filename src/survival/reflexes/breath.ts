@@ -44,7 +44,7 @@ const UNBURY_MINIMUM_NO_PROGRESS_TICKS = 100;
 /** What the reflex senses: a covered head it can free, a covered head it may not, or a body that needs air. */
 type BreathDanger =
   | { readonly kind: "submerged"; readonly air: number; readonly ownedDive: boolean }
-  | { readonly kind: "buried"; readonly cell: Vec3; readonly block: string; readonly aside: boolean }
+  | { readonly kind: "buried"; readonly cell: Vec3; readonly block: string; readonly keptBecause: string | null }
   | { readonly kind: "buried_blocked"; readonly cell: Vec3; readonly block: string; readonly reason: string };
 
 type SurfaceResponse = { readonly kind: "surface"; readonly airBefore: number; readonly maximumTicks: number; readonly ownedDive: boolean };
@@ -97,7 +97,10 @@ function senseBreathDanger(bot: Bot, diveBackstop: () => number | null): DangerO
   const block = bot.blockAt(buried)?.name ?? "block";
   const evidence = { cell: buried.toString(), block };
   const plan = unburyPlan(bot, buried);
-  if (plan.kind !== "none") return { kind: "observed", danger: { kind: "buried", cell: buried, block, aside: plan.kind === "aside" }, evidence };
+  if (plan.kind !== "none") {
+    const keptBecause = plan.kind === "aside" ? plan.because : null;
+    return { kind: "observed", danger: { kind: "buried", cell: buried, block, keptBecause }, evidence };
+  }
   // A head this body cannot free leaves the surfacing to answer when that is sensed; else the reflex says why it stands
   // down, in water too (eyes inside a block lose no air there).
   const swim = senseSubmerged(bot, diveBackstop);
@@ -120,7 +123,7 @@ function senseSubmerged(bot: Bot, diveBackstop: () => number | null): DangerObse
 }
 
 function decideBreathDanger(danger: BreathDanger): ResponseDecision<BreathResponse> {
-  if (danger.kind === "buried") return decideUnburyResponse(danger.cell, danger.block, danger.aside);
+  if (danger.kind === "buried") return decideUnburyResponse(danger.cell, danger.block, danger.keptBecause);
   if (danger.kind === "buried_blocked") return decideBuriedBlockedResponse(danger.cell, danger.block, danger.reason);
   const decision = decideBreathResponse(danger.air);
   return decision.kind === "respond"

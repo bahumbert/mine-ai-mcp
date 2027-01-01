@@ -36,11 +36,16 @@ export interface SignClaim {
 
 type RoomSide = { readonly start: Vec3; readonly fill: RoomFill };
 
-/** The owner a reading names: its known front line 1, trimmed and cut to `SIGN_LINE_MAX` characters; null when blank. */
-function ownerOf(reading: SignReading): string | null {
-  if (!reading.known) return null;
-  const owner = Array.from((reading.front[0] ?? "").trim()).slice(0, SIGN_LINE_MAX).join("").trim();
+/** The owner a sign's front names: line 1, trimmed and cut to `SIGN_LINE_MAX` characters; null when blank. */
+export function signOwner(front: readonly string[]): string | null {
+  const owner = Array.from((front[0] ?? "").trim()).slice(0, SIGN_LINE_MAX).join("").trim();
   return owner === "" ? null : owner;
+}
+
+/** Whether a sign stands beside a door (spec D2): within one block of its foot on x and z, from that height to two above. */
+export function signStandsBeside(door: Vec3Like, sign: Vec3Like): boolean {
+  const height = sign.y - door.y;
+  return Math.abs(sign.x - door.x) <= 1 && Math.abs(sign.z - door.z) <= 1 && height >= 0 && height <= 2;
 }
 
 /**
@@ -50,10 +55,10 @@ function ownerOf(reading: SignReading): string | null {
 export function doorBeside(bot: Bot, sign: Vec3Like): Vec3 | null {
   let best: { cell: Vec3; distance: number } | null = null;
   for (const offset of DOOR_SEARCH_OFFSETS) {
-    const lower = doorFootAt(bot, new Vec3(sign.x + offset.x, sign.y + offset.y, sign.z + offset.z));
+    const lower = doorFootAt(bot, searchCell(sign, offset));
     // Beside the door's two cells or one above its top (spec D2's prose; its formula read on the upper cell also let a
     // sign one below the door's foot in).
-    if (!lower || sign.y < lower.y || sign.y > lower.y + 2) continue;
+    if (!lower || !signStandsBeside(lower, sign)) continue;
     const distance = Math.max(Math.abs(offset.x), Math.abs(offset.y), Math.abs(offset.z));
     if (!best || distance < best.distance || (distance === best.distance && lower.y < best.cell.y)) best = { cell: lower, distance };
   }
@@ -62,6 +67,13 @@ export function doorBeside(bot: Bot, sign: Vec3Like): Vec3 | null {
 
 /** The cells around a sign a door cell beside it can be in: one block sideways, from one below to two above. */
 const DOOR_SEARCH_OFFSETS: readonly Vec3Like[] = [-1, 0, 1, 2].flatMap((y) => [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((z) => ({ x, y, z }))));
+
+const searchCell = (sign: Vec3Like, offset: Vec3Like): Vec3 => new Vec3(sign.x + offset.x, sign.y + offset.y, sign.z + offset.z);
+
+/** Whether every cell `doorBeside` reads around the sign is loaded: only then does finding no door mean there is none. */
+export function isDoorSearchLoaded(bot: Bot, sign: Vec3Like): boolean {
+  return DOOR_SEARCH_OFFSETS.every((offset) => bot.blockAt(searchCell(sign, offset)) !== null);
+}
 
 /** The lower cell of the door whose half fills `cell`, or null when no door is there. */
 function doorFootAt(bot: Bot, cell: Vec3): Vec3 | null {
@@ -122,7 +134,7 @@ const plain = (cell: Vec3Like): Vec3Like => ({ x: cell.x, y: cell.y, z: cell.z }
  * of `radius` around the sign is an `area`, `pending` when an unloaded cell kept the room fill from deciding.
  */
 export function claimOfSign(bot: Bot, reading: SignReading, settings: ClaimSettings): SignClaim | null {
-  const owner = ownerOf(reading);
+  const owner = reading.known ? signOwner(reading.front) : null;
   if (owner === null) return null;
   const sign = new Vec3(reading.position.x, reading.position.y, reading.position.z);
   const door = doorBeside(bot, sign);

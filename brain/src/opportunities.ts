@@ -1,19 +1,27 @@
+import { placeText } from "../../src/world/place-text.ts";
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES, pensLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
-import { unfinishedName } from "./building/house-facts.ts";
+import { GIVES_UP_REPLACED, unfinishedName } from "./building/house-facts.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { penBillCounts } from "./building/pen-parts.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
+import { ownerWords } from "./land/farm-land.ts";
+import { nearestPlot } from "./land/plots.ts";
+import { chestOfferText } from "./relations/chest-lines.ts";
+import type { ChestOffer } from "./relations/chest-asks.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
 import type { AskedBot, TradeHint } from "./relations/trade-hint.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
+import { keptBehind } from "./skills/unfinished-note.ts";
+import { wallHint, type WallHintFacts } from "./village/wall-facts.ts";
+import { noChestWords, type NoChest } from "./village/warehouse.ts";
 
 /**
  * The tasks a character looks for (spec 2026-10-03-specialisations-preferences, section 4): code perceives, the model
@@ -22,11 +30,15 @@ import type { UnfinishedHouse } from "./skills.ts";
  * decides what to do).
  */
 export interface Opportunity {
-  /** The kinds of work it would take; several when there are several ways (food: farming, hunting or cooking). */
+  /** The kinds of work it would take; several when there are several ways (food: farming, hunting or cooking); none for the chest offer. */
   readonly activities: readonly Activity[];
   readonly text: string;
   /** A shown caring need: never dropped when the prompt budget shrinks the hint list. */
   readonly pressing?: boolean;
+  /** What she agreed with a friend and has not done yet: the goal tier may pick it whatever she feels like now. */
+  readonly agreed?: boolean;
+  /** The items the chest offer says are lacked: an own objective picked while it was shown keeps them (`own-objective.ts`). */
+  readonly lacked?: readonly string[];
 }
 
 /** A material a house of her own still needs, and the work that gets it (as `get_items` would). */
@@ -40,8 +52,14 @@ export interface OpportunityFacts {
   readonly now: number;
   readonly snapshot: BotSnapshot;
   readonly farms: readonly KnownFarm[];
+  /** The member whose plot a known farm stands on; absent or undefined: her own. */
+  readonly farmMember?: (farm: KnownFarm) => string | undefined;
+  /** The village's farm plots on her home's land, by their rows (`villageFarms`); absent: none, or not looked up. */
+  readonly villageFarms?: readonly { readonly centre: Position; readonly member?: string }[];
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   readonly unfinished: UnfinishedHouse | null;
+  /** Whether `unfinished` is a warehouse that another member's replaced: its line gives it up, never builds it. */
+  readonly unfinishedReplaced?: boolean;
   /** The persona's own username: an unfinished house built for another player is named with him (absent: no owner is compared). */
   readonly self?: string;
   /** Whether she knows a house she built for herself. */
@@ -67,6 +85,27 @@ export interface OpportunityFacts {
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
   /** What she wants from a bot of this brain and why, the acquaintances to ask and what she could give; `askAnyone`: the items the line offers to ask anyone for, set only when others of her wants were asked so in vain. */
   readonly tradeHint?: TradeHint & { readonly askAnyone?: readonly string[] };
+  /** The chest offer of this goal call (spec D6); absent with nothing lacked, no other house claimed, or the chest relation off. */
+  readonly chestOffer?: ChestOffer;
+  /**
+   * The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). And
+   * of collaboration S3: whether building the village warehouse is offered to her, how many free houses stand when building
+   * one is, the friend she may invite to one and the door of the free house she may claim.
+   */
+  readonly village?: {
+    readonly offered?: { readonly partner: string };
+    readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true; /** The `build` that hangs its door, while none hangs. */ readonly doorStep?: string };
+    readonly warehouse?: true;
+    readonly buildFree?: { readonly standing: number };
+    readonly invite?: { readonly partner: string };
+    /** The player she may invite to build beside her: the friend she likes most of those she could invite (players-in-villages D3). */
+    readonly invitePlayer?: { readonly partner: string };
+    readonly claim?: Position;
+  };
+  /** Her village wall's facts and whether she is a member (spec D7): an open wall with something to build is a pressing building line (`village/wall-facts.ts`); absent: none. */
+  readonly wall?: WallHintFacts;
+  /** The warehouse she may use holds no chest, with the step for her bag (`village/warehouse.ts`); null or absent: not known so. */
+  readonly warehouseNoChest?: NoChest | null;
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -76,6 +115,86 @@ const FARM_RECHECK_MINUTES = 20;
 
 const TRADE_PARTNERS_SHOWN = 3;
 const TRADE_OFFER_SHOWN = 5;
+
+/** The pressing hint of a village offer (spec D5): the bot talks to its best friend about living together. */
+export function villageOfferHint(partner: string): string {
+  // A fact and what can be done about it: whether to go and ask now is the model's choice (Rule #0). It is also read by a
+  // bot with no house or no farm yet, and by one that refused this friend, so it says nothing of work or talks before.
+  return `"${partner}", your best friend, does not live with you yet: go and ask them about living together; one builds beside the other, farms shared, each keeps its house`;
+}
+
+/** The pressing hint of a player she may invite (players-in-villages D3): she talks to them about building beside her. */
+export function playerInviteHint(partner: string): string {
+  return `"${partner}", your good friend, could live beside you: talk to them about building a house touching your land`;
+}
+
+/** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
+export function villageMoveHint(partner: string): string {
+  return `move beside "${partner}" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "${partner}" stays: what you agreed is not done until your house stands there`;
+}
+
+/**
+ * The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5).
+ * `doorStep`: the house is a small home with no door, which is hung before any claim.
+ */
+export function villageSignHint(partner: string, doorStep?: string): string {
+  const walk = "carry a sign and walk back to it from farther off, if the sign's spot is free";
+  if (doorStep !== undefined) return `your house beside "${partner}" has no door yet: get a door, then ${doorStep}; after that it needs its claim sign: ${walk}`;
+  return `your house beside "${partner}" still needs its claim sign: ${walk}`;
+}
+
+/** The claim of a free house for a pending mover (S3 D6): it takes the place of building beside the partner. */
+export function villageClaimMoveHint(partner: string, door: Position): string {
+  return `the free house with door ${placeText(door)} is for your move beside "${partner}": claim_house makes it your home, nothing to build`;
+}
+
+/**
+ * The village move she is in: the agreed move as the mover signs the house that stands, claims a free house, or builds
+ * beside the partner; an offer, of a bot or of a player, is a hint to socialise.
+ */
+function villageHints(facts: OpportunityFacts): Opportunity[] {
+  const village = facts.village;
+  if (village?.pending?.role === "mover") {
+    const { partner, built, doorStep } = village.pending;
+    if (built === true) return [{ activities: ["building"], text: villageSignHint(partner, doorStep), agreed: true }];
+    if (village.claim === undefined) return [{ activities: ["building"], text: villageMoveHint(partner), agreed: true }];
+    return [{ activities: ["building"], text: villageClaimMoveHint(partner, village.claim), agreed: true }];
+  }
+  if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
+  if (village?.invitePlayer !== undefined) return [{ activities: ["socialising"], text: playerInviteHint(village.invitePlayer.partner) }];
+  return [];
+}
+
+/**
+ * What free houses offer her outside a move (S3 D4-D6), never pressing: a friend to invite to one, one to claim, and one
+ * more to build, unless a free house of hers is unfinished.
+ */
+export function freeHouseHints(facts: OpportunityFacts): Opportunity[] {
+  const village = facts.village;
+  const hints: Opportunity[] = [];
+  if (village?.invite !== undefined) hints.push({ activities: ["socialising"], text: `you could invite "${village.invite.partner}", your friend, to live on your village's land: a free house stands there` });
+  if (village?.claim !== undefined && village.pending?.role !== "mover") hints.push({ activities: ["building"], text: `you could claim the free house with door ${placeText(village.claim)}: claim_house makes it your home` });
+  if (village?.buildFree !== undefined && facts.unfinished?.as !== "free" && keptBehind(facts.unfinished, "free") === null) {
+    const { standing } = village.buildFree;
+    const count = standing === 0 ? "no free house" : `${standing} free house${standing === 1 ? "" : "s"}`;
+    hints.push({ activities: ["building"], text: `your village has ${count} for a newcomer: you could build ${standing === 0 ? "one on your land" : "another"}` });
+  }
+  return hints;
+}
+
+/** The goal hint of a village that knows no warehouse (also the objective of the warehouse bench). */
+export const WAREHOUSE_HINT = "your village has no shared warehouse yet: you could build one, its chests open to every member";
+
+/**
+ * A village that knows no warehouse: a member that likes building may build one (S3 D1). One whose warehouse holds no
+ * chest: a member whose bag gives a step is told it.
+ */
+function warehouseHint(facts: OpportunityFacts): Opportunity[] {
+  const { warehouseNoChest } = facts;
+  if (warehouseNoChest !== undefined && warehouseNoChest !== null && warehouseNoChest.step !== null) return [{ activities: ["building"], text: `your village's shared warehouse ${noChestWords(warehouseNoChest)}` }];
+  if (facts.village?.warehouse !== true) return [];
+  return [{ activities: ["building"], text: WAREHOUSE_HINT }];
+}
 
 /** Items she could not get by her own work and who might have them: the partners nearest first (those out of sight last). */
 function tradeNeeds(facts: OpportunityFacts): Opportunity[] {
@@ -145,7 +264,7 @@ function minutesSince(iso: string, now: number): number {
 function where(farm: KnownFarm, facts: OpportunityFacts): string {
   const { x, z } = facts.snapshot.position;
   const away = Math.round(Math.hypot(farm.centre.x - x, farm.centre.z - z));
-  return `your ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
+  return `${ownerWords(facts.farmMember?.(farm))} ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
 }
 
 /** Farms with ripe crops observed, a due estimate, or no usable estimate after the fallback interval. */
@@ -161,7 +280,7 @@ function farmToHarvest(farm: KnownFarm, facts: OpportunityFacts): Opportunity[] 
   const estimatedRipe = usable && near.near >= farm.firstRipeIn;
   if (farm.state.ripe === 0 && !estimatedRipe && (usable || minutes < FARM_RECHECK_MINUTES)) return [];
   const distance = Math.round(Math.hypot(farm.centre.x - facts.snapshot.position.x, farm.centre.z - facts.snapshot.position.z));
-  const shortWhere = `your ${farm.crop} farm ${distance} blocks away`;
+  const shortWhere = `${ownerWords(facts.farmMember?.(farm))} ${farm.crop} farm ${distance} blocks away`;
   if (farm.state.ripe === 0 && estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: first crops should be ripe by now (${describeTend(farm, minutes)})` }];
   const { stage, ripeAge } = farm.state;
   const stagePart = stage !== undefined && ripeAge !== undefined ? `; stage ${stage.toFixed(1)}/${ripeAge}` : "";
@@ -180,10 +299,16 @@ function farmsToSow(facts: OpportunityFacts): Opportunity[] {
 /**
  * No farm yet, and what a new one takes that she does not carry (the `farm` skill's own needs: a hoe, a bucket for its
  * water, something to plant). Run 11 (2026-10-14): the farming lovers never learnt what a farm needs until a `farm` step
- * was refused, and some never tried one.
+ * was refused, and some never tried one. A member of a village with a farm has one to share: it is told of the nearest instead.
  */
 function noFarm(facts: OpportunityFacts): Opportunity[] {
   if (!facts.ownHome || facts.farms.length > 0) return [];
+  const shared = nearestPlot(facts.villageFarms ?? [], facts.snapshot.position);
+  if (shared !== undefined) {
+    const { x, y, z } = shared.centre;
+    const away = Math.round(Math.hypot(x - facts.snapshot.position.x, z - facts.snapshot.position.z));
+    return [{ activities: ["farming"], text: `your village has a farm: ${ownerWords(shared.member)}, around ${x} ${y} ${z}, ${away} blocks away` }];
+  }
   const inventory = facts.snapshot.inventory;
   const missing = [
     ...(carriesFamily(inventory, "hoe") ? [] : ["no hoe"]),
@@ -239,7 +364,7 @@ function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
   if (house === null) return [];
   const { x, y, z } = house.site.door;
   const stage = house.stage === undefined || house.stages === undefined ? "" : ` (stage ${house.stage + 1} of ${house.stages}${house.stageName === undefined ? "" : `, ${house.stageName}`})`;
-  return [{ activities: ["building"], text: `${unfinishedName(house, facts.self)}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${resumeStep(house)}` }];
+  return [{ activities: ["building"], text: `${unfinishedName(house, facts.self)}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${facts.unfinishedReplaced === true ? GIVES_UP_REPLACED : resumeStep(house)}` }];
 }
 
 /**
@@ -290,16 +415,27 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
+ * The chest offer (spec D6) as a hint ({@link chestOfferText}); it does not name `ask_chest`. It names no kind of work: a
+ * talk posts no ask, so the model's "for" says what the lacked item serves (plan Task 12c).
+ */
+function chestOffers(facts: OpportunityFacts): Opportunity[] {
+  const offer = facts.chestOffer;
+  return offer === undefined ? [] : [{ activities: [], text: chestOfferText(offer), lacked: offer.lacked }];
+}
+
+/**
  * Every opportunity found, at most {@link MAX_OPPORTUNITIES}: shown caring needs first, then those of the drawn
  * activities, then the rest. Cut before the drawn ones were picked, a farming lover's
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
-  // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
-  const trade = [acquaintanceTrade, tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
+  // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
+  const pressing = [acquaintanceTrade, tradeNeeds, offersAsked, villageHints, () => wallHint(facts.wall)].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, temporaryHouse, noFarm, noPen, penCensus, warehouseHint, freeHouseHints, chestOffers].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
-  return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
+  // A care offer (not pressing) follows the pressing hints, so a full list never cuts one of them.
+  const hints = caringHints(caring);
+  return [...hints.filter((hint) => hint.pressing !== false), ...pressing, ...hints.filter((hint) => hint.pressing === false), ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
 
 /** The opportunities for the drawn activities first, then the others, each group in its order: none is dropped. */
@@ -314,7 +450,8 @@ export function describeOpportunities(opportunities: readonly Opportunity[]): st
   return opportunities.map((opportunity) => `\n${opportunityLine(opportunity)}`).join("");
 }
 
-/** One hint as the goal tier reads it, `- (farming) ...`; the prompt budget counts its characters from here too. */
+/** One hint as the goal tier reads it, `- (farming) ...`, with no brackets for no kind of work; the prompt budget counts its characters from here too. */
 export function opportunityLine(opportunity: Opportunity): string {
-  return `- (${opportunity.activities.map(describeActivity).join(", ")}) ${opportunity.text}`;
+  const kinds = [...opportunity.activities.map(describeActivity), ...(opportunity.agreed === true ? ["agreed"] : [])].join(", ");
+  return `- ${kinds === "" ? "" : `(${kinds}) `}${opportunity.text}`;
 }

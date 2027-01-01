@@ -3,6 +3,7 @@ import { attackAndRestart } from "../../survival/weapons/swing-readiness.js";
 import { Vec3 } from "vec3";
 import { recordPlacedContainer, type SqlBotData } from "../../bot-data/index.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
 import { bucketItem } from "../../world/buckets.js";
@@ -191,6 +192,8 @@ async function dig(
   if (!block)
     throw new Error("[RAW_TARGET_UNLOADED] The requested block is not loaded.");
   refuseForeignRegion(bot, evidence.target, "dig");
+  const owned = guardedBreak(bot, evidence.target);
+  if (owned !== null) throw new Error(`[RAW_CHEST_OWNED] ${owned}`);
   if (!blockWithinReach(bot, evidence.target))
     throw new Error(
       `[RAW_OUT_OF_REACH] Target is beyond the ${BLOCK_REACH}-block interaction reach.`,

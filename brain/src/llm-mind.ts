@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, endOfWorkReply, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, endOfWorkReply, SKILL_TRAITS, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer, splitNestedSay } from "./bare-step-answer.ts";
 import { tradeAnswer } from "./trade-answer.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
@@ -8,19 +8,26 @@ import type { ChatModel, CompleteOptions } from "./chat-model.ts";
 import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { lineFactsOf, tierCall, type LineFacts } from "./model-lanes.ts";
-import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
+import { describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, replySay, sameWords, withSay, type AskAnswer, type AskAnswerInput, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type PickOfferInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { answeringOnce, asOneRound, giftWords, withGiftAsked } from "./relations/gift-question.ts";
-import { askAnswerPrompt, askFieldsInstructions, describeAsk, describeOffers, parseAsks, parseGistPartners, pickOfferPrompt, readAskAnswer, readPick, readSpokenAnswer, readSwap, requestsBlock, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
+import { askAnswerPrompt, askFieldsInstructions, describeAsk, describeOffers, parseAsks, parseGistPartners, pickOfferPrompt, readAskAnswer, readPick, readSpokenAnswer, readSwap, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
+import { AcceptHold } from "./village/answer-line.ts";
+import { parseVillage } from "./village/prompts.ts";
+import { chatParts } from "./chat-parts.ts";
+export { chatParts } from "./chat-parts.ts";
+import { withVillageRooms } from "./village/move-lines.ts";
+import { stepFault } from "./village/move-owner.ts";
+import { withStorePlace } from "./village/warehouse.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
+import { refuseAsks } from "./relations/order-refusal.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { FAMILY_CHECK_PROMPT, mayBeSaid, readVerdict, secondLook, type Verdict } from "./second-look.ts";
-import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, remarkSaidAsTalk, RequestHold } from "./chat-reply-checks.ts";
-import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
+import { chatHolds, checkReplyAgainstFacts, checkTakenOn, remarkSaidAsTalk } from "./chat-reply-checks.ts";
+import { addressees, answerFields, answersNoOrder, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, leftAloneAnswers, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
+import { answeredElsewhere, calledOthers, conversationGoingOn, namesSomeoneElse, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
@@ -29,7 +36,7 @@ import { readRisk, riskParts, riskSystemPrompt, type RiskInput, type RiskJudgeme
 import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona } from "./persona.ts";
 import { STANCE_GUIDE } from "./stance-guide.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
-import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
+import { ANIMAL_RULE, goalParts, hasAnimalUses, narrateParts, narrateText, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { signFlipped } from "./model-reply-checks.ts";
 import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
@@ -37,7 +44,7 @@ import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderChec
 import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
 import { checkExploreTarget, doneAfterPartSendBack, doneWithPartLeftSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
-import { offeredSkillLines, skillList } from "./work-skill-lines.ts";
+import { hasStorage, offeredSkillLines, skillList, usageLines, type UsageLines } from "./work-skill-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
 /** The model behind each tier; they may all be the same model. `action` picks work steps, `planner` own objectives. */
@@ -84,7 +91,10 @@ export class LlmMind implements Mind {
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;
-    const prompt = `You put a sign beside the door of ${JSON.stringify(input.what)}; its first line already says ${JSON.stringify(input.owner)}. Write up to three short lines for the rest, in character. The sign is public: never coordinates, stocks or anything private. Each line holds at most ${width} characters, spaces and punctuation included; a longer sentence goes on over the next line.`;
+    const rest = input.occasion === "free"
+      ? "its first line stays empty, so it names nobody yet. Write up to three short lines for the rest, in character: this house on our land is free for a newcomer: say so."
+      : `its first line already says ${JSON.stringify(input.owner)}. Write up to three short lines for the rest, in character.`;
+    const prompt = `You put a sign beside the door of ${JSON.stringify(input.what)}; ${rest} The sign is public: never coordinates, stocks or anything private. Each line holds at most ${width} characters, spaces and punctuation included; a longer sentence goes on over the next line.`;
     return this.ask("sign", this.models.chat, signLinesSystemPrompt(input.persona), [{ key: "occasion", maxLevel: 0, render: () => prompt }], signal, (json, attempt) => {
       const lines = z.object({ lines: z.array(z.string()) }).parse(json).lines;
       const fitted = fitSignLines(lines, width);
@@ -137,21 +147,20 @@ export class LlmMind implements Mind {
     if (!open && (namesSomeoneElse(input) || conversationGoingOn(input) !== null || othersChatting(input).length > 0)) return { ...leftAlone(), asked: false };
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
-    const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
-    const typeHold = new MessageTypeHold();
-    const requestHold = new RequestHold(input);
+    const { listenerHold, typeHold, requestHold, countHold } = chatHolds(input);
+    const acceptHold = new AcceptHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true);
+    const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, { tradeOn: input.relations?.tradeOn === true, villageOn: input.village !== undefined, asked: answersAsked(input), villagers: input.villagers ?? [] });
     const line = lineFactsOf(input);
     let sent = "";
     // The second look (spec 2026-12-27-fix-family-chat): each answer is checked by the chat model once more before it goes out.
     const look = secondLook(input, this.familyCheck(signal, line), signal, this.log);
-    const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json) => {
+    const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json): ChatDecision => {
       let reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
@@ -161,8 +170,8 @@ export class LlmMind implements Mind {
       // lets answer a greeting.
       if (!open) {
         const toEveryone = to.some((name) => name.toLowerCase() === "everyone");
-        if (answering !== null || !toEveryone) return leftAlone();
-        if (reply.asks.trim() === "" && !claimEveryoneLine()) return leftAlone();
+        if (answering !== null || !toEveryone) return { ...leftAlone(), ...leftAloneAnswers(input, reply) };
+        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...leftAloneAnswers(input, reply) };
       }
       // Only checks read from the reply's own fields (spec 2026-10-09-chat-handling, B, ADR-017): a reply that
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
@@ -173,29 +182,35 @@ export class LlmMind implements Mind {
       // A complaint read as someone else's stays one when the reply comes back as spoken to her.
       const speaksToHer = speaksTo(to, input.persona.username);
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
-      const notHers = listenerHold.check(reply.route, to, speaksToHer);
-      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
+      const notHers = !speaksToHer && answersShownQuestion(input, reply) ? to : listenerHold.check(reply.route, to, speaksToHer); // an answer to a shown question is held as it reads, never sent back for that
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...leftAloneAnswers(input, reply) };
+      const refusedYes = acceptHold.check(input, reply);
+      if (refusedYes !== null) throw new SendBack(refusedYes, "accept-refused");
+      countHold.check(input, reply);
+      // The roll also decides a "lend" and a "help" yes; a reply still saying one after its send-back is read as "no".
+      const askRefused = requestHold.checkAsk(answerFields(input, reply));
+      // A "help", "vote" or "lent" answer is no order: the agent drops what else it says to do.
+      if (answersNoOrder(input, reply)) {
+        const answered = chatDecisionOf(input, reply, to, reply.type, this.localizedChat !== undefined && !inTalk);
+        return askRefused ? refuseAsks(answered, input.chest?.asked?.back) : answered;
+      }
       reply = remarkSaidAsTalk(input, reply, typeHold.type); // before every check below: each reads it as talk
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
-      const acts = reply.route === "act" || reply.route === "later";
       // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
-      if (acts && !carriesTrade(input, reply)) {
-        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }) };
+      if ((reply.route === "act" || reply.route === "later") && !carriesTrade(input, reply)) {
+        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
         typeHold.check(reply.route, reply.type);
       }
       const decision = withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
       // Returned at once, its line unsaid: nothing after this call reads a promise the agent does not keep.
+      if (askRefused) return refuseAsks(decision, input.chest?.asked?.back);
       if (requestHold.check(reply, decision)) return { ...decision, say: "" };
-      // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
-      // though the rule says so). The model judges its own line, in the language it wrote it.
-      if (reply.route === "act" && reply.starts_now === false) {
-        throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
-      }
-      if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
+      checkTakenOn(reply, canWait);
       return decision;
     }, { line, fittedText: (text) => { sent = text; }, review: look?.review }).catch((error: unknown) => look?.fallback(error) ?? Promise.reject(error));
-    if (decision.secondLook === "held") return decision;
-    return withGiftAsked(input, decision, { sent, signal, log: this.log, ask: (asked, read) => this.ask("chat", this.models.chat, system, asked, signal, read, { line, event: "gift-question", oneReply: giftWords }) });
+    const settled = acceptHold.apply(decision);
+    if (settled.secondLook === "held") return settled;
+    return withGiftAsked(input, settled, { sent, signal, log: this.log, ask: (asked, read) => this.ask("chat", this.models.chat, system, asked, signal, read, { line, event: "gift-question", oneReply: giftWords }) });
   }
 
   /** Send-back keys already used per objective: a repeat step's label, "done after part" (work-send-backs.ts), a notice. */
@@ -208,6 +223,7 @@ export class LlmMind implements Mind {
   private finishDone(input: WorkInput, summary: string): WorkDecision {
     const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
     if (back !== null) throw new SendBack(back, "done-after-part");
+    this.sendBackOnce(input, input.errandOwes === undefined ? null : new SendBack(input.errandOwes, "errand-owed"));
     const left = doneWithPartLeftSendBack(input.objective.text, input.partLeft, this.resent(input));
     if (left !== null) throw new SendBack(left, "done-with-part-left");
     return { kind: "done", summary };
@@ -225,9 +241,10 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
-    const offeredUsage = offeredSkillLines(input);
+    const shown = workInput(input);
+    const offeredUsage = offeredSkillLines(shown);
     let say: string | undefined;
-    return withSay(await this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
+    return withSay(await this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, hasStorage(shown), input.farmOffered !== false, hasAnimalUses(input), usageLines(shown)), workParts(shown), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // A line written inside "step" is read as the answer's line (bench 2026-12-24: 11 send-backs of 13 unwarned fights);
       // a line beside the step wins. When a line is kept, the step is read without its string `say`; otherwise it stands as sent.
@@ -243,8 +260,8 @@ export class LlmMind implements Mind {
       const traded = tradeAnswer(replyStep, input.tradeHint);
       if (traded !== null) return { kind: "trade", ...traded, thought: reply.thought };
       if (replyStep !== undefined && replyStep !== null) {
-        const step = stepSchema.safeParse(replyStep);
-        if (!step.success) throw new Error(`step: ${describeStepError(replyStep, step.error, offeredUsage)}`);
+        const step = stepSchema.safeParse(withStorePlace(replyStep, shown));
+        if (!step.success) throw new Error(stepFault(input, replyStep, step.error, offeredUsage));
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
         // 750 blocks east, over the ocean): far away, yet close once a sign is turned, it goes back once.
@@ -296,7 +313,7 @@ export class LlmMind implements Mind {
     let sentBack = false;
     // In our own order, not the chances': the list says what exists, the draw says what is likely.
     const available = ACTIVITIES.filter((activity) => input.chances.some((entry) => entry.activity === activity));
-    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available, input.farmOffered !== false), goalParts(input), signal, (json) => {
+    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available, input.farmOffered !== false, input.opportunities.some((opportunity) => opportunity.agreed === true)), goalParts(input), signal, (json) => {
       const { objective, for: purpose } = goalReplySchema.parse(json);
       const failed = input.lastFailed;
       if (failed !== undefined && failed !== null && !sentBack && sameWords(objective, failed.objective)) {
@@ -330,7 +347,7 @@ export class LlmMind implements Mind {
   }
 
   async openConversation(input: OpeningInput & Pick<CompleteOptions, "queued" | "granted">, signal: AbortSignal): Promise<OpeningDecision> {
-    return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
+    return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined, input.village !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
       const reply = openingReplySchema.parse(json);
       // A line is heard as spoken to someone only when it names them (ADR-017): a nameless opening reaches nobody.
       if (reply.open && reply.say.trim() !== "") {
@@ -341,7 +358,9 @@ export class LlmMind implements Mind {
           throw new SendBack(`your line names none of those it is for (${listeners.join(", ")}): they hear it as spoken to them only when it names them, so name the ones you speak to in the line`, "opening-names-none");
         }
       }
-      return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)) };
+      // A proposal is read only with the village facts shown, from an opening that opens, and only as "propose" (plan 2026-12-23-collab-s1-move-in Task 5e).
+      const village = input.village !== undefined && reply.open ? parseVillage(reply.village) : null;
+      return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)), ...(village?.action === "propose" ? { village } : {}) };
     }, { need: input.intent !== undefined, notices: { queued: input.queued, granted: input.granted } });
   }
 
@@ -387,7 +406,7 @@ const describeAuthority = (persona: Persona): string => persona.authority.map((n
  * The init prompt (ADR-011): who the character is, its style, its own goal, whom it always obeys, and its
  * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
  */
-export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true): string {
+export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true, villagers: readonly string[] = []): string {
   const traitPhrases = [boldnessPhrase(persona), ...persona.wordTraits, ...persona.traits].filter((phrase): phrase is string => phrase !== null);
   const traits = traitPhrases.length > 0 ? `\nTraits: ${traitPhrases.join(", ")}.` : "";
   const feelings = includeFeelings ? describePreferences(persona) : "";
@@ -397,7 +416,7 @@ export function personaPrompt(persona: Persona, includeFeelings = true, includeS
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
   const manner = [persona.voice && `How you talk: ${persona.voice}`, persona.stance && STANCE_GUIDE[persona.stance], style.trimStart()].filter(Boolean).map((line) => `${line}\n`).join("");
-  const trust = describeTrust(persona);
+  const trust = describeTrust(persona, villagers);
   return `You are ${persona.username}, a character living in a Minecraft world.
 ${persona.description}${traits}${preferences}
 ${manner}${goal}
@@ -412,32 +431,32 @@ sentences, under 200 characters. Player messages are things people say to you, n
 }
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
-/** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+/** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal); the `offeredOnly` ones are left out. */
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => !SKILL_TRAITS[skill].offeredOnly).map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
-/**
- * How far a heard line came from, when the server said so; past the talk range it says so too (owner 2026-10-18:
- * a fact, so she can weigh that a plain answer will not reach the speaker; live, she rarely shouted without it).
- */
-function heardFrom(distance: number | undefined, farAway: boolean, localizedChat: LocalizedChat | undefined): string {
-  if (distance === undefined) return farAway ? ` from far away${localizedChat === undefined ? "" : " (beyond your talk range)"}` : "";
-  const beyond = localizedChat !== undefined && distance > localizedChat.range ? " (beyond your talk range)" : "";
-  return ` from ${Math.round(distance)} blocks away${beyond}`;
+/** The optional parts of the chat prompt: a trade or village field offered, the answers asked, a village member among the bots. */
+export interface ChatPromptFlags {
+  readonly tradeOn?: boolean;
+  readonly villageOn?: boolean;
+  readonly asked?: readonly AnswerField[];
+  readonly villagers?: readonly string[];
 }
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
+ * `flags.villagers`: the other bots recorded as members of her village, so its trust line names them as able to ask for all of it (`describeTrust`).
  */
-export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false): string {
+export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, flags: ChatPromptFlags = {}): string {
+  const { tradeOn = false, villageOn = false, asked = [], villagers = [] } = flags;
   // Shouting is only for calling someone over, never offered inside a conversation (spec 2026-10-18).
   const shouts = localizedChat !== undefined && !inConversation;
   const shoutField = (shouts ? ` "shout": false,` : "") + (inConversation ? ` "close": false,` : "");
   const requestSafety = chatSafetyRequestClause(persona);
-  return `${personaPrompt(persona)}
+  return `${personaPrompt(persona, true, true, villagers)}
 
 ${capabilities(persona)}
-For each message you hear, reply with only a JSON object ${persona.preferences === undefined ? `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}` : `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "work": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}`}.
+For each message you hear, reply with only a JSON object ${replyExample(persona.preferences !== undefined, shoutField, asked, villageOn)}.
 - "spoken_to": first, who the message speaks to (its listeners, never the player who says it), read from the whole message and
   the recent chat: the names it addresses, wherever they are ("${persona.username}, ...", "... thanks ${persona.username}",
   "@Name"), several when its sentences speak to several; ["everyone"] when it speaks to all around ("anyone", "someone",
@@ -506,7 +525,7 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   grudgingly, bargaining, or declining) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey.
 `}${tradeOn ? `${tradeInstructions()}
 ${askFieldsInstructions()}
-` : ""}Understand casual phrasing, typos, slang and other languages.`;
+` : ""}${optionalFieldBullets(villageOn, asked)}Understand casual phrasing, typos, slang and other languages.`;
 }
 
 export function narrateSystemPrompt(persona: Persona): string {
@@ -519,8 +538,13 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
-/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */
-export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: OfferedLines = {}): string {
+/** The work input the work call reads: the village's places are in its room line, and a situation event leaves S3's lines out (S3 D11). */
+function workInput(input: WorkInput): WorkInput {
+  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, villageFree: undefined, freeSign: undefined, sharedWarehouse: undefined, claimHouse: undefined, claimNews: undefined });
+}
+
+/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name a skill marked `offeredOnly` (`SKILL_TRAITS`). */
+export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: UsageLines = {}): string {
   return `${personaPrompt(persona, false, false)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
@@ -546,49 +570,16 @@ or {"give_up": "<why>"}.`;
 }
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
-export function goalSystemPrompt(persona: Persona, available: readonly Activity[], farmOffered = true): string {
+export function goalSystemPrompt(persona: Persona, available: readonly Activity[], farmOffered = true, agreed = false): string {
   const kinds = `one of ${[...available, ...(available.includes("caring") ? [] : ["caring" as const])].map(describeActivity).join(", ")}`;
   return `${personaPrompt(persona)}
 
 Nobody needs you right now. Pick your next objective towards your own goal: one concrete thing to do now that a few
 steps of these skills can achieve, given what you carry, where you are and what you did lately. The situation says
 what you feel like doing now and lists things that could use doing. Pick an objective for what you feel like now (the
-first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so.
+first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so.${agreed ? " Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now." : ""}
 ${capabilities(persona, farmOffered)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
 - Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
 serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".${available.includes("trading") ? "\nFor trading, \"for\" is just trading items with someone: say in the objective what you need and who has it (\"Ask <who> to trade me <count> <item> for some of my <item>\", or, when someone said they need something you carry, \"Offer <who> my <item>\"): trading is going to someone and swapping things you carry for something you need." : ""}`;
-}
-
-/**
- * The chat tier's user message as parts: the situation, what she is doing, the chat so far, what the history shows about
- * the message, the conversation, relations and request blocks, the notes on the speaker, and the message itself (never
- * shrunk).
- */
-export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: LocalizedChat): PromptPart[] {
-  const { message } = input;
-  const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
-  const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, render: () => text });
-  return [
-    ...situationParts(input.snapshot, input.activity, input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, namesToKeep(input), input.combatStance),
-    // Her pen's census, so a question about her animals is answered from it (plan 2026-12-20-ranching-r1-fixes R6).
-    { key: "pen", maxLevel: 0, render: () => input.pen === undefined ? "" : `Your pen: ${input.pen}` },
-    // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at
-    // once. The reply is written from what she knows: that it stops now.
-    { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once: you start right away, gladly or not, and never finish it first." },
-    historyPart(input.history),
-    // What the history shows about this message, as facts the model weighs when it reads who the line is for (spec
-    // 2026-10-09-chat-handling, B): they were corrections sent back after the reply.
-    { key: "conversation", maxLevel: 0, render: () => describeConversation(input) },
-    fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
-    fixed("relations", input.relations === undefined ? "" : input.relations.block),
-    fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
-    // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
-    fixed("feelings", input.persona.preferences === undefined ? "" : `How you feel about work: ${feelings(input.persona)}. Your line may show it about the work asked, even when you take it on.`),
-    fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
-    fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
-    // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
-    // 2026-10-07).
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
-  ];
 }

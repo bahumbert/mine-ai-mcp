@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
-import { type ChestStop, takeFromChests } from "../gathering/chest-stock.ts";
+import { type ChestStop, justTake, takeFromChests } from "../gathering/chest-stock.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { shippedFoods } from "../testing-foods.ts";
@@ -203,7 +203,7 @@ test("a chest leg the reflex cuts with the hold's words keeps its cut: the stop 
   const runtime = chestsWorld([[10, 64, 0, "chest", "oak_log", 5]]);
   runtime.failNext.use_container = { error: SPENT_HOLD, status: "cancelled" };
   const stop: ChestStop = { x: 10, y: 64, z: 0, blockName: "chest", takes: [{ item: "oak_log", count: 5 }] };
-  const taking = await takeFromChests(context(runtime), [stop]);
+  const taking = await takeFromChests(context(runtime), stop.takes, async (_short, visited) => (visited.size > 0 ? undefined : stop), justTake);
   assert.equal(taking.stopped, false);
   assert.match(taking.held ?? "", /the threat still prevents leaving cover/u);
   assert.match(taking.cut ?? "", /the threat still prevents leaving cover/u, "the partner-chest fetch reads the cut as body_taken");

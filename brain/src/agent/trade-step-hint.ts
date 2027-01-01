@@ -22,7 +22,7 @@ import { drawPull } from "./goal-input.ts";
 import type { OpportunitySource } from "./house-opportunities.ts";
 import { houseTradeNeeds } from "./house-trade-needs.ts";
 import { acquaintancesFor, partners, type TradeWorkHost } from "./trade-work.ts";
-import type { Work } from "./work.ts";
+import { isOwnGoal, type Work } from "./work.ts";
 
 /** An item hinted is not hinted again for this long: the model has had its say on it. */
 const HINT_AGAIN_MS = 10 * MINUTE_MS;
@@ -60,9 +60,6 @@ export function fellShort(step: Step, result: SkillResult): boolean {
   if (result.status !== "done" || result.told === true) return false;
   return result.partly === true || (step.skill === "explore" && result.explored?.found === false);
 }
-
-/** Only the character's own objective is hinted: an order, a situation and a trade's hand-off fetch as they are told. */
-const ownFetch = ({ objective, situation }: Work): boolean => objective.requester === null && situation === null && objective.handoff === undefined;
 
 /** The caring needs for a weapon, armour, a tool or food. */
 const SURVIVAL: ReadonlySet<CaringKind> = new Set(["weapon", "ranged", "tools", "tool_wear", "food", "armour_unworn"]);
@@ -109,7 +106,7 @@ export class TradeStepHints {
   private async words(host: TradeWorkHost, facts: GameFacts, work: Work, step: Step, snapshot: BotSnapshot, signal: AbortSignal): Promise<string | null> {
     const fetched = fetchedBy(step);
     const short = shortOf(fetched, snapshot.inventory, work, step);
-    if (short === undefined || !ownFetch(work) || monotonicNow() - (this.hintedAt.get(short.item) ?? -Infinity) < HINT_AGAIN_MS) return null;
+    if (short === undefined || !isOwnGoal(work) || monotonicNow() - (this.hintedAt.get(short.item) ?? -Infinity) < HINT_AGAIN_MS) return null;
     try {
       const found = await this.worthTrading(host, facts, work, snapshot, fetched, short);
       if (found === null || signal.aborted) return null;

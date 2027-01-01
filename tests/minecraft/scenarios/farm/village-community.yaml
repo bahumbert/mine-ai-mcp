@@ -1,0 +1,99 @@
+template: ../../templates/flat-single-action.yaml
+name: village-community
+tags: [acceptance]
+description: >-
+  A member's village: Dirk's house (a village home plot) with a door and a planked wall, and Dirk's sign by its door, and beside it
+  Dirk's village farm, a 5 x 5 farmland patch around a water source with eight cells of ripe wheat (age 7) and the rest
+  young wheat (age 3). A second farm of the same shape lies eight blocks east of the first, is written by no protect_region,
+  and is linked by the zone watch from the sign and the tilled soil (a seen row, village like the first). The actor is not
+  Dirk and carries a hoe and no seeds. A raw dig of the planked wall is refused, naming Dirk, and the wall stands. A tend
+  then harvests the eight ripe cells of each farm and replants them from the seeds it picks up: the farms are open to the
+  village, so the member tends them like its own. Without village on the farms the tend is refused too, and the ripe cells
+  stay unharvested.
+
+geometry:
+  - fill: { block: grass_block, from: [-12, -61, -12], to: [38, -61, 12] }
+  # Dirk's house: its door and its planked wall are beside the actor, inside the house plot; its sign is by the door.
+  - setblock: { block: oak_planks, at: [2, -60, -2] }
+  - setblock: { block: "oak_door[facing=north,half=lower]", at: [0, -60, -1] }
+  - setblock: { block: "oak_door[facing=north,half=upper]", at: [0, -59, -1] }
+  - run: >-
+      setblock 1 -60 -1 oak_sign[rotation=8]{front_text:{messages:['"Dirk"','"village"','""','""']}}
+  # The village farm: farmland around a water source, the same layout as harvest-replant, shifted east.
+  - fill: { block: "farmland[moisture=7]", from: [15, -61, -2], to: [19, -61, 2] }
+  - fill: { block: water, from: [17, -61, 0], to: [17, -61, 0] }
+  - fill: { block: "wheat[age=3]", from: [15, -60, -2], to: [19, -60, 2] }
+  - fill: { block: air, from: [17, -60, 0], to: [17, -60, 0] }
+  - fill: { block: "wheat[age=7]", from: [15, -60, -2], to: [15, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [16, -60, -2], to: [16, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [18, -60, -2], to: [18, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [19, -60, -2], to: [19, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [15, -60, 2], to: [15, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [16, -60, 2], to: [16, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [18, -60, 2], to: [18, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [19, -60, 2], to: [19, -60, 2] }
+  # The second farm: the first's layout shifted thirteen blocks east (x 28..32, water at 30), eight blocks past the first.
+  - fill: { block: "farmland[moisture=7]", from: [28, -61, -2], to: [32, -61, 2] }
+  - fill: { block: water, from: [30, -61, 0], to: [30, -61, 0] }
+  - fill: { block: "wheat[age=3]", from: [28, -60, -2], to: [32, -60, 2] }
+  - fill: { block: air, from: [30, -60, 0], to: [30, -60, 0] }
+  - fill: { block: "wheat[age=7]", from: [28, -60, -2], to: [28, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [29, -60, -2], to: [29, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [31, -60, -2], to: [31, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [32, -60, -2], to: [32, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [28, -60, 2], to: [28, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [29, -60, 2], to: [29, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [31, -60, 2], to: [31, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [32, -60, 2], to: [32, -60, 2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: wooden_hoe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/signs.ts]
+
+params:
+  steps:
+    # Dirk's house: a village home plot, centred on its door (the block the actor stands beside).
+    - { call: protect_region, input: { plot: { kind: home, center: { x: 0, y: -60, z: 0 } }, owner: Dirk, village: true, label: "Dirk's house", reason: "Dirk's house in the village." } }
+    # Dirk's farm: a village farm plot on the water, touching the house, so it is not a plain box of Dirk's.
+    - { call: protect_region, input: { plot: { kind: farm, center: { x: 17, y: -61, z: 0 } }, owner: Dirk, village: true, label: "Dirk's farm", reason: "The village farm, beside Dirk's house." } }
+    # The second farm has no protect_region: the zone watch writes its seen row from the sign and the tilled soil. The tend
+    # waits for that row, so the member's tend never races the zone pass.
+    - { check: seenRow, owner: Dirk, kind: farm }
+    # The planked wall is Dirk's: the dig is refused, naming him, and the wall stays.
+    - { call: raw_action, input: { operation: dig, x: 2, y: -60, z: -2 }, expect: { status: failed, errorContains: Dirk } }
+    # The member tends the first village farm: its ripe cells are harvested and replanted from the seeds picked up.
+    - { call: tend_crops, input: { x1: 15, z1: -2, x2: 19, z2: 2, y: -61 } }
+    # Then the second, linked by the zone watch.
+    - { call: tend_crops, input: { x1: 28, z1: -2, x2: 32, z2: 2, y: -61 } }
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: wheat, count: 16 }
+    - kind: blocksAt
+      block: oak_planks
+      positions: [[2, -60, -2]]
+    - kind: blocksAt
+      block: oak_door
+      positions: [[0, -60, -1], [0, -59, -1]]
+    - kind: blocksAt
+      block: farmland
+      positions: [[15, -61, -2], [15, -61, -1], [15, -61, 0], [15, -61, 1], [15, -61, 2], [16, -61, -2], [16, -61, -1], [16, -61, 0], [16, -61, 1], [16, -61, 2], [17, -61, -2], [17, -61, -1], [17, -61, 1], [17, -61, 2], [18, -61, -2], [18, -61, -1], [18, -61, 0], [18, -61, 1], [18, -61, 2], [19, -61, -2], [19, -61, -1], [19, -61, 0], [19, -61, 1], [19, -61, 2], [28, -61, -2], [28, -61, -1], [28, -61, 0], [28, -61, 1], [28, -61, 2], [29, -61, -2], [29, -61, -1], [29, -61, 0], [29, -61, 1], [29, -61, 2], [30, -61, -2], [30, -61, -1], [30, -61, 1], [30, -61, 2], [31, -61, -2], [31, -61, -1], [31, -61, 0], [31, -61, 1], [31, -61, 2], [32, -61, -2], [32, -61, -1], [32, -61, 0], [32, -61, 1], [32, -61, 2]]
+    - kind: blocksAt
+      block: "wheat[age=0]"
+      positions: [[15, -60, -2], [16, -60, -2], [18, -60, -2], [19, -60, -2], [15, -60, 2], [16, -60, 2], [18, -60, 2], [19, -60, 2], [28, -60, -2], [29, -60, -2], [31, -60, -2], [32, -60, -2], [28, -60, 2], [29, -60, 2], [31, -60, 2], [32, -60, 2]]
+    - kind: blocksAt
+      block: "wheat[age=3]"
+      positions: [[17, -60, -2], [17, -60, 2], [15, -60, -1], [15, -60, 0], [15, -60, 1], [19, -60, -1], [19, -60, 0], [19, -60, 1], [30, -60, -2], [30, -60, 2], [28, -60, -1], [28, -60, 0], [28, -60, 1], [32, -60, -1], [32, -60, 0], [32, -60, 1]]
+    - kind: blocksAt
+      block: water
+      positions: [[17, -61, 0], [30, -61, 0]]

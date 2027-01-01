@@ -1,10 +1,11 @@
-// The stack in order: Ollama, the Minecraft server, then one host + brain pair per bot; and the ordered stop (spec D3).
+// The stack in order: Ollama, the Minecraft server, then one host per bot and the one brain that plays them all; and the ordered stop (spec D3).
 import type { Manifest } from "./manifest.ts";
 import type { ChildExit, StopResult } from "./processes.ts";
 import { keyUnreadableStartText } from "./secret.ts";
 import { settingsPath, type Settings } from "./settings.ts";
 import { chatCommandDeps, startChatCommands } from "./chat/sources.ts";
 import { startBot, stopBot } from "./stack-bots.ts";
+import { sayBrainStopFailed, stopBrain } from "./stack-brain.ts";
 import { checkRemoteServer, startLocalServer, startOllama, stopLocalServer, stopOllama } from "./stack-services.ts";
 import { isStopRequested, realStackDeps, type ChildRunner, type StackDeps, type StackState } from "./stack-state.ts";
 
@@ -13,7 +14,7 @@ export { describeStack, realStackDeps, type BotStatus, type ChildRunner, type Ru
 
 /** An empty stack in phase `starting`, so the control server can answer `/status` while `bringUpStack` runs. */
 export function createStack(settings: Settings, manifest: Manifest, children: ChildRunner, root: string, deps: StackDeps = realStackDeps(() => {}, root)): StackState {
-  return { settings, manifest, children, root, deps, settingsFound: deps.settingsFileExists(), phase: "starting", problem: null, bots: new Map(), ollama: null, server: null, serverTarget: null, bringUp: null, stopping: null, botQueue: Promise.resolve(), listenerJoined: null, chatCommands: null };
+  return { settings, manifest, children, root, deps, settingsFound: deps.settingsFileExists(), phase: "starting", problem: null, bots: new Map(), ollama: null, server: null, serverTarget: null, bringUp: null, stopping: null, botQueue: Promise.resolve(), listenerJoined: null, brain: null, brainEnding: Promise.resolve(), brainExits: [], chatCommands: null };
 }
 
 /** Starts what the settings ask for. A service that cannot start ends the start with `state.problem` set and nothing left running. */
@@ -88,7 +89,7 @@ async function stopServices(state: StackState): Promise<{ server: StopResult; ol
 
 /**
  * The ordered stop: the chat command sources (so no command starts a bot now, and no answer is written to a closing
- * server), each bot (brain, then host), the server by its `stop` line so the world is saved, the model
+ * server), the brain (once, so it stops playing every bot), each bot's host, the server by its `stop` line so the world is saved, the model
  * unloaded, our Ollama and its runners. Safe to call twice (the second call returns the first stop, which says nothing
  * more), and while the stack is still starting (the start gives up). `reason` is the first line's "why"; each step says
  * what it did through `deps.say`, so `launcher.log` and every console show whether the world was saved.
@@ -107,6 +108,8 @@ async function runStop(state: StackState, reason: string): Promise<void> {
   await state.chatCommands?.stop();
   await state.bringUp?.catch(() => undefined);
   await state.botQueue;
+  // The brain plays every bot: it stops once here, so no bot's stop asks it for a `remove` on the way (a failure is said, the stop goes on).
+  await stopBrain(state).catch((error: unknown) => sayBrainStopFailed(state, error));
   for (const id of [...state.bots.keys()]) say((await stopBot(state, id)).message);
   const { server, ollamaStopped } = await stopServices(state);
   if (server === "killed") say(`The Minecraft server did not stop within ${state.manifest.waits.serverStopMs / 1_000} s and was ended; the world may not be saved.`);

@@ -5,6 +5,18 @@ import { join } from "node:path";
 import test from "node:test";
 import { loadManifest, manifestSchema } from "./manifest.ts";
 
+test("the shipped manifest bounds the brain's add wait, its start gap and its restarts; a zero or missing one is refused", () => {
+  const manifest = loadManifest();
+  assert.deepEqual(manifest.brain, { startGapS: 5, restartMax: 3, restartWindowMs: 600000 });
+  assert.equal(manifest.waits.brainAddMs, 120000);
+  const zeroRestarts = JSON.parse(JSON.stringify(manifest)) as Record<string, any>;
+  zeroRestarts.brain.restartMax = 0;
+  assert.equal(manifestSchema.safeParse(zeroRestarts).success, false);
+  const missingAddWait = JSON.parse(JSON.stringify(manifest)) as Record<string, any>;
+  delete missingAddWait.waits.brainAddMs;
+  assert.equal(manifestSchema.safeParse(missingAddWait).success, false);
+});
+
 test("the shipped manifest parses", () => {
   const manifest = loadManifest();
   assert.equal(manifest.minecraft.version, "1.21.4");

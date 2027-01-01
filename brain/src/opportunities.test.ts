@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
-import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, type OpportunityFacts } from "./opportunities.ts";
+import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, opportunityLine, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
-import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
+import { caringHints, caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
+import type { CaringKind } from "./caring-finders.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
 import { PEN_SIZES } from "./building/pen.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { goalSystemPrompt } from "./llm-mind.ts";
+import { goalWorst } from "./prompt-fixtures.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -56,8 +60,225 @@ test("shown caring needs precede drawn hints and suppress gear for missing tools
   assert.deepEqual(findOpportunities(settled({ snapshot: snapshot() })), []);
 });
 
+test("a member's told need a bot can spare for is a care offer that names the spare, is not pressing, and shows only at a bar the feeling clears", () => {
+  const carrying = (count: number) => snapshot({ inventory: [{ name: "stone_sword", count, families: ["sword"] }] });
+  const offer = (weight: number, inventory: BotSnapshot = carrying(2)) => caringNeeds({
+    snapshot: inventory, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
+  }, weight);
+  const neutral = offer(1).filter((need) => need.kind === "member_need");
+  assert.deepEqual(neutral.map((need) => need.text), ['"Theo" of your village is short of sword; you carry a spare stone_sword: give_item it to them if you want']);
+  assert.equal(neutral[0]!.urgency, 0.45);
+  assert.equal(neutral[0]!.shown, true);
+  assert.deepEqual(caringHints(neutral).map((hint) => hint.pressing), [false]);
+  const carefree = offer(0.5).filter((need) => need.kind === "member_need");
+  assert.equal(carefree.length, 1);
+  assert.equal(carefree[0]!.shown, false, "a carefree persona's weight keeps it under the show bar");
+  assert.equal(offer(1, carrying(1)).some((need) => need.kind === "member_need"), false, "one sword is no spare");
+});
+
+/** The member_need offers of a bot carrying `inventory` (with its free `spareInventory`, when given) for one member need. */
+function careOffers(need: { kind: CaringKind; family: string }, inventory: BotSnapshot["inventory"], spareInventory?: BotSnapshot["inventory"], foodReserve?: number, foods?: BotSnapshot["foods"]): string[] {
+  return caringNeeds({
+    snapshot: snapshot({ inventory, ...(foods && { foods }) }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", ...need }], ...(spareInventory && { spareInventory }), ...(foodReserve !== undefined && { foodReserve }),
+  }, 1).filter((found) => found.kind === "member_need").map((found) => found.text);
+}
+
+test("a care offer names the spare, never the best item the bag keeps, and counts only what no trade owes", () => {
+  const best = { name: "diamond_sword", count: 1, families: ["sword"], durability: { maximum: 1561, remaining: 1561 } };
+  const worse = { name: "wooden_sword", count: 1, families: ["sword"], durability: { maximum: 59, remaining: 59 } };
+  const text = '"Theo" of your village is short of sword; you carry a spare wooden_sword: give_item it to them if you want';
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse]), [text], "the best sword is kept, whatever the bag's order");
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [worse, best]), [text]);
+  assert.deepEqual(careOffers({ kind: "weapon", family: "sword" }, [best, worse], [best]), [], "one sword is free: the other is owed to a trade");
+});
+
+test("a care offer states the family the member is short of, in the family's own word", () => {
+  assert.deepEqual(careOffers({ kind: "tools", family: "pickaxe" }, [{ name: "stone_pickaxe", count: 2, families: ["pickaxe"] }]),
+    ['"Theo" of your village is short of pickaxe; you carry a spare stone_pickaxe: give_item it to them if you want']);
+  assert.deepEqual(careOffers({ kind: "ranged", family: "arrow" }, [{ name: "arrow", count: 3, families: ["arrow"] }]),
+    ['"Theo" of your village is short of arrow; you carry a spare arrow: give_item it to them if you want']);
+});
+
+test("a family the code has no word for is still offered: the sentence takes the family itself", () => {
+  assert.deepEqual(careOffers({ kind: "weapon", family: "shield" }, [{ name: "shield", count: 2, families: ["shield"] }]),
+    ['"Theo" of your village is short of shield; you carry a spare shield: give_item it to them if you want']);
+});
+
+test("a member need gets one care offer: the first family this bot can spare for", () => {
+  const inventory = [{ name: "stone_sword", count: 2, families: ["sword"] }, { name: "iron_axe", count: 2, families: ["axe"] }];
+  assert.deepEqual(caringNeeds({
+    snapshot: snapshot({ inventory }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }, { member: "Theo", kind: "weapon", family: "axe" }],
+  }, 1).filter((found) => found.kind === "member_need").map((found) => found.text),
+  ['"Theo" of your village is short of sword; you carry a spare stone_sword: give_item it to them if you want']);
+});
+
+test("a food offer names a food it can give while the rest keeps the reserve, never an avoided food", () => {
+  const bread = { name: "bread", count: 3, families: ["food"] };
+  const breadFoods = [{ name: "bread", count: 3, points: 5, saturation: 6 }];
+  const food = '"Theo" of your village is short of food; you carry a spare bread: give_item it to them if you want';
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 10, breadFoods), [food], "15 points: one bread leaves 10, the reserve");
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, [bread], undefined, 11, breadFoods), [], "one bread would leave 10, under 11");
+  const rotten = [{ name: "rotten_flesh", count: 4, families: ["food", "avoided_food"] }];
+  assert.deepEqual(careOffers({ kind: "food", family: "food" }, rotten, undefined, 1, [{ name: "rotten_flesh", count: 4, points: 4, saturation: 0 }]), [], "an avoided food is no spare");
+});
+
+test("a non-pressing care offer comes after the pressing hints, so a full list never cuts a pressing one", () => {
+  const offer = caringNeeds({
+    snapshot: snapshot({ inventory: [{ name: "stone_sword", count: 2, families: ["sword"] }] }), ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: "Theo", kind: "weapon", family: "sword" }],
+  }, 1).filter((found) => found.kind === "member_need");
+  const found = findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" } } }, [], offer);
+  const pressingAt = found.findIndex((hint) => hint.pressing === true);
+  assert.ok(pressingAt >= 0, "the village offer is pressing");
+  assert.ok(found.findIndex((hint) => hint.text.startsWith('"Theo"')) > pressingAt, "the care offer follows the pressing hint");
+});
+
+test("a village offer is a pressing socialising hint with the best friend's name", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" } } }), [{
+    activities: ["socialising"],
+    text: `"Ayla", your best friend, does not live with you yet: go and ask them about living together; one builds beside the other, farms shared, each keeps its house`,
+    pressing: true,
+  }]);
+});
+
+test("a player a bot could invite is a pressing socialising hint that names them its good friend", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { invitePlayer: { partner: "Tester" } } }), [{
+    activities: ["socialising"],
+    text: `"Tester", your good friend, could live beside you: talk to them about building a house touching your land`,
+    pressing: true,
+  }]);
+});
+
+test("a move agreed as the mover is a pressing building hint; as the host it gives none", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover" } } }), [{
+    activities: ["building"],
+    text: `move beside "Ayla" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
+    pressing: true,
+    agreed: true,
+  }]);
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "host" } } }), []);
+});
+
+// What the code does now, no spec decides it: the house line comes from the caring needs and the move line from the village facts, and neither reads the other.
+test("a mover with no house reads two lines that each name a house to build: the small home's step where it stands, then the move's own house next to the partner's land (the join of main's small-home line and the collaboration track's villageMoveHint)", () => {
+  const mover = settled({ ownHome: false, village: { pending: { partner: "Ayla", role: "mover" } } });
+  const needs = caringNeeds({ snapshot: mover.snapshot, ownHome: false, unfinished: false, ranged: null, starter: { template: "small-home-europe", blocks: 25, carried: 25, at: null } }, 1);
+  assert.deepEqual(findOpportunities(mover, [], needs).map((found) => found.text).filter((text) => text.includes("house")), [
+    `you have no house of your own yet, and you carry the 25 full blocks a small home takes (25 usable): {"skill":"build","template":"small-home-europe","own":true} builds it, for safe nights on land of your own; you carry no bed`,
+    `move beside "Ayla" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
+  ]);
+});
+
+test("while the move's small home has no door the mover's hint names the door and its build step, the sign after", () => {
+  const doorStep = `{"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":21}`;
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover", built: true, doorStep } } }).map((found) => found.text), [
+    `your house beside "Ayla" has no door yet: get a door, then ${doorStep}; after that it needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+  ]);
+});
+
+test("while the move's house stands the mover's hint says to sign it, not to build one", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover", built: true } } }), [{
+    activities: ["building"],
+    text: `your house beside "Ayla" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+    pressing: true,
+    agreed: true,
+  }]);
+});
+
+test("an offered warehouse is a building hint that states what can be done, not a pressing one", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { warehouse: true } }), [{
+    activities: ["building"],
+    text: "your village has no shared warehouse yet: you could build one, its chests open to every member",
+  }]);
+  assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" }, warehouse: true } }).map((found) => [found.activities[0], found.pressing]), [["socialising", true], ["building", undefined]]);
+});
+
+const FREE_DOOR = { x: 0, y: 64, z: 21 };
+type VillageFacts = NonNullable<OpportunityFacts["village"]>;
+const villageFound = (village: VillageFacts, over: Partial<OpportunityFacts> = {}) => findOpportunities({ ...settled(), ...over, village });
+
+test("building a free house is a building hint with the count standing, not a pressing one; none while its own is unfinished", () => {
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }), [{ activities: ["building"], text: "your village has no free house for a newcomer: you could build one on your land" }]);
+  assert.deepEqual(villageFound({ buildFree: { standing: 1 } }).map((found) => found.text), ["your village has 1 free house for a newcomer: you could build another"]);
+  assert.deepEqual(villageFound({ buildFree: { standing: 2 } }).map((found) => found.text), ["your village has 2 free houses for a newcomer: you could build another"]);
+  const unfinished = { kind: "medieval house", template: "medieval-small", site: { door: FREE_DOOR, facing: "south" as const }, part: 1, prepared: true, materials: {}, as: "free" as const };
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }, { unfinished }).filter((found) => found.text.includes("free house for")), []);
+  const later = { ...unfinished, as: undefined, previous: unfinished };
+  assert.deepEqual(villageFound({ buildFree: { standing: 0 } }, { unfinished: later }).filter((found) => found.text.includes("free house for")), [], "kept behind a later house");
+});
+
+test("a claim is pressing for a mover, in place of moving beside; a member's is not pressing", () => {
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "mover" }, claim: FREE_DOOR }), [{
+    activities: ["building"],
+    text: `the free house with door x=0 y=64 z=21 is for your move beside "Ayla": claim_house makes it your home, nothing to build`,
+    pressing: true,
+    agreed: true,
+  }]);
+  assert.deepEqual(villageFound({ claim: FREE_DOOR }), [{
+    activities: ["building"], text: "you could claim the free house with door x=0 y=64 z=21: claim_house makes it your home",
+  }]);
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "mover", built: true }, claim: FREE_DOOR }).map((found) => found.text), [
+    `your house beside "Ayla" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+  ], "its own house stands already: it is signed, nothing claimed");
+  assert.deepEqual(villageFound({ pending: { partner: "Ayla", role: "host" } }), []);
+});
+
+test("the three lines of a pending mover (move, claim, sign) are marked agreed, and each puts the goal tier's sentence in its instruction; a claim with no move and a sign with no move are not (plan 2026-12-23-collab-s1-move-in-ref Task 9k, commit C)", () => {
+  const mover = { partner: "Ayla", role: "mover" as const };
+  const lines: readonly [string, VillageFacts][] = [
+    ["move", { pending: mover }],
+    ["claim", { pending: mover, claim: FREE_DOOR }],
+    ["sign", { pending: { ...mover, built: true } }],
+  ];
+  for (const [name, village] of lines) {
+    const found = villageFound(village);
+    assert.equal(found.length, 1, `${name}: one line`);
+    assert.equal(found[0]?.agreed, true, `${name}: marked agreed`);
+    const goal = goalSystemPrompt(goalWorst().persona, DRAWABLE_ACTIVITIES, true, found.some((opportunity) => opportunity.agreed === true));
+    assert.ok(goal.includes("Things marked agreed are what you agreed with someone and have not done yet: you may pick one whatever you feel like now."), `${name}: the goal instruction holds the sentence`);
+  }
+  assert.equal(villageFound({ claim: FREE_DOOR })[0]?.agreed, undefined, "a claim with no move is not marked");
+  assert.deepEqual(villageFound({ claim: FREE_DOOR }).filter((found) => found.text.includes("claim sign")), [], "an unsigned house with no move has no sign line");
+});
+
+test("an invitation names the friend and the free house, a socialising hint that is not pressing", () => {
+  assert.deepEqual(villageFound({ invite: { partner: "Tom" } }), [{
+    activities: ["socialising"], text: `you could invite "Tom", your friend, to live on your village's land: a free house stands there`,
+  }]);
+});
+
+test("an agreed move's line reads \"agreed\" beside its kind; a line with no agreed mark reads as before (plan 2026-12-23-collab-s1-move-in Task 9k, commit B)", () => {
+  assert.equal(opportunityLine({ activities: ["building"], text: "a house", agreed: true }), "- (building, agreed) a house");
+  assert.equal(opportunityLine({ activities: ["building"], text: "a house" }), "- (building) a house");
+});
+
+test("a move agreed as the mover is the village hint, ahead of an open offer", () => {
+  const both = { ...settled(), village: { offered: { partner: "Theo" }, pending: { partner: "Ayla", role: "mover" as const } } };
+  assert.deepEqual(findOpportunities(both).map((found) => found.text), [villageMoveHint("Ayla")]);
+});
+
 test("nothing to do when everything is in order", () => {
   assert.deepEqual(findOpportunities(settled()), []);
+});
+
+test("another member's farm is told as that member's in every farm hint (move-in Task 7)", () => {
+  const memberFarm = () => "Theo";
+  const older = texts(settled({ farms: [farm()], farmMember: memberFarm }));
+  assert.deepEqual(older, [`(farming) "Theo"'s wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 40 min ago (0 ripe then)`]);
+  const ripe = texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })], farmMember: memberFarm }));
+  assert.deepEqual(ripe, [`(farming) "Theo"'s wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)`]);
+});
+
+test("with no farm of its own noted, a village farm replaces the no-farm line: whose, where and how far, the nearest (plan 2026-12-23-collab-s2b-needs Task 17a)", () => {
+  const far = { centre: { x: 40, y: 63, z: 0 }, member: "Ayla" };
+  const near = { centre: { x: 17, y: 63, z: 0 }, member: "Theo" };
+  assert.deepEqual(texts(settled({ farms: [], villageFarms: [far, near] })), [`(farming) your village has a farm: "Theo"'s, around 17 63 0, 17 blocks away`]);
+  // A farm it noted is told as before, and nothing is added for the village's.
+  assert.deepEqual(texts(settled({ villageFarms: [near] })), []);
+  assert.match(texts(settled({ farms: [], villageFarms: [] }))[0]!, /^\(farming\) you have no farm yet/u);
 });
 
 test("a farm tended a while ago, or left with ripe crops, could be harvested; one tended just now not yet", () => {
@@ -464,4 +685,51 @@ test("a heard need is a pressing trading opportunity with the partner and the co
   assert.match(found[0]!, /^\(trading\) Lena said 4 min ago they need bread; you have 8: you could offer it for something you want/u);
   const heardNeeds = ["A", "B", "C", "D"].map((partner) => ({ partner, item: "bread", carried: 2, saidAt: NOW }));
   assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
+});
+
+test("a chest offer names the house's owner and what is lacked, how the ask works, never what the chest holds, no ask_chest and no kind of work, and is not pressing: it comes after the pressing lines (plan 2026-12-23-collab-s2a-chests Tasks 12, 12c and 12d)", () => {
+  const trade = { partner: "Lena", item: "bread", carried: 8, saidAt: NOW };
+  const facts = settled({ heardNeeds: [trade], chestOffer: { owner: "Ayla", lacked: ["bread"] } });
+  const found = findOpportunities(facts);
+  assert.ok(found.every((hint) => !hint.text.includes("ask_chest")), "the goal line does not name ask_chest");
+  const offer = found.find((hint) => hint.text.startsWith("you lack"));
+  assert.ok(offer !== undefined);
+  assert.deepEqual(offer.activities, []);
+  assert.equal(opportunityLine(offer), `- you lack bread: "Ayla" has a house near: you can ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest`);
+  assert.equal(offer.pressing, undefined);
+  assert.ok(found.indexOf(offer) > found.findIndex((hint) => hint.pressing === true));
+});
+
+test("a chest offer is of no drawn activity: a drawn socialising does not move it before the other hints", () => {
+  const facts = settled({ farms: [], chestOffer: { owner: "Ayla", lacked: ["bread"] } });
+  const starts = findOpportunities(facts, ["socialising"]).map((hint) => hint.text.slice(0, 8));
+  assert.deepEqual(starts, ["you have", "you lack"]);
+});
+
+test("no chest offer, no chest hint; the lacked list names at most three items, then the count of the rest", () => {
+  assert.equal(findOpportunities(settled({ chestOffer: undefined })).filter((hint) => hint.text.startsWith("you lack")).length, 0);
+  const rows: readonly [readonly string[], string][] = [
+    [["bread"], "you lack bread"],
+    [["bread", "carrot", "apple"], "you lack bread, carrot, apple:"],
+    [["bread", "carrot", "apple", "beef"], "you lack bread, carrot, apple and 1 more:"],
+  ];
+  for (const [lacked, start] of rows) {
+    const [offer] = findOpportunities(settled({ chestOffer: { owner: "Ayla", lacked } })).filter((hint) => hint.text.startsWith("you lack"));
+    assert.ok(offer?.text.startsWith(start), `${lacked.length} lacked: ${offer?.text}`);
+  }
+});
+
+test("the offer's last ask says it was refused or unanswered, with its minutes (plan 2026-12-23-collab-s2a-chests Task 12)", () => {
+  const owner = { owner: "Ayla", lacked: ["bread"] };
+  const refused = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 4, state: "refused" } } }));
+  assert.ok(refused.some((line) => line.endsWith(`from that chest (you asked 4 min ago: they refused)`)), refused.join("\n"));
+  const silent = texts(settled({ chestOffer: { ...owner, ended: { minutesAgo: 2, state: "no answer" } } }));
+  assert.ok(silent.some((line) => line.endsWith(`from that chest (you asked 2 min ago: no answer)`)), silent.join("\n"));
+});
+
+test("an open village wall is a pressing building line that no caring weight hides", () => {
+  const open = { member: true, skill: true, wall: { gates: [], standing: [], complete: true, closed: false, old: [], takeDownDue: false, runs:[{ id: "north 40,12", from: { x: 40, z: 12 }, to: { x: 40, z: 12 }, state: "to_build" as const, fill: 1, partlyStanding: false }] } };
+  const hidden: WeightedNeed[] = [{ kind: "tools", urgency: 0.2, weighted: 0.1, basic: false, shown: false, text: "need tools" }];
+  const found = findOpportunities(settled({ farms: [], wall: open }), [], hidden);
+  assert.deepEqual(found[0], { activities: ["building"], pressing: true, text: "your village's wall is open: 1 stretch to build (north 40,12, takes 1 block)" });
 });

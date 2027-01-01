@@ -2,41 +2,53 @@
 import { describeStep, SKILL_TRAITS, stepKey, targetItems, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
-import { MEMORY_TOOLS, type Body } from "../body.ts";
+import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import { caringAnswer } from "../caring.ts";
 import { prefersRanged } from "../caring-finders.ts";
 import { resolveCavePolicy } from "../cave-caution.ts";
 import { createCaveEvidence } from "../cave-evidence.ts";
-import { watchDeath, type DeathWatch } from "../death-watch.ts";
+import { watchDeath } from "../death-watch.ts";
 import type { TillFacts } from "../farming/site.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../gain-watch.ts";
+import { wireBody, wireShelter } from "./step-wiring.ts";
+import { sayingWhatFell } from "./fallen-said.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
+import { noFreeCellOf } from "./home-view.ts";
 import { forgetFarmNotice } from "../land/plot-step-notice.ts";
 import { stepDetailWithHint, type StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
+import { isMemberBot, isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
 import { same } from "../conversation/state.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import { ownHousesOf } from "../skills/set-home.ts";
+import { careStep, type CareCount } from "../village/care-give.ts";
+import { errandStep, isHandOver } from "../village/errand.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
-import { herdsOf, learnFromStep } from "./herd-store.ts";
+import { learnFromStep } from "./herd-store.ts";
+import { memoryContext } from "./memory-context.ts";
 import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { fellShort, TradeStepHints } from "./trade-step-hint.ts";
 import type { TradeWorkHost } from "./trade-work.ts";
 import { LandSurvey } from "../land/survey.ts";
 import { penForStep } from "../skills/pen-choice.ts";
+import { helpNotice } from "../village/help-notice.ts";
+import type { HelpHost } from "../village/help.ts";
+import type { VillageMoveState } from "../village/move.ts";
+import type { VillageController } from "../village/controller.ts";
+import type { Persona } from "../persona.ts";
+import { defaultStorePlace, usableWarehouse } from "../village/warehouse.ts";
+import { chestContext, helpContext, moveContext, wallContext } from "./village-context.ts";
 import { OrderStock, type ConsentFacts } from "./order-stock.ts";
 import type { GameFacts } from "./game-facts.ts";
-import { ClaimVisits, visitHouses } from "./claim-visit.ts";
+import { ClaimVisits, signedAfter, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { reservedKinds } from "./reserved-kinds.ts";
 import { noteDone, observe } from "./made-so-far.ts";
@@ -68,6 +80,12 @@ interface StepRunnerHost {
   readonly relations: AgentRelations | null;
   /** What the trade hint of a step reads (`trade-step-hint.ts`); a runner without it hints nothing. */
   readonly trade?: TradeWorkHost;
+  /** The village it asks for help (`village/help.ts`); absent: none. */
+  readonly help?: HelpHost;
+  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released, a bot a skill whispered is told this bot's card, and it sees each status a step reads (its position is told to an errand's taker). Its members' needs it is offered to care for (`care-give.ts`). */
+  readonly village?: { tellIfPlotsChanged(): void; told(names: readonly string[]): void; saw?(snapshot: BotSnapshot): void; memberNeeds?: VillageController["memberNeeds"] } | null;
+  /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
+  readonly villageMove?: VillageMoveState | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
   startStep(work: Work, controller: AbortController, step: Step): void;
   /** The step's yields wait for the ticks that see the inventory after the step (and one more). */
@@ -79,39 +97,10 @@ interface StepRunnerHost {
   observe?(snapshot: BotSnapshot): void;
 }
 
-/**
- * A `dig_shelter` step, and a `sleep` step that may dig one, can be asked to end cooperatively: the ask goes on the
- * running record, and the skill gets the hooks that answer it and report back to that record.
- */
-function wireShelter(running: NonNullable<Work["running"]>): Pick<SkillContext, "shelterExitRequested" | "shelterBegunByDay" | "shelterPhase"> {
-  if (running.step.skill !== "dig_shelter" && running.step.skill !== "sleep") return {};
-  let exitRequested = false;
-  running.requestShelterExit = (requested) => { exitRequested = requested; };
-  return {
-    shelterExitRequested: () => exitRequested,
-    shelterBegunByDay: (byDay) => { running.shelterBegunByDay = byDay; },
-    shelterPhase: (on) => { running.shelterPhase = on; },
-  };
-}
-
-/**
- * Puts the running step on the body: no action but a memory note is sent once the bot has died during the step, and
- * every action is told to both watches and timed. The returned release clears only what is still this step's: a newer
- * step may have replaced it while this one unwound.
- */
-function wireBody(body: Body, death: DeathWatch, gain: GainWatch, actions: ActionTime[]): () => void {
-  const gate: NonNullable<Body["beforeSubmit"]> = (tool) => MEMORY_TOOLS.has(tool) ? Promise.resolve(false) : death.check();
-  const report: NonNullable<Body["onAction"]> = (tool, input, ms, outcome) => {
-    gain.alive();
-    death.actionEnded(outcome);
-    if (!MEMORY_TOOLS.has(tool)) actions.push({ tool, input, ms, ended: monotonicNow() });
-  };
-  body.beforeSubmit = gate;
-  body.onAction = report;
-  return () => {
-    if (body.beforeSubmit === gate) body.beforeSubmit = null;
-    if (body.onAction === report) body.onAction = null;
-  };
+/** What a drop of work for storing is refused with (`SkillContext.burialRefusal`); undefined for any other purpose: the goal or chat tier's word, not what a step made of it. */
+function burialRefusalOf(work: Work, persona: Persona, hasHome: boolean): SkillContext["burialRefusal"] {
+  if (work.objective.purpose !== "storing") return undefined;
+  return { work, first: defaultStorePlace(persona, { hasHome, hasWarehouse: true }) };
 }
 
 /**
@@ -120,14 +109,16 @@ function wireBody(body: Body, death: DeathWatch, gain: GainWatch, actions: Actio
  */
 export function recordOf(label: string, run: StepRun): StepRecord {
   const { result, stalled, died } = run;
+  // What a stopped step had given up for good is told after whatever ended it: a death and the watch too.
+  const gaveUp = result.status === "stopped" && result.gaveUp !== undefined ? `; ${result.gaveUp}` : "";
   const record: StepRecord = died !== null
-    ? { step: label, outcome: "interrupted", detail: died }
+    ? { step: label, outcome: "interrupted", detail: `${died}${gaveUp}` }
     : stalled !== null && (result.status !== "done" || result.partly === true)
-      ? { step: label, outcome: "failed", detail: stalled }
+      ? { step: label, outcome: "failed", detail: `${stalled}${gaveUp}` }
       : result.status === "stopped"
-        ? { step: label, outcome: "interrupted", detail: SET_ASIDE }
-        : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
-          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.whole === true && result.partly !== true && run.leftOpen === undefined && { whole: true as const }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
+        ? { step: label, outcome: "interrupted", detail: `${SET_ASIDE}${gaveUp}` }
+        : { step: label, outcome: result.status, detail: signedAfter(result.detail, result, run.signHungAt), ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }), ...(result.status === "failed" && result.stageBill !== undefined && { stageBill: result.stageBill }),
+          ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && (result.whole === true || signedAfter(result.detail, result, run.signHungAt) !== result.detail) && result.partly !== true && run.leftOpen === undefined && { whole: true as const }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.status === "done" && result.unconfirmed && { unconfirmed: result.unconfirmed }), ...(result.site !== undefined && { site: result.site }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
 }
 
@@ -144,6 +135,9 @@ export class StepRunner {
   private readonly tradeHints = new TradeStepHints();
   /** The trade hint named after a result that fell short: appended to the step's record, never to what is remembered. */
   private readonly tradeHintWords = new WeakMap<SkillResult, string>();
+  private endGive: ((taken: number) => void) | undefined; // ends the running give step's mark in the trades (`stepGive`), counting what was taken
+  /** What of a give's result was a care (`care-give.ts`): no trade counts it and no score is charged for it. */
+  private readonly cares = new WeakMap<SkillResult, CareCount>();
 
   constructor(private readonly host: StepRunnerHost) {
     // A gift's hand-off reads and uses up the same record of what was fetched as the order's steps.
@@ -154,6 +148,7 @@ export class StepRunner {
   private recordReading(snapshot: BotSnapshot): BotSnapshot {
     this.host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.host.combatStance?.view(snapshot);
+    this.host.village?.saw?.(snapshot);
     this.gates.note(this.host.memory.pens, snapshot);
     this.orderStock.noteReading(snapshot);
     return snapshot;
@@ -205,20 +200,19 @@ export class StepRunner {
     let result: SkillResult;
     let after: BotSnapshot | null = null;
     let left: string | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick }, (receipt) => { if (!sealed) evidence.record(receipt); });
+    let signHungAt: Position | undefined;
+    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick, step: decision.step }, (receipt) => { if (!sealed) evidence.record(receipt); });
     Object.assign(context, shelter);
     try {
       const canStart = work.situation?.canStart;
       if (work.situation !== null) delete work.situation.canStart;
-      // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
-      const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await this.runWithHint(work, decision.step, context, held);
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await this.answerOrRun(work, decision.step, context, snapshot);
       after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       // A step that sent no action (a wait) has no cancelled action to betray a death: only its last read can.
       if (after !== null && actions.length === 0) death.sample(after);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
-        await this.checkVisit(context, after);
+        signHungAt = await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
         after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
         // A step's end with no situation on the stack: the gates at the bot are shut, and a gate left open in a pen is named (`endGates`).
@@ -228,7 +222,7 @@ export class StepRunner {
       }
     } catch (error) {
       // A body the supervisor keeps down is no failed step: nothing is recorded or remembered; the work loop waits.
-      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw error; }
+      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw error; }
       ({ result, after } = await this.thrown(error, after));
     } finally {
       delete running.requestShelterExit;
@@ -243,14 +237,27 @@ export class StepRunner {
     sealed = true;
     // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
     const stopped = options.runtime.bodyStopped();
-    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw stopped; }
+    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw stopped; }
     // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
     const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
-      ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
+      ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }), ...(signHungAt !== undefined && { signHungAt }) };
     this.starts.set(run, start);
     return run;
+  }
+
+  /** Runs the step (with its trade hint, `runWithHint`), unless the help offer answers it instead (`village/help-notice.ts`): then nothing runs. */
+  private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot): Promise<SkillResult> {
+    this.endGive = step.skill === "give_item" && work.objective.handoff === undefined ? this.host.relations?.stepGive(step.player, step.item) : undefined;
+    // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
+    const notice = await helpNotice(this.host, work, step, snapshot, context);
+    if (notice !== null) return { status: "done", detail: notice, told: true };
+    // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
+    const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
+    const { result, care } = await careStep(this.host, work, step, snapshot, () => errandStep(this.host, work, step, context, () => this.runWithHint(work, step, context, held)));
+    this.cares.set(result, care);
+    return result;
   }
 
   /** A step that threw failed. What it brought before that is in the bag: read now, so it is told apart from stock as after any step. */
@@ -286,7 +293,7 @@ export class StepRunner {
    */
   private async runWithHint(work: Work, step: Step, context: SkillContext, held: readonly string[]): Promise<SkillResult> {
     const { trade, facts, options } = this.host;
-    const result = await withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context));
+    const result = await sayingWhatFell(context.body, options.runtime, step.skill === "improve_house", () => withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(step, context)));
     if (trade === undefined || result.status === "stopped" || (result.status === "done" && result.told === true) || context.signal.aborted) return result;
     if (fellShort(step, result)) {
       const now = await options.runtime.status().then((current) => current, () => null);
@@ -348,7 +355,7 @@ export class StepRunner {
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const rating = (requester === null ? undefined : relations?.rating(requester)) ?? options.persona.settings.relations.temperament.defaultOpinion;
     return {
-      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas,
+      persona: options.persona, otherAgents: options.otherAgents.names(), areas: memory.areas, hasHome: memory.home !== null,
       houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       // An order is judged without its own cost and the stock it already gave.
       score: rating - (work.objective.cost ?? 0) - work.stockCost,
@@ -357,34 +364,35 @@ export class StepRunner {
   }
 
   /**
-   * A step's give, as the order's answer and the trade see it: a give to the requester that the consent check refused
-   * (`stockRefused`), one that reached them (`handed`), and a give of an objective but the trade's own hand-off counts for
-   * the trade with that player (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
+   * A step's give, as the order's answer and the trade see it: a give to the requester, or a store into the warehouse on
+   * their order, that the consent check refused (`stockRefused`) or that went through (`handed`), and a give of an
+   * objective but the trade's own hand-off and an errand's hand-over (`errand.ts`) counts for the trade with that player
+   * (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
    */
   private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
-    if (step.skill !== "give_item") return;
     const { requester } = work.objective;
-    if (requester !== null && same(step.player, requester)) {
+    if (step.skill === "give_item") this.endGive?.(outcome === "done" && result.status === "done" && !isHandOver(work.objective, step) ? (result.taken ?? step.count) - (this.cares.get(result)?.given ?? 0) : 0);
+    const stored = step.skill === "store_items" && step.to === "warehouse";
+    if (requester !== null && (stored || (step.skill === "give_item" && same(step.player, requester)))) {
       if (isStockRefusal(detail)) work.stockRefused = true;
-      if (result.status === "done" && (result.taken ?? 0) > 0) work.handed = true;
+      if (result.status === "done" && (stored || (result.taken ?? 0) > 0)) work.handed = true;
     }
-    if (outcome !== "done" || work.objective.handoff !== undefined) return;
-    const taken = result.status === "done" ? result.taken ?? step.count : 0;
-    if (taken > 0) this.host.relations?.gaveOutside(step.player, step.item, taken);
   }
 
-  /** Claim trouble belongs in the log, never in the result of the chosen step. */
-  private async checkVisit(context: SkillContext, after: BotSnapshot): Promise<void> {
+  /** Claim trouble belongs in the log, never in the result of the chosen step. Returns the door of the house whose sign was hung. */
+  private async checkVisit(context: SkillContext, after: BotSnapshot): Promise<Position | undefined> {
     try {
-      const clause = await this.visits.check(context, visitHouses(context, this.host.memory.places), after);
-      if (clause !== null) this.host.options.log(clause);
+      const look = await this.visits.check(context, visitHouses(context, this.host.memory.places), after);
+      if (look !== null) this.host.options.log(look.clause);
+      return look?.hungAt;
     } catch (error) {
       this.host.options.log(`could not check a claim on this visit: ${String(error)}`);
+      return undefined;
     }
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick }, onCollectEvidence: (result: unknown) => void): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick; step: Step }, onCollectEvidence: (result: unknown) => void): SkillContext {
     const { caves, pick } = chosen;
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
@@ -401,39 +409,21 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host, chosen.step),
       style: persona.style,
       lightBlock: persona.settings.light.block,
-      homeLightStale: () => memory.markHomeLightStale(),
-      noFreeCellKept: (chests) => memory.noFreeCellKept(chests),
+      ...memoryContext(memory),
       signLines: async (input, signal) => {
         try { return await options.mind.signLines({ ...input, persona }, signal); } catch { return []; }
       },
-      remember: (place) => memory.learnPlace(place),
-      ownHouse: () => memory.houseToImprove(),
-      ownHouses: () => ownHousesOf(memory.places, memory.home),
-      home: () => memory.home,
-      setHome: (home) => memory.setHome(home),
-      farms: memory.farms,
-      nearMinutes: (farm) => memory.nearMinutes(farm),
-      rememberFarm: (farm) => memory.learnFarm(farm),
+      mayBeSaid: (say, signal) => options.mind.mayBeSaid(persona, say, signal),
       pen: () => this.penOf(pick),
-      pens: () => memory.pens,
-      herds: () => herdsOf(memory),
       rememberPen: (kept) => this.rememberPen(pick, kept),
       penCensus: () => censusNow(memory, runtime, options.log, this.penOf(pick)),
-      rememberAnimalUse: (use) => memory.learnAnimalUse(use),
-      animalUseNotes: () => memory.animalUses,
-      rememberShelter: (hole) => memory.rememberShelter(hole),
-      shelter: () => memory.shelter,
       soil: this.host.soil,
-      building: memory.building,
-      saveUnfinished: () => memory.memorizeUnfinishedHouse(),
-      saveBuilding: () => memory.memorizeUnfinishedHouse(),
-      places: () => memory.places,
-      areas: memory.areas,
       landSurvey: this.landSurvey,
-      claims: memory.claims,
       levelSites: work.levelSites,
+      burialRefusal: burialRefusalOf(work, persona, memory.home !== null),
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,
       // The same set, kept with the explore keys; absent once a step of this objective failed (a refused fetch walks), or
@@ -455,6 +445,9 @@ export class StepRunner {
       },
       heading: gain.heading,
       alive: gain.alive,
+      follows: this.host.options.follows,
+      // Kept on the objective: its next work call may offer to ask another to keep items (spec 2026-12-23-collab-s2a-chests D11).
+      foundRoom: (found) => { work.noRoom = !found; },
       ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),
       // Only an order is narrated (owner, 2026-10-02); its own goals show in the monitor.
       // `true`: a stop told at once; `{ now: true }`: a fact that asks something of a player (the narration words each).
@@ -473,7 +466,8 @@ export class StepRunner {
   async recordStep(work: Work, decision: StepDecision, run: StepRun, snapshot: BotSnapshot): Promise<StepRecord | null> {
     const { options, memory } = this.host;
     const { label, result, started, stalled } = run;
-    this.orderStock.noteStepEnd(this.host.relations, options.persona, work, decision.step, run, snapshot, this.starts.get(run)?.stockMark ?? this.orderStock.mark);
+    this.orderStock.noteStepEnd(this.host.relations, options.persona, work, decision.step, { ...run, careFree: this.cares.get(result)?.free }, snapshot, this.starts.get(run)?.stockMark ?? this.orderStock.mark);
+    if (decision.step.skill === "farm") this.host.village?.tellIfPlotsChanged();
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);
@@ -506,8 +500,10 @@ export class StepRunner {
     if (result.status === "done" && !this.tradeHintWords.has(result)) releaseWanted(work, decision.step, result);
     if (result.status === "done" && result.built === true) work.built = true;
     record = this.withBagNotes(record, { work, step: decision.step, snapshot, room, position, billed });
-    // What is remembered of a failure is the step's own detail: a remembered failure never names who was near.
+    // What is remembered of a failure is the step's own detail: a remembered failure never names who was near, nor a sign to hang now.
     const remembered = record.detail;
+    const hang = room === null ? null : this.visits.signToHang(memory.home, snapshot, room.inventory, this.host.relations?.trades.owed() ?? []);
+    if (hang !== null) record = { ...record, detail: `${record.detail}; ${hang}` };
     const hint = this.tradeHintWords.get(result);
     if (hint !== undefined) record = { ...record, hint };
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
@@ -534,7 +530,7 @@ export class StepRunner {
     // A player in a build's cell leaves on their own, which changes nothing the memory watches (owner 2026-12-11).
     const playerInCell = stalled === null && result.status === "failed" && result.reason === "player_in_cell";
     // A refusal of consent or of a give outside a trade is no failed step either: nothing about the world would change it.
-    if (record.outcome === "failed" && !restarted && !playerInCell && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) {
+    if (record.outcome === "failed" && !restarted && !playerInCell && !(result.status === "failed" && result.mend === true) && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) {
       const nightRule = SKILL_TRAITS[decision.step.skill].answersNight === true;
       this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), remembered, carried, position, { inWindow: failureWindowOf(run.after, nightRule), nightRule });
     }
@@ -572,10 +568,14 @@ export class StepRunner {
     const { memory } = this.host;
     // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
     const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: start.dimension });
-    const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
+    const noFreeCell = memory.home !== null && home !== null && memory.noFreeCellKept() ? noFreeCellOf(memory.home, home.chests) : undefined;
     const store = storeHintFor({ inventory: room.inventory, chestItem: start.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) });
-    const mayDrop = (item: string) => this.orderStock.refusalOf(work, { skill: "drop_item", items: [{ item }] }, room.inventory, this.consentFacts(work)) === null;
-    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop);
+    // A drop that makes room keeps the score's share for a member too: its full share is for what it asks for.
+    const facts = this.consentFacts(work);
+    const mayDrop = (item: string) => this.orderStock.refusalOf(work, { skill: "drop_item", items: [{ item }] }, room.inventory, facts, { memberShare: false }) === null;
+    const housemate = work.objective.requester !== null && isMemberBot(work.objective.requester, facts);
+    const shared = usableWarehouse(this.host.villageMove?.warehouse, memory.areas, start.dimension) !== null;
+    return junkHint(room, new Set([...this.neededFor(room, work), ...spared]), store, mayDrop, housemate, shared);
   }
 
   /** What mining `block` gives is wanted too (game data): the fresh loot is not buried to make room (run 15 N5). */
@@ -585,7 +585,9 @@ export class StepRunner {
       if (!work.wanted.has(item)) work.wanted.set(item, 1);
     };
     oneEach(block);
-    for (const drop of (await this.host.options.runtime.blockDrops([block]).catch(() => ({})))[block] ?? []) oneEach(drop);
+    const drops: readonly string[] = (await this.host.options.runtime.blockDrops([block]).catch((): Readonly<Record<string, readonly string[]>> => ({})))[block] ?? [];
+    work.mined.set(block, drops);
+    for (const drop of drops) oneEach(drop);
   }
 
   /** The carried items its work needs ({@link reservedKinds}; the owed ones are added where they are spent). */

@@ -1,16 +1,19 @@
 // Tests of level_area over a zone bigger than one leveling tile: the tiles, one tile a step, the zone held while it works.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import { stepSchema } from "../actions.ts";
 import { BodyDown } from "../body-down.ts";
 import { levelTiles, type Zone } from "../building/terrain.ts";
 import { ownGroundWay } from "../land/own-ground-way.ts";
+import { landOutOfReach } from "../land/plots.ts";
 import type { KnownFarm, KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace, StepRecord } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { loopVerdict, type LoopState } from "../step-loop-rules.ts";
 import { FakeRuntime } from "../testing.ts";
+import { villageLand } from "../village/land.ts";
 import { levelBlockers, levelZone, type LevelCounts } from "./level-zone.ts";
 import { applyBuilds, builds, contextFor, levelingWorld, refusedBuild } from "./skill-fixtures.test.ts";
 
@@ -109,6 +112,16 @@ test("level_area refuses a zone another owner's area reaches into before any til
   assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 \"Steve's garden\" (owned by Steve): choose another zone clear of it" });
   const asked = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], requester: "Tom" }));
   assert.deepEqual(asked, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 \"Steve's garden\" (owned by Steve): choose another zone clear of it, or give the order up saying why: Tom hears your reason" }, "the asker is named when there is one (plan 2026-12-10-order-completion T5a)");
+  assert.deepEqual(builds(runtime), []);
+});
+
+test("level_area refuses a zone over a member's community farm plot: it is not the bot's to level (move-in Task 7)", async () => {
+  const runtime = levelingWorld();
+  runtime.world.set("-10,64,-10", "dirt");
+  runtime.areas = [{ regionId: 9, label: "Theo's farm", owner: "Theo", min: { x: 12, y: 59, z: 12 }, max: { x: 24, y: 73, z: 24 }, plot: { kind: "farm", centre: { x: 18, y: 63, z: 18 } }, landId: 9, dimension: "overworld", village: true }];
+  const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], self: "Ayla" }));
+  assert.equal(result.status, "failed", detailOf(result) ?? "no detail");
+  assert.match(detailOf(result) ?? "", /overlaps protected area #9 "Theo's farm" \(owned by "Theo"\)/u);
   assert.deepEqual(builds(runtime), []);
 });
 
@@ -534,6 +547,24 @@ test("level_area's refusal keeps another owner's overlap free of words", async (
   assert.deepEqual(await runStep(AROUND_TOM, ownContext(others, { areas: [] })), { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #900 \"Steve's garden\" (owned by Steve): choose another zone clear of it" });
 });
 
+// What the code does now, no spec decides it: the refusal's words read the bot's own plots (`ownPlots`), the pen step the
+// village land (`villageLand`). Theo's village pen plot (x 59..73) is on the land of the bot's home, 49 blocks from its
+// own home plot (x -10..10): one more than the 48 a land is worked from.
+test("level_area's refusal, standing on a member's village pen plot on the bot's land: the village land is in reach, the own plots are not, and no pen is named; a zone over that plot is refused as the member's with no words of own ground (the join of main's own-ground words and the collaboration track's village land)", async () => {
+  const runtime = ownGround();
+  const home = runtime.areas.find((area) => area.plot?.kind === "home")!;
+  const centre: Position = { x: 66, y: 64, z: 0 };
+  runtime.areas.push({ regionId: 950, label: "Theo's pen", owner: "Theo", ...plotBox("pen", centre), plot: { kind: "pen", centre }, landId: home.regionId, dimension: "overworld", village: true });
+  const overPen = stepSchema.parse({ skill: "level_area", x1: 62, z1: -2, x2: 70, z2: 2, y: 64 });
+  assert.deepEqual(await runStep(overPen, ownContext(runtime, { areas: [] })), { status: "failed", detail: `9x5 (x 62..70, z -2..2) at y 64 overlaps protected area #950 "Theo's pen" (owned by "Theo"): choose another zone clear of it` });
+  // The control: from beside its own home plot both kinds are named.
+  assert.ok(detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] })))?.endsWith(BOTH_WORDS));
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 66.5, y: 64, z: 0.5 } };
+  assert.equal(landOutOfReach(villageLand(runtime.areas, OWN, "overworld", DOOR), runtime.snapshot, ""), null, "the land the pen step reads is in reach");
+  const detail = detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] }))) ?? "";
+  assert.ok(detail.endsWith(`"your house" (yours: leveling would dig it up): ${OWN_BUILD}${FARM_WORDS}`), detail);
+});
+
 /** The words a zone over the bot's own build gets (plan 2026-12-28-fix-shared-homes T6, spec D5). */
 const OWN_BUILD = "your own build stays as it is, and any zone over it is refused, a bigger one too; level only ground clear of it";
 
@@ -541,7 +572,9 @@ for (const [why, zone] of [
   ["an 11 by 11 zone", { x1: -5, z1: -5, x2: 5, z2: 5 }],
   ["a 51 by 51 zone, tiled", { x1: -25, z1: -25, x2: 25, z2: 25 }],
 ] as const) test(`levelling over the own house says it stays: ${why} (plan 2026-12-28-fix-shared-homes T6)`, async () => {
-  const detail = detailOf(await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), ownContext(ownGround(), { areas: [] }))) ?? "";
+  const result = await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), ownContext(ownGround(), { areas: [] }));
+  assert.equal(result.status, "failed");
+  const detail = detailOf(result) ?? "";
   assert.match(detail, /overlaps protected area #\d+ "your house" \(yours: leveling would dig it up\): /u);
   assert.ok(detail.includes(`: ${OWN_BUILD}`), detail);
   assert.ok(detail.endsWith(BOTH_WORDS), detail);

@@ -1,11 +1,11 @@
 // Making one of its own houses the home (set_home): the house it stands in, else the nearest door within reach.
 import { SET_HOME_RANGE } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { boxOfHouse } from "../building/house-facts.ts";
 import { ownDoorKey } from "../memory-places.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { boxOfHouse } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
 import { placeText } from "#src/world/place-text.js";
 
@@ -61,6 +61,11 @@ export function ownHousesOf(places: readonly KnownPlace[], home: HomeRecord | nu
   return [...byDoor.values(), ...homeHouse];
 }
 
+/** A home given up stays a place of its own, as improved so far (its record held the latest state; its older notes did not). */
+export function rememberFormerHome(context: Pick<SkillContext, "remember">, previous: HomeRecord): void {
+  context.remember?.({ name: previous.name, detail: `door ${previous.door.x} ${previous.door.y} ${previous.door.z} facing ${previous.facing}`, own: true, house: { ...previous.house, dimension: previous.dimension } });
+}
+
 /**
  * Makes the house of its own it stands in its home, else the nearest one whose door is within {@link SET_HOME_RANGE}
  * blocks, in this dimension. The home is then the house `improve_house` works on first and the one the places list names.
@@ -82,10 +87,9 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
   const dimension = place.house.dimension ?? snapshot.dimension;
   const previous = context.home?.() ?? null;
   if (!isHomeHouse(previous, door, dimension)) {
-    // The old home becomes a place again, as improved so far (its record held the latest state; its older notes did not).
-    if (previous !== null) context.remember?.({ name: previous.name, detail: `door ${previous.door.x} ${previous.door.y} ${previous.door.z} facing ${previous.facing}`, own: true, house: { ...previous.house, dimension: previous.dimension } });
+    if (previous !== null) rememberFormerHome(context, previous);
     const { min, max } = boxOfHouse(place.house);
-    context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension } });
+    context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension }, ...(previous?.moved === true && { moved: true }) });
   }
   return { status: "done", detail: `this is your home now: ${place.name}, door ${placeText(door)}` };
 }

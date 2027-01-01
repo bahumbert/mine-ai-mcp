@@ -659,7 +659,7 @@ test("a chat stop that throws on the only bot still calls the listener in and th
   await h.clock.advance(POLL_MS);
   const stop = h.fixture.children.stop.bind(h.fixture.children);
   h.fixture.children.stop = async (name, options) => {
-    if (name === "brain-brea") throw new Error("brain would not end");
+    if (name === "host-brea") throw new Error("host would not end");
     return await stop(name, options);
   };
   h.host(0).hear("Tom", "chat", "!bot stop brea");
@@ -667,7 +667,7 @@ test("a chat stop that throws on the only bot still calls the listener in and th
   assert.equal(h.processes.length, 1, "the bot is stuck stopping and no longer a host: the listener is called in");
   h.processes[0]!.send({ kind: "joined" });
   await h.clock.advance(500);
-  assert.deepEqual(listenerWhispers(h.processes[0]!).map((whisper) => [whisper.to, whisper.message]), [["Tom", "Could not stop Brea: brain would not end"]]);
+  assert.deepEqual(listenerWhispers(h.processes[0]!).map((whisper) => [whisper.to, whisper.message]), [["Tom", "Could not stop Brea: host would not end"]]);
   assert.doesNotMatch(h.commandSays()[0]!, /answer failed/u);
 });
 

@@ -1,0 +1,51 @@
+template: ../../templates/hostile-night.yaml
+name: wall-gate-zombie
+tags: [acceptance, exclusive]
+description: >-
+  A shut fence gate in a 2-high ring keeps a chasing zombie out: the same scene as the control wall-gate-open-zombie with
+  its gate shut (the cell above it left open, as D3's gate column), facing outward (south). The Actor has no runtime
+  reflexes; a zombie is summoned south of the gate, and the Actor hurts it at the summon and every 100 server ticks. Over
+  600 server ticks its feet never enter the ring's interior (x and z in [-3, 4)) and it ends within 6 blocks of the
+  Actor (at the gate). Expected outcome: outside. A red here is a finding (D3: a shut gate is not a barrier to a zombie);
+  the scenario is not changed to pass.
+
+geometry:
+  # The floor, then the same closed ring as wall-ring-zombie; the south side gets its gate in the next setup lines.
+  - fill: { block: stone, from: [-10, -60, -10], to: [10, -60, 10] }
+  - fill: { block: cobblestone, from: [-4, -59, -4], to: [4, -58, -4] }
+  - fill: { block: cobblestone, from: [-4, -59, 4], to: [4, -58, 4] }
+  - fill: { block: cobblestone, from: [-4, -59, -3], to: [-4, -58, 3] }
+  - fill: { block: cobblestone, from: [4, -59, -3], to: [4, -58, 3] }
+
+setup:
+  # A scenario's setup replaces the template's: keep its difficulty.
+  - "difficulty normal"
+  # The gate column at x 0 on the south side: the gate shut at y -59, the cell above it air.
+  - "setblock 0 -58 4 air"
+  - "setblock 0 -59 4 oak_fence_gate[facing=south,open=false]"
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+
+client:
+  command: bun
+  cwd: ../..
+  # --without-runtime: the reflexes would move the Actor away from the zombie; the zombie test needs the bot where it stands.
+  args: [client-host.ts, drivers/wall-zombie.ts, --without-runtime]
+
+params:
+  summonAt: [0.5, -59, 7.5]
+  serverTicks: 600
+  interiorFrom: [-3, -59, -3]
+  interiorTo: [4, -59, 4]
+  provokeEveryTicks: 100
+  chaseWithin: 6
+  expect: outside
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

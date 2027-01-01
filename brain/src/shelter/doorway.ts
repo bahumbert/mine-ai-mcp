@@ -7,6 +7,7 @@ import { carriesFamily } from "../inventory-room.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
+import { mayFinishStandingHome } from "../skills/small-home-build.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { isHomeHouse, markHomeHung } from "../skills/set-home.ts";
 import type { SkillContext } from "../skills.ts";
@@ -18,7 +19,7 @@ import type { ShelterAct } from "./resume.ts";
 type SmallHome = NonNullable<KnownPlace["house"]>;
 
 /** The steps that cannot walk: they never open the doorway. */
-const STAYS_PUT: ReadonlySet<SkillName> = new Set<SkillName>(["eat", "equip", "wait", "combat_stance", "list_houses", "set_home", "release_area", "abandon_house", "call_off_fight"]);
+const STAYS_PUT: ReadonlySet<SkillName> = new Set<SkillName>(["eat", "equip", "wait", "combat_stance", "list_houses", "set_home", "release_area", "abandon_house", "call_off_fight", "ask_chest", "ask_help"]);
 /** Outside by day, any walking step opens the doorway this close to its door (estimate). */
 const HOME_DOORWAY_RANGE = 16;
 /** A doorway cell this far from her eyes is dug with no walk: under the raw dig's 4.5-block reach (`raw-action.ts`). */
@@ -41,11 +42,12 @@ async function usesHome(context: SkillContext, step: Step, snapshot: BotSnapshot
   const isHome = isHomeOf(context, house);
   const onColumn = (x: number, z: number) => [...layout.room, ...layout.doorway, ...layout.walls].some((cell) => cell.x === x && cell.z === z);
   switch (step.skill) {
-    case "store_items": return isHome;
+    case "store_items": return isHome && step.to !== "warehouse";
     case "go_to": return onColumn(step.x, step.z);
     case "build":
       if (step.structure !== "house") return false;
       // As `standingSmallHome` picks the house a build step is at.
+      if (!mayFinishStandingHome(context, step)) return false;
       if (step.x !== undefined && step.z !== undefined) return onColumn(step.x, step.z);
       return step.template === house.template && distanceBetween(house.door, snapshot.position) <= RESUME_RANGE;
     case "improve_house": {

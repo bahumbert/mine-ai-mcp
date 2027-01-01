@@ -1,10 +1,11 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import { offeredActivity, parseActivity } from "./activities.ts";
-import { namesWord } from "./chat-addressing.ts";
+import { callsHer, mayBeHers, namesWord, saidToAnother } from "./chat-addressing.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { carriesTrade, type ChatReply } from "./chat-reply.ts";
 import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
+import { unreadableLeave } from "./relations/chest-chat-lines.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
 import { otherPartner } from "./relations/prompts.ts";
 
@@ -56,6 +57,30 @@ export class MessageTypeHold {
 export function remarkSaidAsTalk(input: ChatInput, reply: ChatReply, held: MessageType | null): ChatReply {
   if (held !== null || reply.type !== "remark" || (reply.route !== "act" && reply.route !== "later") || carriesTrade(input, reply)) return reply;
   return { ...reply, route: "talk", request: "" };
+}
+
+/** A "lend" or "lent" count no one can read goes back once, to be asked in words; read so again, it gives no leave at all. */
+export class LeaveCountHold {
+  private told = false;
+
+  /** Throws {@link SendBack} the first time the reply holds such a count. */
+  check(input: ChatInput, reply: ChatReply): void {
+    // No "lent" count of a line said to another is applied (`countedAnswers`), so none is asked about.
+    const unread = this.told ? null : unreadableLeave(input, saidToAnother(input) ? { lend: reply.lend } : reply);
+    if (unread === null) return;
+    this.told = true;
+    throw new SendBack(unread, "leave-count");
+  }
+}
+
+/** What the checks of one line's replies hold from one reply to the next, a reply sent back being read again. */
+export function chatHolds(input: ChatInput) {
+  return {
+    listenerHold: new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) }),
+    typeHold: new MessageTypeHold(),
+    requestHold: new RequestHold(input),
+    countHold: new LeaveCountHold(),
+  };
 }
 
 /** What a yes to the speaker's order goes back with when the mood roll turned their orders down (plan 2026-12-25-vg1-talk T7). */
@@ -128,14 +153,46 @@ function faultySwap(reply: { readonly work: string; readonly request: string; re
   return partner === null || partner.here ? null : `your "trade" is "with" ${JSON.stringify(partner.name)}, but no player of that name is here: write the name of the player you swap with as the game spells it, or answer "talk" and ask who they mean`;
 }
 
+/** Throws {@link SendBack} when a reply takes an order on without starting it ("act") or without saying what it is. */
+export function checkTakenOn(reply: { readonly route: Route; readonly request: string; readonly starts_now?: boolean | undefined }, canWait: boolean): void {
+  // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
+  // though the rule says so). The model judges its own line, in the language it wrote it.
+  if (reply.route === "act" && reply.starts_now === false) {
+    throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
+  }
+  if ((reply.route === "act" || reply.route === "later") && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
+}
+
+/** What a "yes" to `fields` is told when the roll turned the speaker's requests down. */
+function askTurnedDownText(fields: readonly ("lend" | "help")[], speaker: string): string {
+  const said = fields.map((field) => `"${field}": "yes"`).join(" and ");
+  const instead = fields.map((field) => `"${field}": "no"`).join(" and ");
+  return `${said} ${fields.length === 1 ? "is" : "are"} not open to you: you don't feel like doing what ${speaker} asks right now; answer ${instead}, and "say" turns it down in your own words`;
+}
+
 /**
  * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line, and
  * the reply after one stands as written. A trade is no order: the trade path decides it.
  */
 export class RequestHold {
-  private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
+  private readonly sent = new Set<"turned down" | "ask turned down" | "at the cap" | "faulty swap">();
 
   constructor(private readonly input: ChatInput) {}
+
+  /**
+   * True when the reply still says "yes" to lend or to help after being told the roll turned the speaker down: the
+   * caller reads each yes as a no and says nothing. Throws {@link SendBack} the first time, once for both fields.
+   * "stop" is always open, and so is a "lend" that gives the speaker their own goods back.
+   */
+  checkAsk(answers: Pick<ChatDecision, "lend" | "help">): boolean {
+    const { relations, message, chest } = this.input;
+    if (relations?.refuses !== true) return false;
+    const yes = (["lend", "help"] as const).filter((field) => answers[field] === "yes" && !(field === "lend" && chest?.asked?.back === true));
+    if (yes.length === 0) return false;
+    if (this.sent.has("ask turned down")) return true;
+    this.sent.add("ask turned down");
+    throw new SendBack(askTurnedDownText(yes, message.username), "ask-turned-down");
+  }
 
   /**
    * True when the reply still takes on a request the roll turned down (`ChatInput.orderRefusal`) after being told so: its

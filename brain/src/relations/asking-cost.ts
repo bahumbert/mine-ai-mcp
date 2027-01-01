@@ -70,12 +70,13 @@ export function stockShare(before: Stacks, gained: (item: string) => number, ite
 
 /**
  * The character gave stock to `partner`: the cost by `share` of the stock it gave (0..1), `what` named in the journal.
- * A gift with a `tradeId` is charged once: a second charge of the same trade returns 0 and writes nothing.
+ * A gift with a `tradeId` is charged once: a second charge of the same trade returns 0 and writes nothing. `ledger`: the
+ * words the journal row says in place of "you gave <what>" (a loan's takes: "you lent ...").
  */
-export function stockGiven(deps: AskingCostDeps, partner: string, share: number, what: string, tradeId?: string): number {
+export function stockGiven(deps: AskingCostDeps, partner: string, share: number, what: string, tradeId?: string, ledger?: string): number {
   if (tradeId !== undefined) {
     if (deps.chargedTrades.has(tradeId)) return 0;
     deps.chargedTrades.add(tradeId);
   }
-  return charge(deps, partner, { kind: "stock_given", share, why: `you gave ${what}`, ...(tradeId !== undefined && { tradeId }) });
+  return charge(deps, partner, { kind: "stock_given", share, why: ledger ?? `you gave ${what}`, ...(tradeId !== undefined && { tradeId }) });
 }

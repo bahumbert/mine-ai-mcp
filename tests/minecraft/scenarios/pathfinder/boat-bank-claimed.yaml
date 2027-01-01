@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+
+name: boat-bank-claimed
+tags: [regression]
+description: >-
+  Plan 2026-12-23-collab-s2a-chests Task 3b: a boat crossing whose bank step would dig into another owner's claim. The
+  sea is three deep and the far bank is two blocks above the water; Theo's standing sign stands on the top block of the
+  column the boat meets, his door one column to the side. The crossing must not dig the sign, the block under it or the
+  bank beside them: it fails (or stops) and its detail names Theo.
+
+reset:
+  - "fill 40 -58 -4 46 -54 4 air"
+
+geometry:
+  # The sea from the bot's shore (x 0) to x 40, water level with the flat floor's grass; the far bank two blocks above it.
+  - fill: { block: water, from: [ 1, -63, -40 ], to: [ 40, -61, 40 ] }
+  - fill: { block: dirt, from: [ 41, -63, -40 ], to: [ 60, -59, 40 ] }
+
+setup:
+  - >-
+    setblock 41 -58 0 oak_sign[rotation=0]{front_text:{messages:['"Theo"','""','""','""']}}
+  - "setblock 41 -58 1 oak_door[facing=west,half=lower]"
+  - "setblock 41 -57 1 oak_door[facing=west,half=upper]"
+
+players:
+  - name: Actor
+    pos: [ 0.5, -60, 0.5 ]
+    inventory:
+      - item: oak_boat
+        count: 1
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+
+params:
+  steps:
+    - { check: signLines, at: { x: 41, y: -58, z: 0 }, front: [Theo, "", "", ""] }
+    - { check: claim, sign: { x: 41, y: -58, z: 0 }, owner: Theo, kind: area, min: { x: 32, y: -67, z: -9 }, max: { x: 50, y: -49, z: 9 } }
+    - call: navigate
+      input: { x: 55, y: -58, z: 0, range: 2 }
+      expect:
+        anyOf:
+          - { status: failed, errorContains: '"Theo"' }
+          - { status: partial, errorContains: '"Theo"' }
+    - { check: signLines, at: { x: 41, y: -58, z: 0 }, front: [Theo, "", "", ""] }
+
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion }
+    - { kind: blockAt, block: oak_sign, pos: [ 41, -58, 0 ] }
+    - { kind: blockAt, block: dirt, pos: [ 41, -59, 0 ] }

@@ -14,6 +14,7 @@ import type { Position } from "../runtime-client.ts";
  * row outside it: `floor((size + 1) / 2) + 1` from the middle), level = middle.y, options `{ below: 1 }`. home: the
  * columns every offered house covers from a door at `centre` ({@link normalHouseFootprint}; `size` says nothing of a
  * house), level = the door's row, options `{ below: 1 }` as the house's site preparation.
+ * warehouse: levelled flat like a pen (no water, no soil test; collaboration S3 Task 1 gives it the pen's shape).
  */
 export function buildLevel(kind: PlotKind, centre: Position, size: number, isSoil?: (name: string, tags: readonly string[]) => boolean): {
   readonly zone: Zone;

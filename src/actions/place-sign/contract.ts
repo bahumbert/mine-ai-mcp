@@ -21,6 +21,7 @@ export const placeSignInputSchema = z.strictObject({
   lines: z.array(line).min(1).max(4).describe("One to four front lines, each at most 45 characters without line breaks."),
   sign_item: z.string().min(1).optional().describe("Carried registry item in the sign family; otherwise the first carried sign."),
   fill_blank: z.boolean().default(false).describe("Fill an existing sign only when its front and back are both known blank; no sign item is needed."),
+  claim_free: z.literal(true).optional().describe("Claim a standing sign whose first line is empty: write your name on line 1 and your lines over its front, and claim a village home of another member. Exclusive with sign_item and fill_blank."),
 });
 export type PlaceSignRequest = z.output<typeof placeSignInputSchema>;
 
@@ -33,7 +34,10 @@ export function normalizeLines(lines: readonly string[]): SignLines {
 export function parsePlaceSignRequest(input: unknown): PlaceSignRequest {
   const lines = placeSignInputSchema.shape.lines.safeParse((input as { lines?: unknown } | null)?.lines);
   if (!lines.success) throw new Error(placeSignOutcomes.lines);
-  return placeSignInputSchema.parse(input);
+  const request = placeSignInputSchema.parse(input);
+  if (request.claim_free === true && (request.sign_item !== undefined || request.fill_blank)) throw new Error(placeSignOutcomes.claimExclusive);
+  if (request.claim_free === true && request.lines[0]!.trim() === "") throw new Error(placeSignOutcomes.claimName);
+  return request;
 }
 
 export const placeSignResultSchema = actionResultSchema({
@@ -47,9 +51,13 @@ export const placeSignAnnotations = { destructiveHint: true, idempotentHint: fal
 export const placeSignOutcomes = {
   noItem: "[PLACE_SIGN_NO_SIGN_ITEM] No requested carried sign is available; obtain one of the listed family members.",
   taken: (block: string) => `[PLACE_SIGN_CELL_TAKEN] The cell holds ${block}; choose another cell. Existing signs are never overwritten.`,
+  claimTaken: "[PLACE_SIGN_CELL_TAKEN] This sign's first line already names someone, so the house is claimed; read the sign, then pick another house.",
   noSupport: "[PLACE_SIGN_NO_SUPPORT] No full supporting face or unique sign block is available; choose a supported cell and sign item.",
   lines: "[PLACE_SIGN_LINES] Provide one to four lines, each at most 45 characters without CR or LF, then try again.",
   unloaded: "[PLACE_SIGN_UNLOADED] The target cell is not loaded; move closer and try again.",
+  claimExclusive: "[PLACE_SIGN_CLAIM_EXCLUSIVE] claim_free cannot be combined with sign_item or fill_blank; send claim_free alone with the lines that name you.",
+  claimName: "[PLACE_SIGN_CLAIM_NAME] claim_free needs a non-empty first line (your name); send it, then try again.",
+  claimNoSign: "[PLACE_SIGN_NO_STANDING_SIGN] claim_free needs a standing sign at the cell; read the cell, then try again.",
   unknown: "[PLACE_SIGN_TEXT_UNKNOWN] The sign's front or back text is not known; move closer and read the sign before filling it.",
   noEditor: "[PLACE_SIGN_NO_EDITOR] The server did not open the editor after the one click; read the sign before deciding whether to try again.",
   clickNotSent: (cause: string) => `[PLACE_SIGN_NO_EDITOR] The click was not sent: ${cause}. The sign was not touched; read it, then try again.`,

@@ -4,6 +4,7 @@ import { Vec3 } from "vec3";
 import { isAir } from "../../world/block-classification.js";
 import type { FakeBot } from "./fake-bot.js";
 import type { FakeServer } from "./fake-server.js";
+import { blocksLosingSupport } from "./fake-server-support-loss.js";
 import type { FakeWorld } from "./fake-world.js";
 
 /** The cells' current states as one `multi_block_change` per chunk. 1.21.4 (`usesMultiblockSingleLong`, `blocks.js:369-372`): each record is one number, `stateId << 12 | x << 8 | z << 4 | y`, with section-local x, y, z. */
@@ -65,11 +66,25 @@ export function attachServerDigging(bot: FakeBot, server: FakeServer, world: Fak
     world.setCell(position, "air");
     // Protocol positions have coordinates without Vec3 methods (occupied-fire-dig, 2026-11-17).
     bot._client.emit("block_change", { location: { x: position.x, y: position.y, z: position.z }, type: 0 });
+    takeDown(position);
   };
   server.onTick(answer);
+  // The blocks that rested on the dug cell go in the server's answer to the finish (contract check `support-lost`).
+  const takeDown = (dug: Vec3): void => {
+    for (const { cells, drop } of blocksLosingSupport(world, dug)) {
+      for (const cell of cells) world.setCell(cell, "air");
+      sendCellStates(bot, world, [...cells]);
+      spawn({ name: "item", position: drop.position, item: { name: drop.item, count: 1 } });
+    }
+  };
   server.onPacket("block_dig", data => {
-    if (!bot._startServerDig) return;
     const packet = data as { status: number; location: Vec3 };
+    if (!bot._startServerDig) {
+      // A dig timed by the client's own clock: the cell turns to air there, the server's part is what rested on it.
+      const { x, y, z } = packet.location;
+      if (packet.status === 2) server.answer(() => takeDown(new Vec3(x, y, z)));
+      return;
+    }
     if (packet.status === 0) {
       const block = world.blockAt(packet.location);
       pending = undefined;

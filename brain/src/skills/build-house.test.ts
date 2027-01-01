@@ -19,9 +19,12 @@ import { plotBox } from "../../../src/world/plots.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../../src/survival/policy/contract.ts";
 import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
+import type { HaulNote } from "../village/notes.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
 import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild, repeatedStep } from "./skill-fixtures.test.ts";
 import { detailOf, refill } from "./unfinished-note-fixtures.test.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
+import { WAREHOUSE_TEMPLATES } from "../village/build-as-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
 const TEMPORARY_HOUSE: KnownPlace = {
@@ -438,7 +441,7 @@ const OVERLAP_NAMED_CASES = [
   {
     name: "another player's plot",
     land: { home: { x: 15, y: 64, z: 2 }, owner: "Tom" },
-    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #1 \"home\" (owned by Tom); the nearest site clear of them has its door 7 blocks west, at x=-6 y=64 z=2: build there with those coordinates, or ask whoever asked you",
+    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #1 \"home\" (owned by Tom); the nearest site clear of them and 60 free blocks from another's land has its door 67 blocks west, at x=-66 y=64 z=2: build there with those coordinates, or ask whoever asked you",
   },
   {
     name: "the bot's own farm",
@@ -1601,8 +1604,10 @@ test("the answer on her own house is today's text for every other overlap", asyn
   assert.ok(today(await askOverArea([area], [far]), "yours: leveling would dig it up"));
   const nether = { ...place, house: { ...place.house!, dimension: "minecraft:the_nether" } };
   assert.ok(today(await askOverArea([area], [nether]), "yours: leveling would dig it up"));
-  // Another player's area over the same door.
-  assert.ok(today(await askOverArea([{ ...area, owner: "Tom" }], [place]), "owned by Tom"));
+  // Another player's home plot over the same door: the site named also keeps its distance from that land (collab-s1c D8).
+  const toms = await askOverArea([{ ...area, owner: "Tom" }], [place]);
+  // The site rule refuses the standing spot for Tom's land, so the refusal does not name it.
+  assert.equal(toms, `${siteOf(place.house!.door).replace(/ \(door at [^)]*\)/u, "")} (owned by Tom); the nearest site clear of them and 60 free blocks from another's land has its door 81 blocks west of this one's door, at x=-81 y=64 z=2: build there with those coordinates`);
   // Her house's area and another one over the same site.
   const both = await askOverArea([area, { ...area, regionId: 13, label: "Tom's garden", owner: "Tom" }], [place]);
   assert.ok(both.includes("#12 \"small medieval house\" (yours: leveling would dig it up); protected area #13 \"Tom's garden\" (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
@@ -1790,6 +1795,125 @@ test("a failed read of the chests of hers builds the house as it did before", as
   assert.deepEqual(builds(runtime), builds(baseline));
 });
 
+// A build "as" warehouse or free (plan collab-s3-warehouse T4): the field stays with the house wherever the build goes on.
+const AS_WAREHOUSE = { skill: "build", structure: "house", size: "small", as: "warehouse" } as const;
+
+// A warehouse is a village's (T5) and no member builds one yet. Ayla's home plot #1 touches the door (0 64 2) these
+// builds name, and Theo's touches hers.
+const NO_WAREHOUSE = { known: () => null, needs: () => [], stocked: () => {}, isMember: () => true, movingTo: () => null, dropped: () => {}, takeJob: () => null, endJob: () => {}, reserved: () => {}, built: () => {}, released: () => {}, offered: () => false };
+
+/** Ayla's village, in the store and in what she knows, and her part in its warehouse. */
+function inVillage(runtime: FakeRuntime) {
+  runtime.walkOnNavigate = true;
+  runtime.seedLand({ home: { x: 17, y: 64, z: 2 }, owner: "Ayla" });
+  runtime.areas.push(plotRow(50, "home", { x: 38, y: 64, z: 2 }, "Theo", { village: true }));
+  return { areas: [...runtime.areas], templates: WAREHOUSE_TEMPLATES, villageMove: { pendingMove: () => null, moveDone: () => {}, warehouse: NO_WAREHOUSE } };
+}
+
+/** Ayla's build of a medieval house asked by Tom, with a body that can write the claim sign. */
+function asBuildContext(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
+  runtime.blockTags = { ...runtime.blockTags, oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
+  return contextFor(runtime, { style: "medieval", self: "Ayla", requester: "Tom", body: new Body(runtime, () => undefined, INSTANT_TYPING), signLines: async () => ["Stores"], ...inVillage(runtime), ...extra });
+}
+
+test("an ordered build \"as\" warehouse is the builder's: its note, its sign and the house remembered name the builder, not who asked", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const places: KnownPlace[] = [];
+  const noted: (UnfinishedHouse | null)[] = [];
+  const result = await runStep(AS_WAREHOUSE, asBuildContext(runtime, { building, saveUnfinished: () => noted.push(building.unfinished), remember: (place) => places.push(place) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual([noted[0]?.as, noted[0]?.owner], ["warehouse", "Ayla"]);
+  assert.equal((runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines as string[] | undefined)?.[0], "Ayla");
+  assert.equal(places.at(-1)?.house?.owner, "Ayla");
+});
+
+test("a build \"as\" warehouse refused for its blocks offers no small home, and its step parsed and run again keeps \"as\"", async () => {
+  // 30 dirt covers the starter, and no own home stands: an own house refused here ends with the starter step (the test above).
+  const runtime = dirtRuntime(30);
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const context = asBuildContext(runtime, { building });
+  const refused = failedDetail(await runStep({ ...AS_WAREHOUSE, x: 0, y: 64, z: 2 }, context));
+  assert.match(refused, /^missing /u);
+  assert.ok(!refused.includes(STARTER_LEAD), refused);
+  const again = stepSchema.parse(JSON.parse(buildStepIn(refused)!));
+  assert.deepEqual(again, { skill: "build", structure: "house", template: "medieval-small", x: 0, y: 64, z: 2, as: "warehouse" });
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const cut = failedDetail(await runStep(again, context));
+  assert.equal(building.unfinished?.as, "warehouse", cut);
+  const resume = stepSchema.parse(JSON.parse(buildStepIn(cut)!));
+  assert.equal(resume.skill === "build" && resume.as, "warehouse", cut);
+  // A resumed house that fails again has no first step's choices left to carry, yet its step still says what it is built as.
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  assert.match(failedDetail(await runStep(resume, context)), /"as":"warehouse"\} resumes it;.*resumed your unfinished/u);
+  const resumed = await runStep(resume, context);
+  assert.equal(resumed.status, "done", JSON.stringify(resumed));
+  assert.match(resumed.status === "done" ? resumed.detail : "", /resumed your unfinished small medieval house/u);
+});
+
+test("a build resumes an unfinished house of its template only when both are built as the same", async () => {
+  const rows = [
+    { noted: undefined, asked: "warehouse", resumes: false },
+    { noted: "warehouse", asked: undefined, resumes: false },
+    { noted: "free", asked: "warehouse", resumes: false },
+    { noted: "warehouse", asked: "warehouse", resumes: true },
+    { noted: "free", asked: "free", resumes: true },
+  ] as const;
+  for (const { noted, asked, resumes } of rows) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+    const building = { unfinished: { ...RESUMED_SITE, ...(noted !== undefined && { as: noted }) } as UnfinishedHouse };
+    const result = await runStep({ skill: "build", structure: "house", size: "small", ...(asked !== undefined && { as: asked }) }, contextFor(runtime, { style: "medieval", self: "Ayla", building, ...(asked === "warehouse" && inVillage(runtime)) }));
+    assert.equal(result.status, "done", `${noted} then ${asked}: ${JSON.stringify(result)}`);
+    assert.equal(/resumed your unfinished/u.test(result.status === "done" ? result.detail : ""), resumes, `${noted} then ${asked}: ${JSON.stringify(result)}`);
+  }
+});
+
+test("a build \"as\" is no house of a village move: beside without a move is taken, and its home record is not moved", async () => {
+  const alone = new FakeRuntime();
+  alone.snapshot = { ...alone.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const beside = stepSchema.parse({ skill: "build", size: "small", as: "warehouse", beside: "home 1", side: "south" });
+  const built = await runStep(beside, contextFor(alone, { style: "medieval", self: "Ayla", ...inVillage(alone) }));
+  assert.equal(built.status, "done", JSON.stringify(built));
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const places: KnownPlace[] = [];
+  const homes: HomeRecord[] = [];
+  const done: unknown[] = [];
+  const told: unknown[] = [];
+  // The partner's home door 21 blocks east: the home plot of a house here touches it, so a home built here is the move's.
+  const villageMove = { pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 2 }, partnerOnline: true, dimension: "minecraft:overworld" }), moveDone: (door: unknown) => done.push(door), warehouse: NO_WAREHOUSE };
+  const step = stepSchema.parse({ skill: "build", size: "small", as: "warehouse", x: 0, y: 64, z: 2 });
+  const signLines = async (input: unknown) => { told.push(input); return []; };
+  const result = await runStep(step, asBuildContext(runtime, { villageMove, signLines, remember: (place) => places.push(place), home: () => null, setHome: (home) => homes.push(home) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(told, [{ occasion: "claim", owner: "Ayla", what: `the shared warehouse of Ayla, "Theo"` }], "the sign is not told of the move");
+  assert.equal(places.at(-1)?.house?.forMove, undefined);
+  assert.deepEqual(homes.filter((home) => home.moved === true), []);
+  assert.deepEqual(done, []);
+});
+
+test("the move's house takes the home's place and the old house's door goes to the haul note", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const oldDoor = { x: 200, y: 64, z: 0 };
+  let home: HomeRecord | null = { name: "old house", door: oldDoor, facing: "south", dimension: "minecraft:overworld", min: oldDoor, max: oldDoor, house: { size: "small", style: "medieval", door: oldDoor, facing: "south", materials: {} } };
+  const hauls: HaulNote[] = [];
+  const villageMove = {
+    pendingMove: () => ({ partner: "Bruno", door: { x: 21, y: 64, z: 2 }, partnerOnline: true, dimension: "minecraft:overworld" }),
+    moveDone: () => {}, warehouse: NO_WAREHOUSE, haulNote: () => hauls.at(-1) ?? null, saveHaul: (note: HaulNote) => void hauls.push(note),
+  };
+  const step = stepSchema.parse({ skill: "build", size: "small", x: 0, y: 64, z: 2 });
+  runtime.walkOnNavigate = true;
+  runtime.blockTags = { ...runtime.blockTags, oak_sign: ["standing_signs"], oak_wall_sign: ["wall_signs"] };
+  const result = await runStep(step, contextFor(runtime, { style: "medieval", self: "Ayla", body: new Body(runtime, () => undefined, INSTANT_TYPING), signLines: async () => ["Home"], villageMove, home: () => home, setHome: (next) => { home = next; } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(home?.moved, true);
+  assert.deepEqual(hauls, [{ kind: "haul", oldDoor, carried: [], released: { doors: [], centres: [] } }]);
+});
+
 // The door of a temporary house is chosen again until it stands (D5). The fake planner crafts each wood's door from its
 // planks; the small medieval house's own door is oak, the small japanese one's is spruce.
 const WOODS = ["oak", "birch", "spruce"] as const;
@@ -1963,7 +2087,8 @@ test("a cancel during the final check's inventory read stops the build, keeps it
   // Every cell stands but a floor block: the stage it resumes at holds nothing, so the block is found by the final check's read.
   const first = builder(cancelled, "medieval", standingButItsDoor(cancelled, { materials: WALLS_OF_COBBLESTONE }));
   cancelled.world.set(DOOR_CELL, "oak_door");
-  cancelled.world.delete(cellOfStage(medievalPlan(WALLS_OF_COBBLESTONE), 0, "cobblestone"));
+  // A dug block leaves air: dirt left under a wall would be seen by nobody and count as built.
+  cancelled.world.set(cellOfStage(medievalPlan(WALLS_OF_COBBLESTONE), 0, "cobblestone"), "air");
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, { ...first.context, signal: controller.signal });
   assert.equal(aborted, true, "precondition: the cancel came with the final check's inventory read");
   assert.equal(result.status, "stopped", JSON.stringify(result));

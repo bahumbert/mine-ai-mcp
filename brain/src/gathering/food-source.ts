@@ -45,10 +45,11 @@ function rawAllowedNow(snapshot: BotSnapshot): boolean {
 /**
  * Every food source the bot knows, the carried ones first, then nearest first. A part that fails to read gives none of its kind;
  * the list of foods failing rejects (every part needs it), so the caller says so and asks again later. An aborted read gives none.
+ * `self` (null: none) is the bot whose other owners' chests are no source (`chestsHolding`).
  */
-export async function foodSources(runtime: BotRuntime, snapshot: BotSnapshot, signal: AbortSignal): Promise<readonly FoodSource[]> {
+export async function foodSources(runtime: BotRuntime, self: string | null, snapshot: BotSnapshot, signal: AbortSignal): Promise<readonly FoodSource[]> {
   const foods = await runtime.foods();
-  const [chests, living] = await Promise.all([chestSources(runtime, snapshot, foods).catch(() => []), livingSources(runtime, snapshot, foods).catch(() => [])]);
+  const [chests, living] = await Promise.all([chestSources(runtime, self, snapshot, foods).catch(() => []), livingSources(runtime, snapshot, foods).catch(() => [])]);
   if (signal.aborted) return [];
   return [...carriedSources(snapshot), ...chests, ...living]
     .sort((a, b) => Number(b.kind === "carried") - Number(a.kind === "carried") || a.distance - b.distance);
@@ -60,8 +61,8 @@ function carriedSources(snapshot: BotSnapshot): FoodSource[] {
 }
 
 /** One source per food the known chests within the chest range hold: the nearest chest's place, what all of them hold. */
-async function chestSources(runtime: BotRuntime, snapshot: BotSnapshot, foods: readonly Food[]): Promise<FoodSource[]> {
-  const rows = (await chestsHolding(runtime, foods.map(({ name }) => name), snapshot.position, snapshot.dimension)).filter((row) => row.distance <= CHEST_FETCH_RANGE);
+async function chestSources(runtime: BotRuntime, self: string | null, snapshot: BotSnapshot, foods: readonly Food[]): Promise<FoodSource[]> {
+  const rows = (await chestsHolding(runtime, self, foods.map(({ name }) => name), snapshot.position, snapshot.dimension)).filter((row) => row.distance <= CHEST_FETCH_RANGE);
   const byItem = new Map<string, HeldStock[]>();
   for (const row of rows) byItem.set(row.item, [...(byItem.get(row.item) ?? []), row]);
   return [...byItem].map(([item, stock]) => {

@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
+import { grantSql } from "../bot-data-sql.ts";
 import { orderRefusalNote } from "../chat-reply-checks.ts";
 import { FakeRuntime, movedClocks, scriptedMind, testPersona, until, untrustingPersona } from "../testing.ts";
 import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { OrderStock } from "../agent/order-stock.ts";
-import { newWork } from "../agent/work.ts";
+import { newWork, type StepRun } from "../agent/work.ts";
+import { chargeStock } from "../agent/stock-charge.ts";
+import type { Step } from "../actions.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { AgentRelations, type AgentRelationsDeps } from "./agent-relations.ts";
+import { ChestBoard } from "./chest-board.ts";
 import { TradeBoard } from "./board.ts";
 import { EARLIER_GAIN_MS, EARLIER_GIVE_MS } from "./earlier.ts";
 import { obeyChance } from "./obey.ts";
@@ -609,6 +613,23 @@ mockedTest("the chat block tells the model it does not feel like obeying when th
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
 });
 
+// Spec 2026-12-23-collab-s1-move-in D4 "Feeling": a call that shows the speaker's offer carries no order line, the roll is made all the same.
+mockedTest("an answer to an offer leaves the not-obeying line out and keeps the roll for its orders", (timers) => {
+  const h = relationsRating(timers, -15, [0.99]);
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }), undefined, true).block, /don't feel like/u);
+  assert.equal(h.relations.obeys("Bruno")?.obeys, false, "the roll holds: an order of Bruno's is still refused");
+  assert.match(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, MOOD_LINE, "the line is back once no offer is shown");
+});
+
+// What the code does now, no spec decides it: `chatFields` reads the roll for the send-back note, whatever `answering` left out of the block.
+mockedTest("with a village offer or vote shown and the roll saying no, the block has no not-obeying line, and the order refusal note and the refuses mark are set all the same (the join of main's orderRefusal send-back and the collaboration track's answering call)", (timers) => {
+  const h = relationsRating(timers, -15, [0.99]);
+  const shown = h.relations.chatFields("Bruno", [], around({ Bruno: 2 }), undefined, true);
+  assert.doesNotMatch(shown.relations?.block ?? "", /don't feel like|say no in your own words/u);
+  assert.equal(shown.orderRefusal, `you do not follow Bruno's orders now, so "act" and "later" would start nothing: say so in your own way, or offer something else, with "route" "talk"`);
+  assert.equal(shown.relations?.refuses, true);
+});
+
 mockedTest("a turned-down roll marks the chat input and says what to answer; a yes or a listed name marks nothing", (timers) => {
   const no = relationsRating(timers, -15, [0.99]).relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
   assert.equal(no.refuses, true);
@@ -1022,6 +1043,38 @@ test("a gift paid out of my own chest is charged by what the chest says it gave,
   assert.ok(h.relations.book.get("Theo")!.ledger.some((e) => e.kind === "stock_given"), JSON.stringify(h.relations.book.get("Theo")!.ledger));
 });
 
+/** A give that let the whole stack of `give` go: its run and the bag before it, as `chargeStock` reads them. */
+function givenAll(give: { readonly item: string; readonly count: number }) {
+  const run: StepRun = { after: snapshotWith([]), label: "give", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], stalled: null, died: null };
+  return [run, snapshotWith([{ name: give.item, count: give.count }])] as const;
+}
+
+// Task 6a pin (Task 6b dropped 2026-12-26): goods fetched for the poster and handed over to it cost the taker nothing.
+test("a need handed over from fetched goods changes the taker's score of the poster by 0", async (t) => {
+  const h = relationsOverTime(t, untrustingPersona());
+  const errand = () => newWork({ text: "fetch logs for Theo", requester: null, purpose: "woodcutting", needErrand: { needId: "n1", poster: "Theo", items: [{ item: "spruce_log", count: 8 }] } });
+  const give = { skill: "give_item", player: "Theo", item: "spruce_log", count: 8 } satisfies Step;
+  // The score change of the hand-over is `stockCost`, set at once (the book's write follows later): fetched goods change it by 0.
+  const fetched = errand();
+  chargeStock(h.relations, fetched, give, ...givenAll(give), () => 8);
+  assert.equal(fetched.stockCost, 0, "fetched for the poster: its score changes by 0");
+  assert.equal(fetched.stockCharged, false);
+  // Control: the same hand-over of goods nobody fetched is charged, so the 0 above is the fetch, not a missing charge.
+  const unfetched = errand();
+  chargeStock(h.relations, unfetched, give, ...givenAll(give), () => 0);
+  assert.equal(unfetched.stockCost, -4, "goods nobody fetched: stock_given at the whole stack");
+});
+
+test("a give of lent goods back is charged to the giver as stock_given, by what its bag gave", async (t) => {
+  const h = relationsOverTime(t, untrustingPersona({ username: "Theo" }));
+  const back = newWork({ text: "give the bread back to Ayla", requester: null, purpose: null });
+  const give = { skill: "give_item", player: "Ayla", item: "bread", count: 64 } satisfies Step;
+  chargeStock(h.relations, back, give, ...givenAll(give), () => 0);
+  await until(() => (h.relations.book.get("Ayla")?.ledger ?? []).length > 0);
+  const charged = (h.relations.book.get("Ayla")?.ledger ?? []).filter((e) => e.kind === "stock_given");
+  assert.deepEqual(charged.map((e) => `${e.delta}: ${e.why}`), ["-4: you gave 64 bread"]);
+});
+
 /** An agreed trade with Theo in which I give 5 bread (and get 5 iron ingots), and the refusal text `giveOutsideTrade` gives for it. */
 async function agreedBreadTrade(t: TestContext) {
   const h = relationsOverTime(t);
@@ -1092,6 +1145,369 @@ test("giveOutsideTrade lets a give run once the trade is done", async (t) => {
   assert.equal(h.relations.giveOutsideTrade("Theo", "bread", 5, false), null);
   assert.equal(h.relations.giveOutsideTrade("Theo", "bread", 5, true), CAME_TO_NOTHING, "the mark alone keeps a give refused once nothing counts it");
 });
+
+// The asker's side of the chest board (spec 2026-12-23-collab-s2a-chests D3, D8): what a look does with the owner's answer.
+const THREE_BREAD = [{ item: "bread", count: 3 }];
+const GRANT = { operation: "grant", owner: "Theo", items: THREE_BREAD, minutes: 10 };
+
+/** Ayla's relations on a chest board where she has asked Theo for 3 bread; `answer` is Theo's answer, given at once. */
+function askerOf(timers: FakeClock, over: Partial<AgentRelationsDeps> = {}, answer: "yes" | "no" | null = null) {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const made = relationsWithClock(timers, { runtime, chestBoard, log: (line) => logs.push(line), ...over });
+  chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: made.time.at, dimension: "overworld" });
+  if (answer !== null) chestBoard.answer("Theo", "Ayla", answer === "yes" ? { lend: "yes", places: [] } : { lend: "no" }, made.time.at);
+  const scored = () => made.rows.map((row) => `${row.scoreKind} ${row.partner}: ${row.why}`);
+  return { ...made, runtime, chestBoard, logs, scored };
+}
+
+mockedTest("the chest offer names a player's house: the brain's list of bots reaches the offer (spec D10)", (timers) => {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  const runtime = new FakeRuntime();
+  const { relations } = relationsWithClock(timers, { runtime, chestBoard });
+  const house = { owner: "Theo", kind: "structure" as const, own: false, claimedAt: "2026-12-23T10:00:00.000Z", min: { x: 4, y: 63, z: -1 }, max: { x: 6, y: 66, z: 1 }, door: { x: 5, y: 64, z: 0 } };
+  assert.deepEqual(relations.chests?.offer([house], runtime.snapshot, ["bread"]), { owner: "Theo", lacked: ["bread"] });
+});
+
+mockedTest("a yes writes one grant of the asked counts for the grant's minutes, however many looks follow", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT]);
+  assert.deepEqual(h.scored(), [], "a kept grant scores nothing here: the first use of it does (Task 11)");
+});
+
+mockedTest("a no scores the owner once and writes no grant", async (timers) => {
+  const h = askerOf(timers, {}, "no");
+  await h.look();
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.scored(), ["request_refused Theo: refused to lend you 3 bread"]);
+  assert.deepEqual(h.runtime.chestAccesses, []);
+});
+
+/**
+ * Theo's relations (his own name on the board) where Ayla asked him for `asked` bread and his yes lent it at once, with `held`
+ * bread in his chests when he counted. `took` gives what a take of Ayla's out of the loan gave; `stock` reads the stock the
+ * journal wrote for Ayla.
+ */
+function lenderTheo(timers: FakeClock, { asked, held, persona = untrustingPersona({ username: "Theo" }) }: { asked: number; held: number; persona?: ReturnType<typeof untrustingPersona> }) {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const made = relationsWithClock(timers, { persona, runtime: new FakeRuntime(), chestBoard });
+  chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: asked }], say: "Bread?", postedAt: made.time.at, dimension: "overworld" });
+  chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: held }] }, made.time.at);
+  const took = (count: number) => chestBoard.took(chestBoard.loansTo("Ayla")[0]!, [{ item: "bread", count }]);
+  const stock = () => made.rows.filter((row) => row.scoreKind === "stock_given").map((row) => `${row.partner} ${row.delta}: ${row.why}`);
+  return { ...made, chestBoard, took, stock };
+}
+
+mockedTest("a loan is charged to its asker once, when it is over, for what its takes gave by then; nothing taken and a trusted asker cost nothing and write no record", async (timers) => {
+  interface Loan {
+    readonly name: string;
+    readonly asked?: number;
+    readonly trusted?: true;
+    /** What happens between the yes and the owner's last looks. */
+    readonly then: (h: ReturnType<typeof lenderTheo>) => void | Promise<void>;
+    readonly charged: readonly string[];
+  }
+  const rows: readonly Loan[] = [
+    { name: "25 of 100 held taken", then: (h) => h.took(25), charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "all of 100 held taken", asked: 100, then: (h) => h.took(100), charged: ["Ayla -4: you lent 100 bread"] },
+    { name: "nothing taken, its minutes up", then: (h) => { h.time.at += 10 * MIN; }, charged: [] },
+    { name: "stopped while a take is landing, landed before the owner looks", then: (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); h.took(15); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "a take that lands after the charge is not charged", then: async (h) => { h.took(10); h.chestBoard.stop("Theo", "Ayla"); await h.look(); h.took(15); }, charged: ["Ayla -1: you lent 10 bread"] },
+    {
+      name: "a newer yes replaced it",
+      then: (h) => {
+        h.took(10);
+        h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: [{ item: "bread", count: 25 }], say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+        h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [], held: [{ item: "bread", count: 100 }] }, h.time.at);
+      },
+      charged: ["Ayla -1: you lent 10 bread"],
+    },
+    { name: "the asker left with part taken", then: (h) => { h.took(10); h.chestBoard.leave("Ayla"); }, charged: ["Ayla -1: you lent 10 bread"] },
+    { name: "the owner left and is back before the rest is taken", then: (h) => { h.took(5); h.chestBoard.leave("Theo"); h.chestBoard.join("Theo"); h.took(20); }, charged: ["Ayla -2: you lent 25 bread"] },
+    { name: "a trusted asker", trusted: true, then: (h) => h.took(25), charged: [] },
+  ];
+  for (const { name, asked = 25, trusted, then, charged } of rows) {
+    const h = lenderTheo(timers, { asked, held: 100, ...(trusted && { persona: untrustingPersona({ username: "Theo", authority: ["Ayla"] }) }) });
+    await then(h);
+    await h.look();
+    await h.look();
+    assert.deepEqual(h.stock(), charged, name);
+    assert.equal(h.relations.book.get("Ayla") === null, charged.length === 0, `${name}: a record only where it is charged`);
+  }
+});
+
+/** The owner's chat call showed it the ask: what makes its silence count. */
+function markHeard(chestBoard: ChestBoard): void {
+  chestBoard.ask("Theo", "Ayla")!.heard = true;
+}
+
+mockedTest("no answer in the answer minutes scores the owner once, and not before them", async (timers) => {
+  const h = askerOf(timers);
+  markHeard(h.chestBoard);
+  h.time.at += 2 * MIN - 1;
+  await h.look();
+  assert.deepEqual(h.scored(), []);
+  h.time.at += 1;
+  await h.look();
+  h.time.at += 10 * MIN;
+  await h.look();
+  assert.deepEqual(h.scored(), ["request_ignored Theo: did not answer when you asked for 3 bread from their chest"]);
+});
+
+mockedTest("an owner who left the game before the answer time is not scored for no answer", async (timers) => {
+  const h = askerOf(timers, { isOnline: () => false });
+  markHeard(h.chestBoard);
+  h.time.at += 2 * MIN;
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.scored(), []);
+  assert.equal(h.logs.filter((line) => line.includes("Theo is not in the game")).length, 1);
+});
+
+mockedTest("an owner's stop after the grant revokes it once and the ask is over", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  await h.look();
+  h.chestBoard.stop("Theo", "Ayla");
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT, { operation: "revoke", kind: "take", owner: "Theo" }]);
+  assert.deepEqual(h.chestBoard.loansTo("Ayla"), []);
+});
+
+mockedTest("a stop before the grant is written writes none and still revokes, for an older grant of theirs", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  h.chestBoard.stop("Theo", "Ayla");
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.runtime.chestAccesses, [{ operation: "revoke", kind: "take", owner: "Theo" }]);
+});
+
+for (const operation of ["grant", "revoke"] as const) {
+  mockedTest(`a ${operation} the body cannot take is sent again after 5 s, not at every look, and once`, async (timers) => {
+    const h = askerOf(timers, {}, "yes");
+    if (operation === "revoke") {
+      await h.look();
+      h.chestBoard.stop("Theo", "Ayla");
+    }
+    const sent = () => h.runtime.chestAccesses.filter((call) => call.operation === operation).length;
+    h.runtime.chestAccessFails.push("[RUNTIME_EXITED] gone");
+    await h.look();
+    h.time.at += 4_999;
+    await h.look();
+    assert.equal(sent(), 1, "no second try inside 5 s");
+    h.time.at += 1;
+    await h.look();
+    h.time.at += 10_000;
+    await h.look();
+    assert.equal(sent(), 2);
+    assert.equal(grantReads(h.runtime).length, operation === "grant" ? 1 : 0, "a revoke is sent again with no read");
+    assert.equal(h.logs.filter((line) => line.includes("[RUNTIME_EXITED] gone")).length, 1);
+    assert.equal(h.chestBoard.loansTo("Ayla").length, operation === "revoke" ? 0 : 1, "a revoked loan leaves the board");
+  });
+}
+
+mockedTest("a grant the runtime refuses is logged and not asked again", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  h.runtime.chestAccessRefusal = "[ACTION_FAILED] no store";
+  await h.look();
+  h.time.at += 60_000;
+  await h.look();
+  assert.equal(h.runtime.chestAccesses.length, 1);
+  assert.equal(h.logs.filter((line) => line.includes("[ACTION_FAILED] no store")).length, 1);
+});
+
+mockedTest("a grant still unwritten when its minutes end is dropped, and so is the ask", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  h.runtime.chestAccessFails.push("[RUNTIME_EXITED] gone");
+  await h.look();
+  h.time.at += 10 * MIN;
+  await h.look();
+  await h.look();
+  assert.equal(h.runtime.chestAccesses.length, 1);
+  assert.deepEqual(h.chestBoard.loansTo("Ayla"), []);
+  assert.equal(h.chestBoard.ask("Theo", "Ayla"), undefined);
+});
+
+mockedTest("a grant written late gets only the minutes the loan has left", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  h.runtime.chestAccessFails.push("[RUNTIME_EXITED] gone");
+  await h.look();
+  h.time.at += 9 * MIN;
+  await h.look();
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT, { ...GRANT, minutes: 1 }]);
+});
+
+mockedTest("a late yes is logged once, after the silence was scored: no grant is written and the score stays", async (timers) => {
+  const h = askerOf(timers);
+  markHeard(h.chestBoard);
+  h.time.at += 2 * MIN;
+  await h.look();
+  assert.equal(h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at), false);
+  await h.look();
+  await h.look();
+  assert.equal(h.logs.filter((line) => line === "Theo answered yes too late: nothing is lent").length, 1);
+  assert.deepEqual(h.runtime.chestAccesses, []);
+  assert.deepEqual(h.scored(), ["request_ignored Theo: did not answer when you asked for 3 bread from their chest"]);
+});
+
+mockedTest("an owner who left before answering is said once, the ask stays on the board and nothing is scored", async (timers) => {
+  const h = askerOf(timers);
+  markHeard(h.chestBoard);
+  h.chestBoard.leave("Theo", h.time.at);
+  await h.look();
+  h.time.at += 2 * MIN;
+  await h.look();
+  assert.equal(h.logs.filter((line) => line === "Theo left the game: my ask for 3 bread is over").length, 1);
+  assert.equal(h.chestBoard.state("Theo", "Ayla", h.time.at), "left");
+  assert.deepEqual(h.scored(), []);
+});
+
+mockedTest("a yes that names no chest is written all the same and said once; a yes that names one is not", async (timers) => {
+  const none = askerOf(timers, {}, "yes");
+  await none.look();
+  await none.look();
+  assert.deepEqual(none.runtime.chestAccesses, [GRANT]);
+  assert.equal(none.logs.filter((line) => line === "Theo said yes but named no chest that holds 3 bread").length, 1);
+  const named = askerOf(timers);
+  named.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [{ x: 1, y: 64, z: 1, blockName: "chest", items: THREE_BREAD }] }, named.time.at);
+  await named.look();
+  assert.deepEqual(named.runtime.chestAccesses, [GRANT]);
+  assert.deepEqual(named.logs.filter((line) => line.includes("named no chest")), []);
+});
+
+const grantReads = (runtime: FakeRuntime) => runtime.queries.filter((sql) => sql.includes("FROM chest_grants"));
+
+/** A yes whose first grant write threw (the body down, or the reply lost after the write): 5 s later the next look tries again. */
+async function grantThrownOnce(timers: FakeClock, items = THREE_BREAD) {
+  const h = askerOf(timers);
+  h.chestBoard.post({ owner: "Theo", asker: "Ayla", items, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+  h.runtime.chestAccessFails.push("[RUNTIME_EXITED] gone");
+  await h.look();
+  assert.deepEqual(grantReads(h.runtime), [], "a first write reads no row");
+  h.time.at += 5_000;
+  /** The loan's end on the wall clock, as the next look reads it. */
+  const end = Date.now() + 10 * MIN - 5_000;
+  const row = (item: string, remaining: number, endsAfterLoan = 0): [string, number, string] => [item, remaining, new Date(end + endsAfterLoan).toISOString()];
+  return { ...h, row };
+}
+
+const TWO_ITEMS = [{ item: "bread", count: 3 }, { item: "dirt", count: 1 }];
+
+/** The rows found at the retry, how far the wall clock stepped before it, and whether the grant is sent again. */
+const RETRIES: readonly { readonly name: string; readonly sent: boolean; readonly items?: typeof TWO_ITEMS; readonly stepMs?: number; readonly rows: (row: (item: string, remaining: number, endsAfterLoan?: number) => [string, number, string]) => [string, number, string][] }[] = [
+  { name: "rows as written", sent: false, rows: (row) => [row("bread", 3)] },
+  { name: "rows with all taken", sent: false, rows: (row) => [row("bread", 0)] },
+  { name: "rows ending 4 s before the loan", sent: false, rows: (row) => [row("bread", 3, -4_000)] },
+  { name: "rows ending 6 s before the loan", sent: true, rows: (row) => [row("bread", 3, -6_000)] },
+  { name: "a wall clock 2 s ahead", sent: false, stepMs: 2_000, rows: (row) => [row("bread", 3)] },
+  { name: "a wall clock 6 s ahead", sent: true, stepMs: 6_000, rows: (row) => [row("bread", 3)] },
+  { name: "no row", sent: true, rows: () => [] },
+  { name: "another item's row", sent: true, rows: (row) => [row("dirt", 3)] },
+  { name: "one item more than the loan's", sent: true, rows: (row) => [row("bread", 3), row("dirt", 1)] },
+  { name: "a higher count", sent: true, rows: (row) => [row("bread", 4)] },
+  { name: "both items of the loan", sent: false, items: TWO_ITEMS, rows: (row) => [row("bread", 3), row("dirt", 1)] },
+  { name: "one of the loan's two items", sent: true, items: TWO_ITEMS, rows: (row) => [row("bread", 3)] },
+];
+
+for (const retry of RETRIES) {
+  mockedTest(`a grant tried again with ${retry.name} is ${retry.sent ? "sent" : "not sent"}`, async (timers) => {
+    const h = await grantThrownOnce(timers, retry.items);
+    h.runtime.chestGrantRows = retry.rows(h.row);
+    if (retry.stepMs !== undefined) timers.stepWallClock(retry.stepMs);
+    await h.look();
+    h.time.at += 60_000;
+    await h.look();
+    assert.equal(h.runtime.chestAccesses.length, retry.sent ? 2 : 1);
+    assert.deepEqual(grantReads(h.runtime), [grantSql("Ayla", "Theo", "take")]);
+    assert.equal(h.logs.filter((line) => line === "the chest grant for Theo is already written: not sent again").length, retry.sent ? 0 : 1);
+  });
+}
+
+mockedTest("a grant whose rows cannot be read is not sent, and is read again 5 s later", async (timers) => {
+  const h = await grantThrownOnce(timers);
+  const read = h.runtime.queryBotData.bind(h.runtime);
+  let reads = 0;
+  h.runtime.queryBotData = async (sql) => {
+    if (sql.includes("FROM chest_grants") && ++reads === 1) throw new Error("[RUNTIME_EXITED] still gone");
+    return read(sql);
+  };
+  await h.look();
+  h.time.at += 4_999;
+  await h.look();
+  assert.deepEqual([reads, h.runtime.chestAccesses.length], [1, 1], "no call, and no second read inside 5 s");
+  h.time.at += 1;
+  await h.look();
+  assert.deepEqual([reads, h.runtime.chestAccesses.length], [2, 2]);
+});
+
+mockedTest("a look while a grant is still being written does not write it twice", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  h.runtime.chestAccess = async () => { calls += 1; await held; return { status: "succeeded", error: null }; };
+  await h.look();
+  await h.look();
+  release();
+  await h.look();
+  assert.equal(calls, 1);
+});
+
+// What a take does to the two bots (plan 2026-12-23-collab-s2a-chests Task 11b): the help is scored, a loan all taken ends.
+const HELPED = "request_helped Theo: lent you from their chest when you asked for 3 bread";
+const helped = (scores: readonly string[]) => scores.filter((line) => line.startsWith("request_helped"));
+
+mockedTest("the first take of a loan scores request_helped once over two takes, and a loan all taken ends at the next look with no revoke", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  await h.look();
+  const loan = h.chestBoard.loansTo("Ayla")[0]!;
+  h.chestBoard.took(loan, [{ item: "bread", count: 2 }]);
+  await h.look();
+  assert.deepEqual(h.scored(), [HELPED]);
+  assert.equal(h.chestBoard.loansTo("Ayla").length, 1, "1 bread is left: the loan stays");
+  h.chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.scored(), [HELPED]);
+  assert.deepEqual(h.chestBoard.loansTo("Ayla"), []);
+  assert.equal(h.chestBoard.ask("Theo", "Ayla"), undefined);
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT], "the used-up grant rows are not revoked");
+});
+
+/** Each way a loan can be over before the asker's next look reads what was taken of it. */
+const OVER_BEFORE_THE_LOOK: readonly { readonly how: string; readonly end: (h: ReturnType<typeof askerOf>) => void }[] = [
+  { how: "expires", end: (h) => { h.time.at += 10 * MIN; } },
+  { how: "is stopped", end: (h) => { h.chestBoard.stop("Theo", "Ayla"); } },
+  {
+    how: "is replaced by a new yes",
+    end: (h) => {
+      h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+      h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+    },
+  },
+];
+
+for (const { how, end } of OVER_BEFORE_THE_LOOK) {
+  mockedTest(`bread taken of a loan that ${how} before the next look is still scored request_helped, once`, async (timers) => {
+    const h = askerOf(timers, {}, "yes");
+    await h.look();
+    h.chestBoard.took(h.chestBoard.loansTo("Ayla")[0]!, [{ item: "bread", count: 2 }]);
+    end(h);
+    await h.look();
+    await h.look();
+    assert.deepEqual(helped(h.scored()), [HELPED]);
+  });
+}
 
 /** A character that never forgives, so the scores are the fights' own numbers. */
 function unforgiving() {
@@ -1354,6 +1770,75 @@ mockedTest("a my_request refused for another open request just after scores noth
   await relations.answered(refusal(1), "Theo");
   const after = relations.book.get("Theo")!;
   assert.deepEqual([after.score, after.requests.map((q) => q.what), rows.map((r) => r.scoreKind)], [before.score, ["5 oak_log"], []]);
+});
+
+/** Ayla's open requests to Theo, in order, each opened `secondsAgo` before the clock's time. */
+const askTheoAt = async (h: ReturnType<typeof relationsWithClock>, ...asks: readonly (readonly [string, number])[]): Promise<void> => {
+  await h.relations.book.update("Theo", (r) => asks.reduce((kept, [what, secondsAgo]) => openRequest(kept, what, h.time.at - secondsAgo * 1_000, true), r));
+};
+const openAsks = (h: ReturnType<typeof relationsWithClock>): string[] => h.relations.book.get("Theo")!.requests.map((q) => q.what);
+
+// Run 19: "no diamonds", the answer to her chest ask, closed "6 cobblestone".
+mockedTest("a no leaves a request asked before a chest ask of mine, answered or pending, and refuses one asked after it", async (timers) => {
+  const answered = askerOf(timers, {}, "no");
+  await askTheoAt(answered, ["6 cobblestone", 60]);
+  await answered.relations.answered(refusal(1), "Theo");
+  assert.deepEqual([openAsks(answered), answered.scored()], [["6 cobblestone"], []]);
+  const h = askerOf(timers);
+  h.time.at += 30_000;
+  await askTheoAt(h, ["6 cobblestone", 60]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual(openAsks(h), ["6 cobblestone"], "asked before the pending chest ask");
+  await askTheoAt(h, ["help with my wall", 10]);
+  await h.relations.answered(refusal(2), "Theo");
+  assert.deepEqual(openAsks(h), ["6 cobblestone"]);
+  assert.deepEqual(h.scored(), ["request_refused Theo: refused your request for \"help with my wall\""]);
+});
+
+mockedTest("a no reaches the request it names, though I asked them for something else since", async (timers) => {
+  const h = relationsWithClock(timers);
+  await askTheoAt(h, ["6 cobblestone", 60], ["bread", 10]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual([openAsks(h), h.rows.map((row) => row.scoreKind)], [["bread"], ["request_refused"]]);
+});
+
+mockedTest("a number read before a payment closed a request does not reach the one that moved into it", async (timers) => {
+  const h = relationsWithClock(timers);
+  await askTheoAt(h, ["6 cobblestone", 60], ["help with my wall", 10]);
+  await h.relations.paid("Theo", ["cobblestone"]);
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual([openAsks(h), h.rows.map((row) => row.scoreKind)], [["help with my wall"], []]);
+});
+
+mockedTest("the chest ask's monotonic time is read by its age beside the requests' wall times", async (timers) => {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const h = relationsWithClock(timers, { chestBoard, monotonic: () => 5_000 });
+  await askTheoAt(h, ["6 cobblestone", 60]);
+  chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: 5_000, dimension: "overworld" });
+  await h.relations.answered(refusal(1), "Theo");
+  assert.deepEqual(openAsks(h), ["6 cobblestone"]);
+});
+
+mockedTest("a take from, or a put into, a chest lent to me closes my request for those goods once: one asked since stays, also after a take of something else", async (timers) => {
+  for (const op of ["take", "put"] as const) {
+    const h = askerOf(timers);
+    const chestBoard = h.chestBoard;
+    chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld", ...(op === "put" && { op }) });
+    chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+    await askTheoAt(h, ["some bread", 0], ["help with my wall", 0]);
+    const loan = chestBoard.loan("Theo", "Ayla", h.time.at, 60 * MIN, op)!;
+    chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+    h.time.at += 3_000;
+    await h.look();
+    assert.deepEqual(openAsks(h), ["help with my wall"], op);
+    await askTheoAt(h, ["more bread", 0]);
+    chestBoard.took(loan, [{ item: "apple", count: 1 }]);
+    h.time.at += 3_000;
+    await h.look();
+    assert.deepEqual(openAsks(h), ["help with my wall", "more bread"], op);
+  }
 });
 
 mockedTest("a my_request on a byCode request scores nothing", async (timers) => {

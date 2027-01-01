@@ -1,5 +1,6 @@
 // Confirm each swing and landing of a falling column from retained server packet states.
 import type { CellResync } from "../bot.js";
+import { DIG_NOT_CONFIRMED } from "../../world/unconfirmed-digs.js";
 import type { PlannedOperation } from "../movements/movement.js";
 import { blockLabel } from "../world/world.js";
 import type { ServerChangeWatch, ServerCellAnswer } from "./server-block-changes.js";
@@ -26,7 +27,7 @@ async function confirmSwing(port: ColumnPort, operation: BreakOperation, signal:
   if (answer !== "none") return answer;
   const resync = await port.resync();
   return { kind: "failed", observation:
-    `The server did not confirm breaking the block at ${blockLabel(operation.position)} (no removal packet for that cell arrived in time); ` +
+    `${DIG_NOT_CONFIRMED} The server did not confirm breaking the block at ${blockLabel(operation.position)} (no removal packet for that cell arrived in time); ` +
     `the bot ${resync === "unavailable" ? "could not ask it" : "asked it"} to resend the cell. Give the order again.` };
 }
 

@@ -2,9 +2,7 @@ import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
 import type { HeldStock } from "./gathering/chest-stock.ts";
-import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
-import type { ClassicSize } from "./building/templates.ts";
-import type { Materials } from "./building/plan.ts";
+import type { MaterialCount } from "./building/blueprint.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -15,15 +13,17 @@ import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { ConversationFacts, Gist, GistInput, OpeningDecision, OpeningInput } from "./mind-talk.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
+import type { VoteKind } from "./village/vote.ts";
 import type { RiskInput, RiskJudgement } from "./order-risk.ts";
-import type { Persona } from "./persona.ts";
+import type { Feeling, Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { SpokenAnswer, SpokenAnswerInput, SwapInput, SwapJudgement } from "./relations/prompts.ts";
 import type { ItemCount } from "./relations/types.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { isStockRefusal } from "./order-consent.ts";
 import type { ActivityTotal } from "./time-spent.ts";
-import type { ClaimResult } from "./skills/claim-sign.ts";
+import type { HomeRecord, KnownPlace } from "./mind-places.ts";
+export type { HomeRecord, KnownPlace } from "./mind-places.ts";
 export type { ConversationFacts, Gist, GistInput, GistPartner, Nearby, OpeningDecision, OpeningInput, PastTalk } from "./mind-talk.ts";
 
 export interface ChatLine {
@@ -58,62 +58,6 @@ export type MessageType = (typeof MESSAGE_TYPES)[number];
 export const PLACES = ["speaker", "you", "home", "named", "none"] as const;
 export type Place = (typeof PLACES)[number];
 
-/**
- * A place the agent knows because it made it (a house it built): without it, "go to the roof" had no coordinates and
- * the models invented some.
- */
-export interface KnownPlace {
-  /** e.g. "the small medieval house you built for Tom". */
-  readonly name: string;
-  /** Coordinates worth going to, e.g. "door -1204 76 803 facing north; stand on its roof at -1206 82 803". */
-  readonly detail: string;
-  /** A house it built for itself: its own home. */
-  readonly own?: boolean;
-  /** The home record's place: the house it calls home (see {@link HomeRecord}); only AgentMemory's own list sets it. */
-  readonly home?: boolean;
-  /**
-   * A house it built: what is needed to build it again in place. `materials` holds only the roles built with other
-   * blocks than the template's; any such role makes the house temporary. Older notes have none. A house is known by
-   * its `template` (and `family`); one of the six classic houses also carries its `size` and `style`, and an older
-   * note carries those two only (`templateOfHouse` finds its template).
-   */
-  readonly house?: {
-    /** A classic house (one of the six exported files) is remembered by its size and style, any other template by its id and family. */
-    readonly template?: string;
-    readonly family?: string;
-    readonly size?: ClassicSize;
-    readonly style?: string;
-    readonly door: Position;
-    readonly facing: Facing;
-    readonly materials: Materials;
-    /** Substitute stairs and slabs, saved at build time; older notes keep full blocks. */
-    readonly shapes?: Variants;
-    /** The roles built as plain full blocks even with the style's own block (a house from a list of blocks); older notes have none. */
-    readonly plainRoles?: readonly BlockRole[];
-    /** A small first home (a starter template), and whether its door hangs; older notes have neither. */
-    readonly starter?: boolean;
-    readonly hung?: boolean;
-    readonly owner?: string;
-    readonly dimension?: string;
-    readonly claim?: NonNullable<ClaimResult["claim"]>;
-  };
-}
-
-/**
- * The house the character calls home: its first own house, or the one it set with `set_home`. Kept apart from its
- * places: a home is never forgotten by the newer places (see AgentMemory.knownPlaces).
- */
-export interface HomeRecord {
-  readonly name: string;
-  readonly door: Position;
-  readonly facing: Facing;
-  readonly dimension: string;
-  /** The house's bounding box, as built. */
-  readonly min: Position;
-  readonly max: Position;
-  readonly house: NonNullable<KnownPlace["house"]>;
-}
-
 export interface ChatInput {
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
@@ -131,6 +75,8 @@ export interface ChatInput {
   readonly fromAgent?: boolean;
   /** How many earlier lines of the speaker were left out because they came faster than the message could be read (spec 2026-11-18-chat-flood-bounds D1). */
   readonly unreadLines?: number;
+  /** The other bots recorded as members of the character's village (`isMemberBot`, Task 3b), by name: its trust line names them as able to ask for all of it; absent when none. */
+  readonly villagers?: readonly string[];
   /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. `texts`: what each asks, so a line repeating one is told from a new request. */
   readonly speakerOrders?: { readonly open: number; readonly max: number; readonly texts?: readonly string[] };
   /** Set when the mood roll turned the speaker's orders down (plan 2026-12-25-vg1-talk T7): what an "act" or "later" reply that takes a new one on goes back with, once. */
@@ -159,6 +105,38 @@ export interface ChatInput {
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
   readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** How I stand with the speaker and what my own chests hold: what the risk of an order is weighed with. */ readonly standing?: string; /** The roll turned the speaker's requests down (`orderRefusal` is what the reply is held to). */ readonly refuses?: true; /** Set with `refuses` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** Something of mine rides on a trade or offer open with the speaker, or on the one just refused for this line: goods they hand over are its payment, so no gift is asked about. */ readonly swapOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  /** Living together (spec 2026-12-23-collab-s1-move-in D4-D5), present when the village field is offered: the agreement's facts line, whether an offer to me is open (its proposer's name and the hint of my feeling about it, `acceptHint`). */
+  readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string; /** A proposal to live together can be made to this speaker now (no offer open): the opening that names them is given the facts (`village/opening.ts`). */ readonly proposable?: boolean; /** Why the code would not agree an accept of this speaker now, or null; `aboutElse`: the line carries a trade or an order. */ readonly acceptProblem?: (aboutElse: boolean) => string | null };
+  /** The speaker's chest ask to this bot and the grants open to it (spec 2026-12-23-collab-s2a-chests D4, D11): `asked` when an ask is pending (what it asks, what this bot's chests hold of it), or `barred` when this bot may not lend for it (no "lend" answer; code records the no), `lentOpen` when a grant is open (what is left of it), `putOpen` when a leave to put is (what is left to put). For a player speaker this bot asked (D10): `iAsked` while its ask is pending (`put`: to keep items of its own there), `lentToMe` and `putToMe` while their grants are open (what is left). `back`: the goods are the asker's own, put there on a yes, so no roll, bar or cost applies. Absent when none. */
+  readonly chest?: { readonly asked?: { readonly list: readonly ItemCount[]; readonly held: readonly ItemCount[]; /** A deal keeps some of it: "all" of what the chests hold (no yes), or a "part", so `held` is what is free. */ readonly kept?: "all" | "part"; /** The asker's share lends less than it asks: this much at most. */ readonly most?: readonly ItemCount[]; /** An ask to put (`held` empty): how many of this bot's chests have room. */ readonly rooms?: number; readonly back?: true }; readonly barred?: { readonly list: readonly ItemCount[]; readonly why: import("./relations/chest-board.ts").LendNo }; readonly lentOpen?: { readonly list: readonly ItemCount[]; readonly back?: true }; readonly putOpen?: { readonly list: readonly ItemCount[] }; readonly iAsked?: { readonly list: readonly ItemCount[]; readonly put?: true; readonly back?: true }; readonly lentToMe?: { readonly list: readonly ItemCount[]; readonly back?: true; /** What was taken of it (to a put: put in) already. */ readonly moved?: readonly ItemCount[] }; readonly putToMe?: { readonly list: readonly ItemCount[]; readonly moved?: readonly ItemCount[] } };
+  /** A need the speaker asks of this character and nobody has taken (spec 2026-12-23-collab-s2b-needs D5): who asks, the items, their activity, how the asker (`theirs`) and this character (`mine`) feel about it, and the needs it already holds. Present only then: its line asks for "help". */
+  readonly need?: { readonly from: string; readonly list: readonly ItemCount[]; readonly work: Activity; readonly theirs: Feeling | "neutral"; readonly mine: Feeling | "neutral"; readonly held: number };
+  /**
+   * A village vote the speaker asks this character and it has not answered (spec 2026-12-23-collab-s4-votes D3): its line
+   * asks for "vote". `feeling` is its "<band> (<score>)" for a candidate that is not the speaker; `hint` is the feeling line
+   * under the vote line (`acceptHint`), absent when neutral.
+   */
+  readonly vote?: { readonly id: string; readonly kind: VoteKind; readonly asker: string; readonly candidate: string; readonly size: number; readonly door?: Position; readonly feeling?: string; readonly hint?: string };
+  /** A speaker who is a player and no member (spec 2026-12-29-players-in-villages D4): the line that says where they stand. */
+  readonly player?: PlayerJoinInput;
+}
+
+/**
+ * What a chat call shows of a player speaker: `facts` is its line, `hint` the feeling line under it (`acceptHint`). The
+ * reply may answer in "join" for `ask` (the answer is the word), `vote` (it is this bot's vote) and `answer` (the
+ * player's own, to an invitation: `seenInviteId`); the other kinds only state facts.
+ */
+export interface PlayerJoinInput {
+  readonly kind: "ask" | "vote" | "answer" | "agreed" | "refused" | "deciding";
+  readonly facts: string;
+  readonly hint?: string;
+  readonly seenInviteId?: string;
+}
+
+/** The chat tier's village decision on a line: propose a move beside the other, accept or refuse an open offer, or cancel one; `mover` names who moves. */
+export interface VillageDecision {
+  readonly action: "propose" | "accept" | "refuse" | "cancel";
+  readonly mover?: "me" | "them";
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
@@ -207,6 +185,27 @@ export interface ChatDecision {
   readonly tradeFromGiftQuestion?: true;
   /** For `act` and `later`: the request is to go and make this swap with someone else than the speaker; never set with `trade`. */
   readonly errand?: TradeErrand;
+  /** A village decision (propose, accept, refuse, cancel); only read when `ChatInput.village` is offered. */
+  readonly village?: VillageDecision;
+  /** Why the code refused an accept the call was told of: the offer shown is refused with this reason. */
+  readonly acceptRefused?: string;
+  /** The owner's answer on the speaker's chest: "yes" or "no" to an ask shown, "stop" to take an open grant back; only read when `ChatInput.chest` shows it. */
+  readonly lend?: "yes" | "no" | "stop";
+  /** What a player's line says to this bot's chest ask ("yes" or "no") or to their open grant ("stop"), spec D10; only read when `ChatInput.chest` shows it. */
+  readonly lent?: "yes" | "no" | "stop";
+  /** How many of each kind a "lend" or "lent" yes allows, where the reply gave counts; absent with a yes: all that was asked. */
+  readonly lendCounts?: readonly { readonly item: string; readonly count: number }[];
+  readonly lentCounts?: readonly { readonly item: string; readonly count: number }[];
+  /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */
+  readonly help?: "yes" | "no";
+  /** Set where the roll turned the speaker's "yes" to a lend or a help into the code's "no" (`refuseAsks`): that no is the code's, not the model's. */
+  readonly refusedByCode?: { readonly lend?: true; readonly help?: true };
+  /** The answer to the speaker's village vote; only read when `ChatInput.vote` shows it. */
+  readonly vote?: "yes" | "no";
+  /** The answer on a player speaker living on the land; only read when `ChatInput.player` asks for it. */
+  readonly join?: "yes" | "no";
+  /** The line its `lent` was read from was said to another: only a "stop" of it is applied (`countedAnswers`). */
+  readonly saidToAnother?: true;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The trade of the book the line's propose or accept only repeated: it is no longer in `trade`, and an order to hand its items over is no new one. */
@@ -233,6 +232,8 @@ export interface Objective {
    * chat tier's "work" for a request; null when none. Every step under the objective counts its time for it.
    */
   readonly purpose: Activity | null;
+  /** An own objective's: the items the chest offer of its goal call said were lacked; its first calls offer `ask_chest` for them. */
+  readonly offerLacked?: readonly string[];
   /** For an order: where the chat tier read it happens ("you": around the bot itself; the request carries the coordinates). */
   readonly place?: Place;
   /** The words the code wrote at the end of `text` for that place: the work turn drops them once the order has built. */
@@ -241,6 +242,8 @@ export interface Objective {
   readonly handoff?: Handoff;
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
   readonly tradeCameToNothing?: true;
+  /** A village need this bot said yes to (collaboration S2b, spec D5): what to get and whom to give it. */
+  readonly needErrand?: { readonly needId: string; readonly poster: string; readonly items: readonly ItemCount[] };
   /**
    * What following the order cost its requester (0 or below, `orderTaken`, spec 2026-12-23-relation-score-range section 9):
    * a consent-checked step of the order (a give, drop, release or house) is judged on the score before this cost, so the
@@ -338,6 +341,30 @@ export interface WorkInput {
   readonly home?: HomeRecord | null;
   /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
   readonly room?: string;
+  /** A village move it has to make (spec 2026-12-23-collab-s1-move-in D5); absent: none, and the prompt is as without villages. */
+  readonly villageMove?: import("./village/move-lines.ts").MoveLines;
+  /** The offer of a chest near, what is lent to it and what became of its asks (spec 2026-12-23-collab-s2a-chests D6); absent: none. */
+  readonly chestLines?: import("./relations/chest-lines.ts").ChestWorkLines;
+  /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */
+  readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
+  /** Building a free house is offered (collaboration S3 D4): the places for it, named in the prompt. */
+  readonly villageFree?: import("./village/build-as.ts").WarehouseLines;
+  /** The signs on its village land that name no owner, with their words (S3 D5): whether they offer the house is the model's to read. */
+  readonly freeSign?: string;
+  /** The village wall's stretches and gates this member may build, gates first, at most 4, as the work prompt's "- Wall:" line says them (plan 2026-12-23-collab-s5-walls Task 16); absent: none, and wall is not offered. */
+  readonly wall?: string;
+  /** The old house's door while a moved home still leaves land of it (collaboration S2b D8): `move_things` is offered, with no situation event. */
+  readonly oldHouseDoor?: Position;
+  /** An old wall stretch is due to be taken down: the wall usage line shows that form of the step too. */
+  readonly wallTakeDown?: true;
+  /** The doors `claim_house` is offered for (collaboration S3 D6, `claimOffered`): its line names them; absent or empty: not offered. */
+  readonly claimHouse?: readonly Position[];
+  /** A claim of one of those doors waits on its village's vote (S4): the line asks for the words. */
+  readonly claimVote?: boolean;
+  /** The result of a claim vote, told once (S4 D5). */
+  readonly claimNews?: string;
+  /** A shared warehouse it may store in (collaboration S3 D3): `store_items` is offered with no home, and its fact line shown. */
+  readonly sharedWarehouse?: import("./village/warehouse.ts").SharedWarehouse;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
   readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */
@@ -350,7 +377,7 @@ export interface WorkInput {
   readonly earlierFailures?: readonly EarlierFailure[];
   /** It owns a house with temporary parts: only then is `improve_house` offered in the skill list. */
   readonly ownsTemporaryHouse?: boolean;
-  /** It has a home record: only then is `store_items` offered in the skill list. */
+  /** It has a home record: then `store_items` is offered in the skill list (also with `sharedWarehouse`). */
   readonly hasHome?: boolean;
   /** Whether its own house or known farm allows farming to be offered. */
   readonly farmOffered?: boolean;
@@ -385,6 +412,8 @@ export interface WorkInput {
   readonly refused?: Map<string, number>;
   /** Caller-owned one-time corrections; omitted by direct callers that use the mind's objective memory. */
   readonly sentBackSteps?: Set<string>;
+  /** An errand with items still owed: what its first "done" is answered with (never in the prompt). */
+  readonly errandOwes?: string;
   /** The objective's unused step hint: what makes a `trade` answer (`trade-answer.ts`); absent: there is none. */
   readonly tradeHint?: TradeHintOpen;
   /** A part of the order is known to be left (`partLeft`, `agent/order-end.ts`): a `done` is sent back once. */
@@ -410,8 +439,8 @@ export type WorkDecision =
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true; readonly say?: string };
 
-/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2). */
-export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched";
+/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2); `move-made`: the move it was for was made (plan 2026-12-23-collab-s1-move-in Task 9m); `move-agreed`: the bot agreed to move since the goal was chosen (plan 2026-12-29-agreed-move-chooses-again). */
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched" | "need-over" | "move-made" | "move-agreed";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /**
@@ -478,7 +507,8 @@ export interface ChosenObjective {
 
 export interface SignLinesInput {
   readonly persona: Persona;
-  readonly occasion: "claim";
+  /** `free`: the sign of a house built for a newcomer, whose first line stays empty. */
+  readonly occasion: "claim" | "free";
   readonly owner: string;
   readonly what: string;
 }

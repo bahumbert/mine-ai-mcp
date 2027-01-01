@@ -9,11 +9,11 @@ import type { RequestAnswer } from "./requests.ts";
 import { checkTradeDecision, type DecisionSeen, isAskedGift, isGiftToMe } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
 import { DealHoldings } from "./deal-holdings.ts";
-import { creditArrived, creditGains } from "./credits.ts";
+import { creditArrived, creditGains, type CreditHost } from "./credits.ts";
 import { writeGist } from "./gist-nudge.ts";
 import { GiveBook } from "./gives.ts";
 import { awaitKey, type HandoffEnd } from "./handoff.ts";
-import { gaveOutside, type HandoffHost, giveIfCovered, handoffEnded, type Seen, seenIn, startAgreed, startDeferred, tookInHandoff } from "./handoff-lifecycle.ts";
+import { gaveOutside, type HandoffHost, giveIfCovered, handoffEnded, type Seen, seenIn, startAgreed, startDeferred, tookInHandoff, wantedByTrades } from "./handoff-lifecycle.ts";
 import { HandoffQueue } from "./handoff-queue.ts";
 import { type OwedItem, sideText } from "./items.ts";
 import { TradeLedgers } from "./ledgers.ts";
@@ -21,13 +21,13 @@ import { promisedElsewhere, whyUnpayable } from "./payable.ts";
 import { boardPeerHandlers } from "./peer.ts";
 import { OwnProposals } from "./proposals.ts";
 import { LeftForMe, type Place } from "./partner-chest.ts";
-import { PartnerRecord } from "./partner-record.ts";
+import { PartnerRecord, stepGiveKey } from "./partner-record.ts";
 import { PayBackPauses } from "./pay-back-pause.ts";
 import { PickupAllowance } from "./pickup-allowance.ts";
 import { heldAwaits } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, savePause, settleOpenTrades, syncPauses } from "./trade-writes.ts";
-import { agreesToOffer, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameDealTerms, sameTerms, tradeOfAsk } from "./trade.ts";
+import { agreesToOffer, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameDealTerms, sameTerms, stillOwesMe, tradeOfAsk } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade } from "./types.ts";
 import { awaitsTheirSide, collectViewOf, creditedTo, creditHostOf, endedSince, leftToGive, outsideGiveTarget, owedBy, owedTo, payBackLeftMs, type TradeEventName } from "./views.ts";
 
@@ -39,6 +39,8 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 export class TradeController implements BoardPeer {
   private previous: Seen | null = null;
+  /** The posted needs awaited at the last tick: what reaches the bag since then may be theirs. */
+  private watched: ReadonlySet<string> = new Set();
   private position: Position | null = null;
   private partners: ReadonlyMap<string, Position | null> = new Map();
   private readonly gives: GiveBook;
@@ -59,7 +61,7 @@ export class TradeController implements BoardPeer {
   private readonly cameDown = new Set<string>();
   /** When code last closed a request of mine to each partner (wall time, lower-case names). */
   private readonly closedByCode = new Map<string, number>();
-  /** Gives the agent is running now (from its start to its credit): the tick claims nothing for them, even once a stop cleared their `pending`. */
+  /** Gives the agent is running now (hand-offs by trade, steps by `stepGiveKey`), from start to credit: the tick claims nothing for them, even once a stop cleared their `pending`. */
   private readonly running_ = new Set<string>();
   /** Agreed trades (oldest agreement first) that had no inventory to claim against when they were agreed: started by the next tick, from its bag. */
   private readonly startAtNextTick = new Set<string>();
@@ -82,7 +84,7 @@ export class TradeController implements BoardPeer {
 
   constructor(private readonly deps: TradeControllerDeps) {
     this.gives = new GiveBook(deps.now, deps.wallNow, deps.settings.payBackMinutes * MINUTE_MS);
-    this.holdings = new DealHoldings({ deps, creditedTo: (partner) => creditedTo(this.host, partner, this.openWith(partner)), heldWindow: () => this.heldWindow() });
+    this.holdings = new DealHoldings({ deps, creditedTo: (partner) => creditedTo(this.host, partner, this.openWith(partner)), leftOf: (trade) => this.gives.leftOf(trade), heldWindow: () => this.heldWindow() });
     this.queue = new HandoffQueue(this.gives, deps.now, (h) => this.gifts.handOut(h));
     this.pauses = new PayBackPauses(deps.now, deps.wallNow);
     this.leftForMe = new LeftForMe({ now: deps.now, triedForMs: deps.settings.payBackMinutes * MINUTE_MS, take: deps.takeHandoff, log: deps.log });
@@ -102,13 +104,13 @@ export class TradeController implements BoardPeer {
       book: deps.book, journal: deps.journal, codeClosed: (partner, now) => this.codeClosed(partner, now),
       ownChest: async (from) => await deps.ownChest?.(from) ?? null, received: (t) => this.recordStep(t, "received"), toFetch: (id, chest, items) => this.leftForMe.add(id, chest, items),
     });
-    this.shown = new PartnerRecord({ book: deps.book, board: deps.board, gives: this.gives, log: deps.log, find: (id) => this.find(id), givePending: (id) => this.queue.givePending(id) || this.running_.has(id), heldWindow: () => this.heldWindow(), giveIfCovered: (t, partner) => giveIfCovered(this.host, t, partner) });
+    this.shown = new PartnerRecord({ book: deps.book, board: deps.board, gives: this.gives, log: deps.log, find: (id) => this.find(id), givePending: (id) => this.queue.givePending(id) || this.running_.has(id) || this.running_.has(stepGiveKey(this.find(id)?.partner ?? "")), heldWindow: () => this.heldWindow(), giveIfCovered: (t, partner) => giveIfCovered(this.host, t, partner) });
     this.host = {
       outsideGiveTarget: (partner, item, due) => this.outsideGiveTarget(partner, item, due),
       deps, gives: this.gives, queue: this.queue, ledgers: this.ledgers, pauses: this.pauses, shown: this.shown, startAtNextTick: this.startAtNextTick, nobodyGave: this.nobodyGave,
       partners: () => this.partners, position: () => this.position, previous: () => this.previous, find: (id) => this.find(id), heldWindow: () => this.heldWindow(),
       carriedNow: (snapshot) => this.carriedNow(snapshot), forgetSeen: () => this.forgetSeen(), retakeReady: (trade, at) => this.retakeReady(trade, at), holds: (speaker, carried) => this.holdings.input(speaker, carried, true),
-      record: (trade, ...events) => this.record(trade, ...events), recordStep: (trade, event, note) => this.recordStep(trade, event, note), tellEnd: (trade, why) => this.tellEnd(trade, why),
+      record: (trade, ...events) => this.record(trade, ...events), recordStep: (trade, event, note) => this.recordStep(trade, event, note), tellEnd: (trade, why) => this.tellEnd(trade, why), codeClosed: (partner, now) => this.codeClosed(partner, now),
     };
     deps.board?.join(deps.self, this);
   }
@@ -322,10 +324,11 @@ export class TradeController implements BoardPeer {
   private note<T>(answer: T, line: string): T { this.deps.log(line); return answer; }
 
   /** A `give_item` the partner took, outside the trade's hand-off, counts toward my side of the oldest open trade with them whose side has the item (a proposed one too; capped at what is lacking); the side covered and agreed, the trade is given. */
-  gaveOutside(partner: string, item: string, count: number): Promise<void> {
-    return this.exclusive(() => gaveOutside(this.host, partner, item, count));
+  gaveOutside(partner: string, item: string, count: number, counted?: () => void): Promise<void> {
+    return this.exclusive(() => gaveOutside(this.host, partner, item, count).finally(counted));
   }
 
+  wantedByTrades(partner: string, item: string, count: number): number { return wantedByTrades(this.host, partner, item, count); }
   /** The oldest trade with `partner` whose side of mine has `item` still to give, a proposed one too unless `due` (`views.ts`). */
   outsideGiveTarget(partner: string, item: string, due: boolean): Trade | undefined { return outsideGiveTarget(this.deps.book.trades(), partner, item, due); }
 
@@ -443,8 +446,9 @@ export class TradeController implements BoardPeer {
       this.ledgers.collects.look(snapshot);
       this.allowance.read(snapshot);
       await startDeferred(this.host, previous, snapshot, at);
+      const receipts = this.receiptsSince();
       if (previous !== null) {
-        await creditGains({ ...creditHostOf(this.host), allowance: this.allowance }, snapshot, previous, ownStepYields, at, ownWork);
+        await creditGains({ ...creditHostOf(this.host), allowance: this.allowance, ...(receipts !== undefined && { receipts }) }, snapshot, previous, ownStepYields, at, ownWork);
         this.ticksCounted += 1; // after the gains were counted: a tick that threw before counted none
       } else this.ledgers.rebase(this.deps.book.trades(), snapshot);
       await this.proposals.agreePaid(snapshot.inventory, at);
@@ -459,11 +463,21 @@ export class TradeController implements BoardPeer {
     });
   }
 
-  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting. */
+  /** This tick's receipts for the posted needs: they take from the gains of the needs awaited since the last tick. */
+  private receiptsSince(): CreditHost["receipts"] {
+    const { needs } = this.deps;
+    if (needs === undefined) return undefined;
+    const watched = this.watched;
+    const awaited = needs.watch();
+    this.watched = awaited.ids;
+    return { items: awaited.items, care: needs.care, receive: (gains, near) => needs.receive(gains, watched, near, (taker, item) => stillOwesMe(this.deps.book.trades(), taker, item)) };
+  }
+
+  /** Whether the agent should tick: a trade is open, one broken by them may still be paid late, a hand-off is waiting, a posted need or a member's care is still to come, a member's need is mine to fetch. */
   busy(withWindow = true): boolean {
     const wallNow = this.deps.wallNow();
     const waiting = this.deps.book.trades().some((t) => isOpen(t) || (t.state === "broken" && t.brokenBy === "them" && wallNow - (t.endedAt ?? wallNow) - this.pauses.pausedMs(t) < this.deps.settings.offersForgetMinutes * MINUTE_MS && owedItems(t).length > 0));
-    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.leftForMe.size > 0 || this.running.size > 0;
+    return waiting || (withWindow && this.ledgers.watching(this.deps.now())) || this.queue.pending.size > 0 || this.leftForMe.size > 0 || this.running.size > 0 || (this.deps.needs?.watch().ids.size ?? 0) > 0 || this.deps.needs?.careComing() === true || this.deps.needs?.taking() === true;
   }
 
   /** Busy for a player's window alone (no trade or hand-off): the agent may poll slowly. */

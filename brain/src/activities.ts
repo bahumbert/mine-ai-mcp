@@ -129,7 +129,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "build":
     case "improve_house":
     case "abandon_house":
-    case "list_houses": return "building";
+    case "list_houses":
+    case "wall": return "building";
     case "level_area": return "terraforming";
     case "farm": return "farming";
     case "use_on":
@@ -156,10 +157,13 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     }
     case "eat":
     case "equip":
-    case "light_zone": return "caring";
+    case "light_zone":
+    case "move_things": return "caring";
     case "sleep":
     case "dig_shelter": return "sheltering";
     case "give_item":
+    case "ask_chest":
+    case "ask_help":
     case "combat_stance":
     case "recover_items":
     case "drop_item":
@@ -167,6 +171,7 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "protect_area":
     case "release_area":
     case "set_home":
+    case "claim_house":
     case "wait": return null;
   }
 }
@@ -180,6 +185,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   improve_house: ["building"],
   abandon_house: ["building"],
   list_houses: ["building"],
+  wall: ["building"],
   level_area: ["terraforming"],
   farm: ["farming"],
   use_on: ["ranching"],
@@ -196,6 +202,9 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   craft_item: ["crafting", "cooking"],
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
   give_item: ["trading"],
+  ask_chest: [],
+  ask_help: [],
+  move_things: ["caring"],
   recover_items: [],
   drop_item: [],
   store_items: [],
@@ -209,6 +218,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   release_area: [],
   wait: [],
   set_home: [],
+  claim_house: [],
 };
 
 /**

@@ -28,10 +28,10 @@ import { droppedItemName } from "../../world/item-pickup.js";
 import { useItemAt } from "../../world/item-use.js";
 import { observeToolTierLoss, toolLossPasses, type ToolTierLoss } from "../../world/tool-loss.js";
 import { bucketItems } from "../../world/buckets.js";
-import { readSignClaims } from "../../world/claim-provider.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
+import { claimKeepOff } from "./claim-keep-off.js";
 import { blockMatchesSelector, carriesFortune, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { showTargets } from "./collection-highlights.js";
 import { createCollectionMovements, ownRegionOptions } from "./collection-movements.js";
@@ -171,30 +171,6 @@ function exactTargetStop(
   }
   const decision = canMine(block);
   return decision.kind === "mineable" ? null : outcomes.unmineable(block.name, block.position, decision.reason);
-}
-
-/**
- * Keep-off of others' sign claims for one run (spec 2026-11-25-sign-claims D6): a searched block inside one is passed
- * over with its owner named, and a run that ends unreachable after passing any over says how to take them. An exact
- * target is the model's choice and `ignore_claims` its override: neither is ever refused for a claim.
- */
-function claimKeepOff(bot: Bot, request: CollectBlockRequest) {
-  const claims = request.exactTarget !== null || request.ignoreClaims ? null : readSignClaims(bot);
-  let passedOver = false;
-  return {
-    refusal(block: MinecraftBlock): MineTargetDecision | null {
-      const { position } = block;
-      if (claims === null || position == null) return null;
-      const claim = claims.at(bot.game.dimension, position.x, position.y, position.z);
-      if (claim === null) return null;
-      passedOver = true;
-      return { kind: "prohibited", reason: outcomes.insideClaim(claim.owner) };
-    },
-    explain(result: MineResult): MineResult {
-      if (!passedOver || result.status !== "unreachable") return result;
-      return { ...result, reason: `${result.reason ?? "no route was found"}${outcomes.claimsPassedOver}` };
-    },
-  };
 }
 
 // ── Action execution ──────────────────────────────────────────────────────────────────────
@@ -413,8 +389,8 @@ function mineRequest(
     ignoredDropIds: discarded.ignored(),
     route: (options) => navigation.navigate({ ...options, onToolSelected: toolLoss.select }),
     breakInPlace: (options) => navigation.breakBlockInPlace({ ...options, onToolSelected: toolLoss.select }),
-    placeInto: (placementBot, cell, options) =>
-      placeSolidBlockInto(placementBot, cell, live.buildingBlocks()[0] ?? null, options),
+    placeInto: (placementBot, cell, options) => placeSolidBlockInto(placementBot, cell, live.buildingBlocks()[0] ?? null, options),
+    placeableBlocks: () => live.buildingBlocks().reduce((count, item) => count + item.count, 0),
     // Obsidian is the one block the bot can make rather than find: water onto
     // a lava source. The process makes pools targets only when it has nothing
     // to mine and water in the bucket.

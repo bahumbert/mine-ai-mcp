@@ -9,9 +9,12 @@ import { FakeRuntime } from "../testing.ts";
 import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import { buildLevel } from "./build-level.ts";
-import { findPlot, plotName, plotPlaces, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
+import type { LandPlot } from "./farm-land.ts";
+import { findPlot, noRoomWhy, plotName, plotPlaces, plotsNamed, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
-import { homePlotClash, landNear, ownPlots, PLOT_SIDES, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { homePlotClash, knownBases, landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { noteArea } from "../skills/protected-areas.ts";
+import { protectedAreaOfRow } from "../runtime-regions.ts";
 import { LandSurvey } from "./survey.ts";
 import { TillFacts } from "../farming/site.ts";
 
@@ -42,6 +45,16 @@ function boxRow(regionId: number, owner: string, min: Position, max: Position, l
 function placesOf(areas: readonly ProtectedArea[], owner = "Ayla", standing: Position = ORIGIN): readonly PlotPlace[] {
   return plotPlaces("farm", ownPlots(areas, owner, DIM), areas, standing, owner);
 }
+
+// A village home is judged on its contact box: what stands beside a small one is its land, not a stranger's base.
+test("a seen row beside a village's small home, off its 9 x 9 plot but on its 21 x 21 box, is no base to keep off; a plain bot's small home reads as before", () => {
+  const home = (village: boolean): ProtectedArea => ({ ...plotRow(1, "home", ORIGIN, "Ayla"), ...plotBox("home", ORIGIN, true), ...(village && { village: true }) });
+  const seenFrom = (x: number): ProtectedArea => ({ ...boxRow(2, "Tom", { x, y: 63, z: -4 }, { x: x + 8, y: 70, z: 4 }), seen: true });
+  // The 21 x 21 box round the door ends at x 10: a row from 11 shares a side of it, one from 12 does not.
+  for (const [village, x, base] of [[true, 11, false], [true, 12, true], [false, 11, true]] as const) {
+    assert.deepEqual(knownBases([home(village), seenFrom(x)], "Ayla"), base ? [seenFrom(x)] : [], `village ${village}, row from x ${x}`);
+  }
+});
 
 /** The place beside the plot of region `regionId` on `side`, if it has room. */
 function placeOf(places: readonly PlotPlace[], regionId: number, side: PlotSide): PlotPlace | undefined {
@@ -249,6 +262,30 @@ test("a named place without room is refused with the room line, and no other pla
   assert.ok(result.refused.startsWith("no room for a farm east of your home; room for a farm: "), result.refused);
   assert.ok(!result.refused.includes("east of your home ("), "the refused place is not offered in the line");
   assert.equal(chosenFrom, undefined, "choose is never asked");
+});
+
+// The model sends back the words it was shown (first warehouse bench, 25 Dec: "north of your home" answered by "your home").
+test("a beside in the words of the room line names that very plot and no other", () => {
+  const at = (regionId: number, kind: PlotKind, x: number, member?: string): LandPlot =>
+    ({ regionId, kind, centre: { x, y: 64, z: 0 }, ...plotBox(kind, { x, y: 64, z: 0 }), landId: 1, ...(member !== undefined && { member }) });
+  const land = [at(1, "home", 0), at(2, "farm", 20), at(3, "farm", 40), at(4, "pen", 60), at(5, "warehouse", 80), at(6, "home", 100, "Theo"), at(7, "farm", 120, "Theo"), at(8, "farm", 140, "Theo")];
+  const words = land.map((plot) => {
+    const line = roomLine("farm", land, [{ beside: plot, side: "north", unread: true }]) ?? "";
+    return line.slice(line.indexOf("north of ") + "north of ".length, -" (unread)".length);
+  });
+  assert.deepEqual(words, ["your home", "your farm 1", "your farm 2", "your pen", "your warehouse", `"Theo"'s home`, `"Theo"'s farm 1`, `"Theo"'s farm 2`]);
+  for (const [index, beside] of words.entries()) assert.deepEqual(plotsNamed(land, beside), [land[index]], beside);
+  assert.deepEqual(plotsNamed(land, " Your Home "), [land[0]], "case and spaces at the ends do not count");
+  assert.deepEqual(plotsNamed(land, "your farm"), [land[1], land[2]], "a bare kind is any of the bot's own");
+  assert.deepEqual(plotsNamed(land.slice(5), "your home"), [], "\"your\" never names a member's plot");
+});
+
+test("a refusal of a place named with \"your\" says \"your\" once", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", { beside: "your home" }, firstSpot), { refused: "no room for a farm beside your home" });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", { beside: "your home", side: "east" }, firstSpot), { refused: "no room for a farm east of your home" });
 });
 
 test("side alone: that side of every plot; beside alone: any side of that plot; a bare kind means any plot of it", async () => {
@@ -585,18 +622,18 @@ test("a built box whose land is no plot of its owner is refused: a missing row, 
   const missing = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 99 });
   assert.deepEqual(missing, {
     status: "failed",
-    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.",
   });
   runtime.seedLand({ home: ORIGIN, owner: "Tom" });
   const tomsPlot = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 1 });
   assert.deepEqual(tomsPlot, {
     status: "failed",
-    error: "[BUILT_BOX_OUTSIDE_PLOT] #1 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #1 is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.",
   });
   assert.equal(runtime.areas.length, 1);
 });
 
-const NOT_A_PLOT = (id: number) => `[BUILT_BOX_OUTSIDE_PLOT] #${id} is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.`;
+const NOT_A_PLOT = (id: number) => `[BUILT_BOX_OUTSIDE_PLOT] #${id} is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.`;
 const HOUSE_BOX = { min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house." };
 
 test("the fake answers a plot request with the store's texts: overlap with a plot, overlap with another's box, no contact, land limit", async () => {
@@ -972,6 +1009,134 @@ test("a farm step refused twice on a stone or water home names no place to try: 
       assert.doesNotMatch(result.refused, /room for a farm/u, `${name}, step ${step}`);
     }
   }
+});
+
+// The village flag (collaboration S1, plan 2026-12-23-collab-s1-move-in T2): a flagged row keeps it through a note into
+// the context's areas and into the plot rule; an ordinary row has no flag.
+const VILLAGE_ROW = [1, "Dirk farm", "Dirk", 17, 60, -6, 29, 74, 6, "overworld", "farm", 23, 64, 0, null, 1] as const;
+
+test("the village and seen flags reach the plot rule and the noted areas; an ordinary row has no flag key (T4a)", () => {
+  const village = protectedAreaOfRow(VILLAGE_ROW);
+  const ordinary = protectedAreaOfRow([...VILLAGE_ROW.slice(0, 15), 0]);
+  const areas: ProtectedArea[] = [];
+  noteArea(contextFor(new FakeRuntime(), { areas }), village);
+  assert.equal(areas[0]?.village, true);
+  assert.equal(ruleRow(areas[0]!, DIM).village, true);
+  assert.equal("village" in ruleRow(ordinary, DIM), false);
+  const seen = protectedAreaOfRow([...VILLAGE_ROW, 1]);
+  assert.equal(ruleRow(seen, DIM).seen, true);
+  assert.equal("seen" in ruleRow(ordinary, DIM), false);
+});
+
+// Farm and pen places keep their distance from another's land (spec D8, plan 2026-12-23-collab-s1c-zone-known Task 4b-1).
+// A base of another is a plot row, or a seen row; a village row, a levelling margin and a plain unseen box are not bases.
+// A seen box whose west face is `minX` lies 24 + gap blocks east of a farm spot at x 17 (its box x 11..23).
+function seenBox(minX: number, owner = "Tom"): ProtectedArea {
+  return { ...boxRow(2, owner, { x: minX, y: 60, z: -6 }, { x: minX + 6, y: 70, z: 6 }), seen: true };
+}
+
+test("a seen row 60 blocks away from a farm spot: 59 free blocks keeps the spot out, 60 lists it", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  assert.ok(!eastFarmSpots([home, seenBox(24 + 59)]).some((spot) => spot.x === 17 && spot.z === 0), "59 free blocks");
+  assert.ok(eastFarmSpots([home, seenBox(24 + 60)]).some((spot) => spot.x === 17 && spot.z === 0), "60 free blocks");
+});
+
+test("a plot row of another (a told home) keeps its zone too: its farm spot at 59 free blocks is out", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const tomsHome = plotRow(2, "home", { x: 93, y: 64, z: 0 }, "Tom");
+  assert.ok(!eastFarmSpots([home, tomsHome]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("a plain unseen box and a levelling margin of another are not bases: their spot at 59 free blocks stays listed", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const margin: ProtectedArea = { ...boxRow(2, "Tom", { x: 83, y: 56, z: -6 }, { x: 89, y: 70, z: 6 }), label: "leveling 9x9" };
+  assert.ok(eastFarmSpots([home, boxRow(3, "Tom", { x: 83, y: 60, z: -6 }, { x: 89, y: 70, z: 6 })]).some((spot) => spot.x === 17 && spot.z === 0));
+  assert.ok(eastFarmSpots([home, margin]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("a village row is not a base: its spot at 59 free blocks is listed", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const village: ProtectedArea = { ...seenBox(83), village: true };
+  assert.ok(eastFarmSpots([home, village]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("a seen farm touching own home is not a zone: its east spot at the home stays listed", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const farm: ProtectedArea = { ...plotRow(2, "farm", { x: 0, y: 64, z: -17 }, "Tom"), seen: true };
+  assert.ok(eastFarmSpots([home, farm]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("a seen farm touching a told village home is that village's: the spot 46 free blocks from it stays listed", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const villageHome: ProtectedArea = { ...plotRow(2, "home", { x: 93, y: 64, z: 0 }, "Tom"), village: true };
+  const farm: ProtectedArea = { ...plotRow(3, "farm", { x: 76, y: 64, z: 0 }, "Tom"), seen: true };
+  assert.ok(eastFarmSpots([home, villageHome, farm]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("a seen farm sharing 3 blocks of a side with a told village home is still a base: its spot 46 free blocks away is out", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const villageHome: ProtectedArea = { ...plotRow(2, "home", { x: 93, y: 64, z: 0 }, "Tom"), village: true };
+  const farm: ProtectedArea = { ...plotRow(3, "farm", { x: 76, y: 64, z: -14 }, "Tom"), seen: true };
+  assert.ok(!eastFarmSpots([home, villageHome, farm]).some((spot) => spot.x === 17 && spot.z === 0));
+});
+
+test("the zone's limit is the whole land's: a farm spot 31 free blocks from the seen row stays listed, as the home is 30 from it", () => {
+  const areas = [plotRow(1, "home", ORIGIN, "Ayla"), plotRow(2, "farm", { x: 0, y: 64, z: -17 }, "Ayla"), seenBox(41)];
+  assert.ok(placesOf(areas).some((place) => place.spots.some((spot) => spot.x === 3 && spot.z === -30)), "farm spot at x 3, z -30");
+});
+
+test("home places are not bound by the zone: the same home places with and without a seen row 30 blocks west", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const west: ProtectedArea = { ...boxRow(2, "Tom", { x: -47, y: 60, z: -6 }, { x: -41, y: 70, z: 6 }), seen: true };
+  const homePlaces = (areas: readonly ProtectedArea[]) => plotPlaces("home", ownPlots(areas, "Ayla", DIM), areas, ORIGIN, "Ayla");
+  assert.ok(homePlaces([home]).length > 0);
+  assert.deepEqual(homePlaces([home, west]), homePlaces([home]));
+});
+
+test("a zone's refusal quotes the owner's name the way the farm's sign does: a quote in the name is escaped", () => {
+  const inTheWay = { areas: [], boxes: [], zones: [seenBox(41, 'T"om')] };
+  assert.equal(noRoomWhy("Ayla", inTheWay, []), `; too close to "T\\"om"'s land (a new farm, pen or warehouse keeps 60 free blocks from it)`);
+  // One owner once, however a row spells the name's letters.
+  const twice = { ...inTheWay, zones: [seenBox(41, "Tom"), { ...seenBox(41, "tom"), regionId: 3 }] };
+  assert.equal(noRoomWhy("Ayla", twice, []), `; too close to "Tom"'s land (a new farm, pen or warehouse keeps 60 free blocks from it)`);
+});
+
+test("a seen row from x 41 on, 30 free blocks east of the home: the west side and a north spot at x 4 are listed; east and north x 5 are not", () => {
+  const areas = [plotRow(1, "home", ORIGIN, "Ayla"), seenBox(41)];
+  const places = placesOf(areas);
+  const spotAt = (side: PlotSide, x: number, z: number): boolean => placeOf(places, 1, side)?.spots.some((spot) => spot.x === x && spot.z === z) ?? false;
+  assert.ok(spotAt("west", -17, 0), "west: gap 51");
+  assert.ok(spotAt("north", 4, -17), "north at x 4: gap 30, not nearer than the home");
+  assert.ok(!spotAt("east", 17, 0), "east: gap 17");
+  assert.ok(!spotAt("north", 5, -17), "north at x 5: gap 29");
+});
+
+test("a left-out place named by beside and side gets the room line, and another side works", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push({ ...seenBox(41), regionId: 2 });
+  const context = contextFor(runtime);
+  const east = await findPlot(context, "farm", { beside: "home", side: "east" }, firstSpot);
+  assert.ok("refused" in east, "the east side is left out");
+  assert.match(east.refused, /west/u, "the room line names the sides that have room");
+  assert.doesNotMatch(east.refused, /too close/u, "a named place gets today's refusal, not the zone's words");
+  const west = await findPlot(context, "farm", { beside: "home", side: "west" }, firstSpot);
+  assert.ok(!("refused" in west), "the west side works");
+});
+
+test("rows 30 free blocks from the home on all four sides: no place, 'too close to', never 'in the way'", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push(
+    { ...seenBox(41), regionId: 2 },
+    { ...boxRow(3, "Tom", { x: -47, y: 60, z: -6 }, { x: -41, y: 70, z: 6 }), seen: true },
+    { ...boxRow(4, "Tom", { x: -6, y: 60, z: -47 }, { x: 6, y: 70, z: -41 }), seen: true },
+    { ...boxRow(5, "Tom", { x: -6, y: 60, z: 41 }, { x: 6, y: 70, z: 47 }), seen: true },
+  );
+  const result = await findPlot(contextFor(runtime), "farm", {}, async () => ({ refused: "not offered" }), false, (inTheWay) => noRoomWhy("self", inTheWay, []));
+  assert.ok("refused" in result);
+  assert.match(result.refused, /too close to "Tom"'s land \(a new farm, pen or warehouse keeps 60 free blocks from it\)/u);
+  assert.doesNotMatch(result.refused, /in the way/u);
 });
 
 /** A small starter home's 9 x 9 plot row at `centre`, as the store keeps it (spec 2026-12-24-small-homes D7). */

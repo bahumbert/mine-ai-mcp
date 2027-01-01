@@ -36,10 +36,12 @@ const orderCheckSchema = z.object({ finished: z.boolean() });
  * whose result is not confirmed yet (a give still at the player's feet) the work call decides: the check once closed an
  * order on it and the items were lost (live 2026-12-19). An own goal (requester null) is checked only after a step that ended
  * done whole (`StepRecord.whole`): a goal the bot chose is not asked about after each step, only after the step that
- * finished the thing it makes (T3, plan 2026-12-26-l7-goal-end).
+ * finished the thing it makes (T3, plan 2026-12-26-l7-goal-end). An errand for a village member's need has no requester
+ * either but is no goal of its own: the goods given end it (`errandOwes`), never the check.
  */
 export function orderCheckRuns(objective: Objective, isEvent: boolean, last: StepRecord | undefined): boolean {
   if (isEvent || last?.outcome !== "done" || last.goesOn !== undefined || last.unconfirmed === true) return false;
+  if (objective.needErrand !== undefined) return false;
   return objective.requester !== null || (last.whole === true && last.partly !== true);
 }
 

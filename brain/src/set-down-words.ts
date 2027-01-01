@@ -17,13 +17,15 @@ export interface SetDownStack {
 
 /**
  * The words that say how a kind of item is put down, or null when no such words apply. `homeHere` is true when the bot has
- * a home in this dimension; a bed and a chest name the home only then.
+ * a home in this dimension; a bed and a chest name the home only then. `shared` is true when the bot knows a warehouse it
+ * may use: a `store_items` that names no place may then go there (`withStorePlace`), so the words name the home.
  */
-export function setDownWords(stack: SetDownStack, homeHere: boolean): string | null {
+export function setDownWords(stack: SetDownStack, homeHere: boolean, shared = false): string | null {
   const families = stack.families ?? [];
-  if (families.includes("bed")) return homeHere ? "store_items stands your bed in your home" : null;
+  const store = shared ? 'store_items with "to":"home"' : "store_items";
+  if (families.includes("bed")) return homeHere ? `${store} stands your bed in your home` : null;
   if (families.includes(STORAGE_FAMILY)) {
-    return homeHere ? "store_items puts your chest down at your home when you store something and no chest there has room" : null;
+    return homeHere ? `${store} puts your chest down at your home when you store something and no chest there has room` : null;
   }
   if (stack.name === SMELTING_STATION) return "no step sets a furnace down: get_items of a cooked or smelted item places it and uses it";
   if (stack.name === CRAFTING_STATION) return "no step sets it down: crafting places it when it needs one";
@@ -37,7 +39,7 @@ export function setDownWords(stack: SetDownStack, homeHere: boolean): string | n
  * The words for every kept stack of `stacks` that has some, each once, joined with "; " (null when none has). Callers add
  * them after the words a refusal already says.
  */
-export function setDownWordsFor(stacks: readonly SetDownStack[], homeHere: boolean): string | null {
-  const words = [...new Set(stacks.map((stack) => setDownWords(stack, homeHere)).filter((word): word is string => word !== null))];
+export function setDownWordsFor(stacks: readonly SetDownStack[], homeHere: boolean, shared = false): string | null {
+  const words = [...new Set(stacks.map((stack) => setDownWords(stack, homeHere, shared)).filter((word): word is string => word !== null))];
   return words.length === 0 ? null : words.join("; ");
 }

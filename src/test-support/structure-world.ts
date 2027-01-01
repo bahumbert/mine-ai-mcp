@@ -25,6 +25,8 @@ export interface StructureWorldOptions {
   readonly loadedRadius?: number;
   /** The harness's clock (a mocked one the test drives). A new manual clock otherwise. */
   readonly clock?: FakeClock;
+  /** The fake server's pace (20 ticks a second when left out). */
+  readonly server?: NonNullable<Parameters<typeof createFakeBot>[0]>["server"];
   /** Simulate a navigator calculation failure for this goal revision. */
   readonly failCalculation?: (revision: string) => boolean | Promise<boolean>;
 }
@@ -126,6 +128,7 @@ function sceneOnHarness(options: StructureWorldOptions, position: Vec3): Structu
     version: STRUCTURE_VERSION,
     position,
     clock: options.clock,
+    server: options.server,
     groundY: null,
     cells: floorCells(),
     carried: options.carried ?? DEFAULT_CARRIED,

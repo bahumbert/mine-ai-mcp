@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+
+name: wall-gate-route
+tags: [acceptance]
+description: >-
+  A closed village ring with one gate (plan 2026-12-23-collab-s5-walls Task 17). The Actor starts outside the ring, walks in
+  through the gate and out again: the gate reads shut after the walk out. Then the Actor walks round to the far side (south of
+  the ring) and the driver builds one cell inside the ring from there: the ring reads whole after,
+  the built cell reads cobblestone, and the gate still reads shut. Red: a walk ends on the wrong side, the gate reads open after
+  the walk out or after the build, a ring cell is not whole, or the inside cell is not built.
+
+geometry:
+  # The ring's two rows (y -60 and -59) on the land's edge, x 0..10 and z -5..5: the north side has the gate's column at x 5.
+  - fill: { block: cobblestone, from: [0, -60, -5], to: [10, -59, -5] }
+  - fill: { block: cobblestone, from: [0, -60, 5], to: [10, -59, 5] }
+  - fill: { block: cobblestone, from: [0, -60, -4], to: [0, -59, 4] }
+  - fill: { block: cobblestone, from: [10, -60, -4], to: [10, -59, 4] }
+
+setup:
+  # A scenario's setup replaces the template's: the gate shut at y -60, the cell above it air.
+  - "setblock 5 -59 -5 air"
+  - "setblock 5 -60 -5 oak_fence_gate[facing=south,open=false]"
+
+players:
+  - name: Actor
+    pos: [5.5, -60, -7.5]
+    inventory:
+      - { item: cobblestone, count: 8 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/wall-stretch.ts]
+
+params:
+  boxes:
+    - { min: { x: 0, y: -60, z: -5 }, max: { x: 10, y: -57, z: 5 } }
+  route:
+    gate: { x: 5, y: -60, z: -5 }
+    ringRows: [-60, -59]
+    inside: { x: 5, y: -60, z: -2 }
+    outside: { x: 5, y: -60, z: -8 }
+    southOutside: { x: 5, y: -60, z: 8 }
+    # The centre cell: every stand outside the ring is 5.5 or more from it, past the 4.5 reach, so the build can only
+    # place it from inside the ring (through the gate, with the ring kept).
+    build: { x: 5, y: -60, z: 0 }
+
+goal:
+  kind: all
+  # 3 x the slowest measured run (test-times.tsv, 10 tps row 30 s): 90 s.
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

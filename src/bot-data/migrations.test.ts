@@ -180,6 +180,175 @@ test("reopening a migrated file runs no step", (t) => {
   assert.deepEqual(migratedLines(lines), []);
 });
 
+test("a file of the land-plot version (user_version 5) keeps its plots and reads every row as not village", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("plots-world");
+  const file = persistentFile(original);
+  original.close();
+  const raw = rawConnection(storage, file);
+  // the file as the land-plot step left it: its columns end at land_id, no village column
+  const columns = raw.prepare("SELECT name FROM pragma_table_info('protected_regions')").all() as { name: string }[];
+  if (columns.some((column) => column.name === "village")) raw.exec("ALTER TABLE protected_regions DROP COLUMN village");
+  raw.exec(`
+    INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id,
+      created_at, plot_kind, centre_x, centre_y, centre_z, land_id)
+    VALUES ('overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-21T00:00:00Z', 'home', 0, 64, 0, NULL);
+    PRAGMA user_version = 5;`);
+  raw.close();
+
+  const migrated = storage.open("plots-world");
+
+  assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+  assert.deepEqual(migrated.read("SELECT owner, plot_kind, centre_x, village FROM protected_regions"), [
+    { owner: "Ayla", plot_kind: "home", centre_x: 0, village: 0 },
+  ]);
+});
+
+test("a file of the village version (user_version 6) reads its rows as not seen and gets the release record", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("village-world");
+  const file = persistentFile(original);
+  original.close();
+  const raw = rawConnection(storage, file);
+  // the file as the village step left it: no seen column, no release record
+  const columns = raw.prepare("SELECT name FROM pragma_table_info('protected_regions')").all() as { name: string }[];
+  if (columns.some((column) => column.name === "seen")) raw.exec("ALTER TABLE protected_regions DROP COLUMN seen");
+  raw.exec(`
+    DROP TABLE IF EXISTS released_seen;
+    INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id,
+      created_at, plot_kind, centre_x, centre_y, centre_z, land_id, village)
+    VALUES ('overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-23T00:00:00Z', 'home', 0, 64, 0, NULL, 0);
+    PRAGMA user_version = 6;`);
+  raw.close();
+
+  const migrated = storage.open("village-world");
+
+  assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+  assert.deepEqual(migrated.read("SELECT owner, plot_kind, seen FROM protected_regions"), [
+    { owner: "Ayla", plot_kind: "home", seen: 0 },
+  ]);
+  assert.deepEqual(migrated.read("SELECT count(*) AS released FROM released_seen"), [{ released: 0 }]);
+});
+
+/** The two region tables as the seen version (user_version 7) has them: a plot_kind check without the warehouse kind. */
+const REGION_TABLES_BEFORE_WAREHOUSE = `
+  DROP TABLE protected_regions;
+  DROP TABLE released_seen;
+  CREATE TABLE protected_regions (
+    region_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+    max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+    reason TEXT NOT NULL, created_by_bot_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+    centre_x INTEGER, centre_y INTEGER, centre_z INTEGER, land_id INTEGER,
+    village INTEGER NOT NULL DEFAULT 0 CHECK (village IN (0, 1)), seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1)),
+    CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
+  ) STRICT;
+  CREATE TABLE released_seen (
+    released_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL,
+    plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+    centre_x INTEGER NOT NULL, centre_y INTEGER NOT NULL, centre_z INTEGER NOT NULL, owner TEXT NOT NULL
+  ) STRICT;
+  CREATE UNIQUE INDEX released_seen_key ON released_seen (dimension, COALESCE(plot_kind, ''), centre_x, centre_y, centre_z, owner);
+`;
+
+const PROTECTED_REGION_COLUMNS =
+  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen";
+
+test("the seen version keeps every home, farm, pen and village row with its id and the pen release, then accepts a warehouse row", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("warehouse-world");
+  const file = persistentFile(original);
+  original.close();
+  const raw = rawConnection(storage, file);
+  raw.exec(`${REGION_TABLES_BEFORE_WAREHOUSE}
+    INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) VALUES
+      (1, 'overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-23T00:00:00Z', 'home', 0, 64, 0, NULL, 0, 0),
+      (2, 'overworld', 11, 60, -6, 23, 74, 6, 'Ayla', 'Ayla''s farm', 'mine', 'Ayla', '2026-12-23T00:00:00Z', 'farm', 17, 64, 0, 1, 0, 1),
+      (3, 'overworld', -7, 60, -25, 7, 74, -11, 'Ayla', 'Ayla''s pen', 'mine', 'Ayla', '2026-12-23T00:00:00Z', 'pen', 0, 64, -18, 1, 0, 0),
+      (4, 'overworld', 40, 60, -10, 60, 74, 10, 'Ben', 'Ben''s village home', 'mine', 'Ben', '2026-12-23T00:00:00Z', 'home', 50, 64, 0, NULL, 1, 0);
+    INSERT INTO released_seen (dimension, plot_kind, centre_x, centre_y, centre_z, owner) VALUES ('overworld', 'pen', 0, 64, -18, 'Bo');
+    PRAGMA user_version = 7;`);
+  raw.close();
+
+  const migrated = storage.open("warehouse-world");
+
+  assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+  assert.deepEqual(migrated.read("SELECT region_id, owner, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen FROM protected_regions ORDER BY region_id"), [
+    { region_id: 1, owner: "Ayla", plot_kind: "home", centre_x: 0, centre_y: 64, centre_z: 0, land_id: null, village: 0, seen: 0 },
+    { region_id: 2, owner: "Ayla", plot_kind: "farm", centre_x: 17, centre_y: 64, centre_z: 0, land_id: 1, village: 0, seen: 1 },
+    { region_id: 3, owner: "Ayla", plot_kind: "pen", centre_x: 0, centre_y: 64, centre_z: -18, land_id: 1, village: 0, seen: 0 },
+    { region_id: 4, owner: "Ben", plot_kind: "home", centre_x: 50, centre_y: 64, centre_z: 0, land_id: null, village: 1, seen: 0 },
+  ]);
+  assert.deepEqual(migrated.read("SELECT plot_kind, owner FROM released_seen"), [{ plot_kind: "pen", owner: "Bo" }]);
+
+  const after = rawConnection(storage, file);
+  after.exec(`INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) VALUES
+    (5, 'overworld', 11, 60, -6, 23, 74, 6, 'Ayla', 'Ayla''s warehouse', 'mine', 'Ayla', '2026-12-25T00:00:00Z', 'warehouse', 17, 64, 0, 1, 0, 0)`);
+  after.close();
+  assert.deepEqual(storage.open("warehouse-world").read("SELECT count(*) AS rows FROM protected_regions"), [{ rows: 5 }]);
+});
+
+/** `protected_regions` as the runtime of version 5 creates it, with no village track beside it: no release record, no chest grants. */
+const REGION_TABLE_OF_VERSION_5 = `
+  DROP TABLE protected_regions;
+  DROP TABLE released_seen;
+  DROP TABLE chest_grants;
+  CREATE TABLE protected_regions (
+    region_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+    max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+    reason TEXT NOT NULL, created_by_bot_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+    centre_x INTEGER, centre_y INTEGER, centre_z INTEGER, land_id INTEGER,
+    CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
+  ) STRICT;
+`;
+
+test("a file the runtime of version 5 wrote and one the runtime of version 8 wrote both open and end with the same tables and columns, their rows kept", (t) => {
+  const storage = persistentBotData(t);
+  const shape = (world: string) =>
+    storage.open(world).read(
+      "SELECT m.name AS table_name, c.name AS column_name FROM sqlite_schema m JOIN pragma_table_info(m.name) c WHERE m.name IN ('protected_regions', 'released_seen', 'chest_grants') ORDER BY 1, 2",
+    );
+  const written = (world: string, sql: string): void => {
+    const original = storage.open(world);
+    const file = persistentFile(original);
+    original.close();
+    const raw = rawConnection(storage, file);
+    raw.exec(sql);
+    raw.close();
+  };
+  const row = "'overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-27T00:00:00Z', 'home', 0, 64, 0, NULL";
+  const landColumns = PROTECTED_REGION_COLUMNS.replace(", village, seen", "");
+  written("version-5-world", `${REGION_TABLE_OF_VERSION_5}
+    INSERT INTO protected_regions (${landColumns}) VALUES (1, ${row});
+    PRAGMA user_version = 5;`);
+  written("version-8-world", `
+    INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) VALUES (1, ${row}, 1, 1);
+    INSERT INTO chest_grants (bot_id, owner, operation, item_name, remaining, expires_at) VALUES ('Ayla', 'ben', 'take', 'bread', 3, '2026-12-28T00:00:00Z');`);
+
+  const columns = shape("version-5-world");
+  assert.deepEqual(columns, shape("version-8-world"));
+  assert.ok(columns.some((column) => column.table_name === "chest_grants") && columns.some((column) => column.table_name === "released_seen"));
+  const read = (world: string) => storage.open(world).read("SELECT region_id, owner, plot_kind, village, seen FROM protected_regions");
+  assert.deepEqual(read("version-5-world"), [{ region_id: 1, owner: "Ayla", plot_kind: "home", village: 0, seen: 0 }]);
+  assert.deepEqual(read("version-8-world"), [{ region_id: 1, owner: "Ayla", plot_kind: "home", village: 1, seen: 1 }]);
+  assert.deepEqual(storage.open("version-8-world").read("SELECT owner, remaining FROM chest_grants"), [{ owner: "ben", remaining: 3 }]);
+  assert.deepEqual(storage.open("version-5-world").read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+});
+
+test("a new file accepts a warehouse plot row and a warehouse release", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("new-warehouse-world");
+  const file = persistentFile(original);
+  original.close();
+  const raw = rawConnection(storage, file);
+  raw.exec(`INSERT INTO protected_regions (${PROTECTED_REGION_COLUMNS}) VALUES
+    (1, 'overworld', 11, 60, -6, 23, 74, 6, 'Ayla', 'Ayla''s warehouse', 'mine', 'Ayla', '2026-12-25T00:00:00Z', 'warehouse', 17, 64, 0, NULL, 0, 0);
+    INSERT INTO released_seen (dimension, plot_kind, centre_x, centre_y, centre_z, owner) VALUES ('overworld', 'warehouse', 17, 64, 0, 'Ayla');`);
+  raw.close();
+  assert.deepEqual(storage.open("new-warehouse-world").read("SELECT plot_kind FROM protected_regions"), [{ plot_kind: "warehouse" }]);
+});
+
 const NOTE_TIME = "2026-11-10T10:00:00.000Z";
 const placeNote = { note: "I know a place: Home (d).", context: 'brain memory: place {"kind":"place","place":{"name":"Home","detail":"d"}}' };
 const relationNote = {

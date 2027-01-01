@@ -37,6 +37,9 @@ export async function abandonHouse(context: SkillContext): Promise<SkillResult> 
     released.push(regionId);
   }
   noteUnfinished(context, previous);
+  // The plot of a house built "as" went with the boxes: its note goes and its end is told (another may build the warehouse).
+  if (unfinished.as === "warehouse") context.villageMove?.warehouse?.released(door);
+  else if (unfinished.as === "free") context.villageMove?.freeHouses?.released(door);
   const areas = released.sort((a, b) => a - b).map((regionId) => `#${regionId}`).join(", ");
   return { status: "done", detail: `gave up ${unfinishedName(unfinished, context.self)} at ${door.x} ${door.y} ${door.z}: it is no longer tracked${released.length === 0 ? "" : ` and its area${released.length === 1 ? "" : "s"} ${areas} ${released.length === 1 ? "is" : "are"} released`}; what stands stays` };
 }

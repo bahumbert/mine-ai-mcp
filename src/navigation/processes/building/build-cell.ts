@@ -134,7 +134,14 @@ export interface BuildCell {
   readonly hinge?: DoorHinge;
   /** Whether a door, trapdoor or gate stands open; the bot uses it by hand once placed. */
   readonly open?: boolean;
+  /** The item that puts the block down, when its name is not the block's (a torch for a wall torch). */
+  readonly item?: string;
+  /** The only face it may be placed against, pointing from the support into the cell: a block put back where it stood. */
+  readonly face?: Position3;
 }
+
+/** The item a cell's block is put down with. */
+export const itemOfCell = (cell: Pick<BuildCell, "blockName" | "item">): string => cell.item ?? cell.blockName;
 
 /** What one cell of the structure is, as of the last look at the world. */
 export type BuildCellState =
@@ -145,6 +152,8 @@ export type BuildCellState =
   | { readonly kind: "usable" }
   /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
   | { readonly kind: "diggable"; readonly holds: string }
+  /** Holds another block that a full block on all six sides hides: there is no face to dig at. */
+  | { readonly kind: "covered"; readonly holds: string }
   /** Holds another block, and the request leaves such cells alone. */
   | { readonly kind: "blocked"; readonly holds: string }
   /** Not loaded, so nothing is known until the bot is nearer. */
@@ -175,7 +184,8 @@ export const TARGET_KINDS: ReadonlySet<BuildCellState["kind"]> = new Set(["place
  * (`clings`, a ladder: `clingsBehindFacing`) is placed against the face behind its facing only, the face that points
  * the way it faces: the server refuses its click on any other.
  */
-export function faceFits(face: { readonly x: number; readonly y: number; readonly z: number }, cell: Pick<BuildCell, "facing" | "half" | "axis" | "hinge">, clings = false): boolean {
+export function faceFits(face: { readonly x: number; readonly y: number; readonly z: number }, cell: Pick<BuildCell, "facing" | "half" | "axis" | "hinge" | "face">, clings = false): boolean {
+  if (cell.face !== undefined && (face.x !== cell.face.x || face.y !== cell.face.y || face.z !== cell.face.z)) return false;
   if (clings && cell.facing !== undefined) {
     const way = facingVector(cell.facing);
     if (face.x !== way.x || face.y !== way.y || face.z !== way.z) return false;

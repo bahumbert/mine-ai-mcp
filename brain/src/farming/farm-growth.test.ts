@@ -12,7 +12,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import type { KnownFarm } from "../memory.ts";
 import { FakeRuntime } from "../testing.ts";
 import { STONE_HOE, calls, farmScene, farmStep } from "./farm-growth-scene.test.ts";
-import { tendPlot } from "./farm-skill.ts";
+import { tendPlot } from "./farm-tend.ts";
 import { farmPlot } from "./plot.ts";
 
 const CENTRE = { x: 4, y: 63, z: 6 };

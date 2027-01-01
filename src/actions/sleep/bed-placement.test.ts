@@ -42,7 +42,7 @@ test("a bed is not placed in another owner's region: every footprint refused nam
   if (result.kind !== "failed") return;
   assert.equal(result.reason, "placement_failed");
   assert.ok(result.error.includes("(owner Tom)"), result.error);
-  assert.ok(result.error.endsWith("; move to another spot a bed may go (a safe zone: a protected region you may build in, not your own farm or pen plot; or a closed pocket) and call sleep again."), result.error);
+  assert.ok(result.error.endsWith("; move to another spot a bed may go (a safe zone: a protected region you may build in, not your own farm, pen or warehouse plot; or a closed pocket) and call sleep again."), result.error);
   assert.equal(placePackets(harness), 0);
 });
 
@@ -82,7 +82,7 @@ test("no footprint in a walled pit: refused with the counts and the next action;
   assert.match(first.error, /of 960 footprints within 4 blocks/);
   assert.ok(first.error.includes("960 blocked"), first.error);
   assert.ok(
-    first.error.endsWith("go_to two dry clear cells side by side on full blocks inside a safe zone (a protected region you may build in, not your own farm or pen plot), and call sleep again."),
+    first.error.endsWith("go_to two dry clear cells side by side on full blocks inside a safe zone (a protected region you may build in, not your own farm, pen or warehouse plot), and call sleep again."),
     first.error,
   );
   assert.equal(placePackets(harness), 0);

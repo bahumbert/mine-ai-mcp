@@ -7,8 +7,9 @@ import type { KnownFarm } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { TillFacts } from "../farming/site.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
+import { farmLand } from "./farm-land.ts";
 import { plotPlaces } from "./places.ts";
-import { homeLand, ownPlots, landNear, landOutOfReach, sameDimension as inDimension, type Plot } from "./plots.ts";
+import { homeLand, ownPlots, landOutOfReach, sameDimension as inDimension, type Plot } from "./plots.ts";
 import { roomText, type RoomOffer } from "./room.ts";
 import type { LandSurvey } from "./survey.ts";
 
@@ -26,24 +27,26 @@ export interface RoomHost {
 export interface Offer {
   readonly kind: "farm" | "pen";
   readonly at: Position;
+  /** The bot's home when the offer was made: a farm is judged on the land it works (after a move, the new door's). */
+  readonly home: Pick<HomeRecord, "door" | "dimension" | "moved"> | null;
 }
 
 /** The kinds offered at `position`: a farm when a farm is offered, a pen from the home's door when the prompt offers one here. */
-export function offersOf(position: Position, dimension: string, home: Pick<HomeRecord, "door" | "dimension"> | null, kinds: { readonly farm: boolean; readonly pen: boolean }): Offer[] {
+export function offersOf(position: Position, dimension: string, home: Pick<HomeRecord, "door" | "dimension" | "moved"> | null, kinds: { readonly farm: boolean; readonly pen: boolean }): Offer[] {
   const offers: Offer[] = [];
-  if (kinds.farm) offers.push({ kind: "farm", at: position });
-  if (kinds.pen && home !== null && sameDimensionName(home.dimension, dimension)) offers.push({ kind: "pen", at: home.door });
+  if (kinds.farm) offers.push({ kind: "farm", at: position, home });
+  if (kinds.pen && home !== null && sameDimensionName(home.dimension, dimension)) offers.push({ kind: "pen", at: home.door, home });
   return offers;
 }
 
 /**
  * The rows of `dimension` and the land an offer is judged and read on, as `findPlot` picks them: the home's own land for a
- * pen (none while this home has no plot), the nearest plot's for a farm.
+ * pen (none while this home has no plot), the joined land of the nearest worked plot for a farm.
  */
 function offerLand(offer: Offer, areas: readonly ProtectedArea[], self: string, dimension: string): { readonly here: readonly ProtectedArea[]; readonly land: readonly Plot[] } {
   const here = areas.filter((area) => inDimension(area, dimension));
-  const own = ownPlots(here, self, dimension);
-  return { here, land: offer.kind === "pen" ? homeLand(own, offer.at) : landNear(own, offer.at) };
+  if (offer.kind === "pen") return { here, land: homeLand(ownPlots(here, self, dimension), offer.at) };
+  return { here, land: farmLand(here, self, dimension, offer.home, offer.at) };
 }
 
 export class RoomSurvey {

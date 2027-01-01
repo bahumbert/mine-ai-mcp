@@ -1,6 +1,6 @@
-// The agent's stack of objectives (Work) and the two ways a stop ends work on it: everything, or one player's share.
+// The agent's stack of objectives (Work): where later work waits, and the two ways a stop ends work on it: everything, or one player's share.
 import { SITUATION_STOP } from "../actions.ts";
-import { newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
+import { isOwnGoal, newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
 
 /** The top ordinary objective, ignoring situation events. */
 export function topWork(stack: readonly Work[]): Work | undefined {
@@ -8,8 +8,18 @@ export function topWork(stack: readonly Work[]): Work | undefined {
 }
 
 /**
+ * The ordinary work a held situation question compares with the one it was asked over (`ordinary`): a village errand
+ * taken on since and not yet started is read past, so its arrival does not throw the answer away (it cannot start while
+ * the question is open). A hand-off is read past too, as in `objectiveWork`.
+ */
+export function workUnderQuestion(stack: readonly Work[], ordinary: Work | undefined): Work | undefined {
+  return stack.findLast((work) => work.situation === null && work.objective.handoff === undefined && (work === ordinary || work.objective.needErrand === undefined || work.taken > 0));
+}
+
+/**
  * The work of the objective under way: a hand-off is none of its own, it serves a trade of the one under it. An open
- * night or bedtime question compares this too, so a hand-off that comes or goes meanwhile voids no answer.
+ * night or bedtime question compares this too (through `workUnderQuestion`), so a hand-off that comes or goes meanwhile
+ * voids no answer.
  */
 export function objectiveWork(stack: readonly Work[]): Work | undefined {
   return stack.findLast((work) => work.situation === null && work.objective.handoff === undefined);
@@ -65,6 +75,16 @@ export function setAside(stack: readonly Work[]): void {
 export function pushAbove(stack: Work[], work: Work): void {
   setAside(stack);
   stack.push(work);
+}
+
+/**
+ * Puts work to be done later just below the top ordinary work. A village errand waits below everything but the character's
+ * own goals: every order, hand-off, earlier errand and situation comes first (collaboration S2b, spec D5).
+ */
+export function putBelow(stack: Work[], work: Work): void {
+  const above = work.objective.needErrand === undefined ? topWork(stack) : stack.find((other) => !isOwnGoal(other));
+  if (above === undefined) pushAbove(stack, work);
+  else stack.splice(stack.indexOf(above), 0, work);
 }
 
 /** Add a decided situation without interrupting the running work; the planned steps below it are set aside first. */

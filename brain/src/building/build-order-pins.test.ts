@@ -95,6 +95,23 @@ const PINNED_PLANS: Readonly<Record<string, string>> = {
   "log-palisade south": "fc0fe51486a463ae92c1f15c6be5de863d7a8e3e63d71de80b7baab1cce13f59",
   "log-palisade east": "84ed8afc8cb632c9a9b193147f3529b7c9e26a4fc826310f2547a709710b7a92",
   "log-palisade west": "36f0a9879b0de8e91b3712db1c3aef2868b0cabe811c16ea44683e752fd1276b",
+  // The four warehouse designs, added with their files (plan 2026-12-28-warehouse-buildings Task 3).
+  "big-barn north": "36a687a96324c19fd35ee9067698c23221cfd5dcc14879971cd16eb1ff3e3abc",
+  "big-barn south": "1616b72cad40d5e27269d76908d0c6bdbf3abb339be2ab4c551395f89f73f12d",
+  "big-barn east": "ddd97e50d195c14d1182912f68b8e69a237f5acdfd9ce6e7687b4a93145b68ca",
+  "big-barn west": "548f568bf851bd6480f9bf5a998f26ce2332c93fbaf6cd5edde7b1bad1f6e986",
+  "granary north": "0d6453af047ef057053b911afe1a00ba8a0d81da49eb4b40e01b71509bedc3a0",
+  "granary south": "dd29993a2d9aecc2661ad2b4d1fbae47cbc806ed1115a10f299be07b213c113c",
+  "granary east": "29fe6dd6b564678c57dd01e47a7b6db49b64c08cf3539657f629f1584f580fca",
+  "granary west": "359c607b0848d9ea9841d6f8bf216c24c3a00c4d162333282f95869aef17e838",
+  "kura north": "b152470ddd14dff1b4e87be74c72a974e9e58834d69e450141c2004c8c545e45",
+  "kura south": "128c629487a7c0da2bcb38d966e0d472eb674abd7b2f9f9e12606a36e1fb3e5f",
+  "kura east": "c82b594dc41eae20d131367b1659867f5ab3b2f10d26864f5b0eeca5fcf85f6e",
+  "kura west": "96aec08b3673c78e9fbb6d546c30653bd6dc0d80198c0c84f8fd4f7fc3bcb094",
+  "tithe-barn north": "3b6a908cdfedd4a1b0aea1e097d75117e3caff3911519fc31b83cbce4538af67",
+  "tithe-barn south": "bddb250dfedb78679fd3c1df3023244a593414b93bf1381ca2faa379ece85852",
+  "tithe-barn east": "4ca78e9d2e26dd417d12f1b70b5acbd09edae706894832a10993c11eeec35fba",
+  "tithe-barn west": "270143f5931544c680afde632688d95b1308a0c0da101440e439947a988c6122",
 };
 
 /** `PINNED_MATERIALS`: every template built with cobblestone walls and roof (`materials`), facing north: the houses at 608ad01f, the two walls at the T6a commit. */
@@ -116,22 +133,26 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "saltbox": "64ebe2b30bba5be906a32a2f9e97e2ac0d57868c883dc89bf1631b38e5a6beb6",
   "stone-wall": "edd69ebc6229ef60eedc685f7c321e6c54467c25e9c38187bcd1cd8047f92230",
   "log-palisade": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
+  "big-barn": "97580aa521cdec02b6a486c8cbcccbd0601bd7f3b89f6aeb96f4dba1a90d7aeb",
+  "granary": "16d73f1109ad60faf4bd072e516dd3b073a5582dda90e7cd5f5669e07c0ddcca",
+  "kura": "b4fc80cd4e9bc0e2f2ddfe195ae0a5dfa00eb31b6dc14d4a509d5b470c0739a4",
+  "tithe-barn": "59be0656adae54c3117c5959bcf102f6cba6e4228ad2203977f575526b52fdd0",
 };
 
-/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-26 with the build line's shorter temporary-house sentence (plan 2026-12-26-l7-body-tools Task 5; before it 2026-12-24 with the small-home sentence after the walls clause and the list form out (plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16)). */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken 2026-12-31 where "near you" for "where you stand" (plan 2026-12-27-collab-live-finds Task 5) joined the shorter temporary-house sentence (plan 2026-12-26-l7-body-tools Task 5; before them the small-home sentence after the walls clause and the list form out, plan 2026-12-24-small-homes Task 5; before it the walls clause and the send-first order, plan a3 T16). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "9d3880ce6cf33531206805fa55948662eeacaccc3cdb14fb925c8ebc2bd8c410",
-  "east-asia": "39c4b9824d16f11560c50ccb6185379e44c425d03ac903036603c8fc00871bd5",
-  "europe": "cacd01ab246bfbd7c6ce51988594a1de03860287e03f9c473b74125ab6a60cab",
-  "north-america": "b96d8fb4b6d9349995ccf82ce2961143e77f5900d238fb139813024e8bf14388",
+  "africa": "cfc85fe0a3e88fba60487d5370782688cc22165e9f9df81fb7438be24f7f6121",
+  "east-asia": "482fc0de685be7abecb4df4c604f532cf0355cd40e1cefac49a3ef39a969e298",
+  "europe": "e4b059e421783c228ce033a55a1221ae9f7f772b828bf880dc8ab6de70f1c492",
+  "north-america": "0504bb98542e39d9a91f5051133694cc676654b8f0bff5cda6c7a56374734104",
 };
 
-/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-26 with the same sentence (plan 2026-12-26-l7-body-tools Task 5; before it 2026-12-24 with the list form out (plan 2026-12-24-small-homes Task 5; before it, at 608ad01f: the house text the walls clause leaves as it was)). */
+/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, re-taken 2026-12-31 with the same two sentences (before them with the list form out, plan 2026-12-24-small-homes Task 5; before it, at 608ad01f: the house text the walls clause leaves as it was). */
 const PINNED_HOUSE_USAGE: Readonly<Record<string, string>> = {
-  "africa": "e2fcfe73b35314f3a3021aa379983fb2c4a2a02bbc8a47814e03a67cbedd2ae9",
-  "east-asia": "d2ff680950db2342504d560423f7c2c4d8d172625b00cb94cd1de7232300f96f",
-  "europe": "dc7c1e5053f53d3b013cc5c2b850e4a3bc84732c25a924aba27d8c042580cdd8",
-  "north-america": "8ce4125facc4ab8af1ad19c523914d8ed8d2d9abde3693a0acd6976604917546",
+  "africa": "249b67ff8d2be68535b0a5a410c6846e23b71907de440bc093d2e58544bdbbca",
+  "east-asia": "170f5033a146025bb6f560768c5a1e1106de7ed872045afd2721bf2e5c8dfc3b",
+  "europe": "b7752b1df772f7887d68fd776404e962134bc04e6d105dc4d61f056357a21a38",
+  "north-america": "a80954053b10f7322547eeb7dac61c25828ae17a7e8be8ccc626aef59ff38168",
 };
 
 /** `PINNED_CATALOGUE`: the catalogue line of each shipped house, at 608ad01f (walls have no catalogue line in the house lists). */

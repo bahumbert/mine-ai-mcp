@@ -9,10 +9,13 @@ import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatInput, ChatLine, HomeRecord, KnownPlace, PlayerJoinInput } from "../mind.ts";
 import { shownOrder } from "../chat-place.ts";
 import { withRiskWeighed, withStopKept } from "../order-risk.ts";
 import type { AgentRelations, HandMark } from "../relations/agent-relations.ts";
+import { isMemberBot } from "../order-consent.ts";
+import { barredOnly, lendOnly } from "../relations/chest-asks.ts";
+import type { ChestAsk } from "../relations/chest-board.ts";
 import { endedByGoodbye } from "./goodbye.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { placeSaid, withoutAnyPlaceSaid } from "../relations/places.ts";
@@ -26,6 +29,11 @@ import { pensLine } from "../caring-finders.ts";
 import { isListedAgent, wordsCarryAnyDistance } from "../words-carry.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
+import { answerOnly } from "../village/answer-line.ts";
+import type { VillageController } from "../village/controller.ts";
+import { asksMe, helpOnly, shownNeed, type HelpHost, type ShownNeed } from "../village/help.ts";
+import { asksMyVote, shownVote, voteOnly } from "../village/voter.ts";
+import { joinOnly } from "../village/player-talk.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
 
@@ -82,12 +90,18 @@ export interface ChatRoutingHost {
   readonly inbox: Inbox;
   /** Her own areas and the other bots' near `snapshot` (the list the model reads). */
   areasToShow(snapshot: BotSnapshot): Promise<readonly ProtectedArea[]>;
+  /** Her own areas alone (`memory.areas`, what the consent guard reads): the village member rule (Task 3b) reads them, never the shown list. */
+  ownAreas(): readonly ProtectedArea[];
   /** Others' sign claims around where `snapshot` stands, read again for this line (the last list when the read fails). */
   refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]>;
   /** Its conversations; null when the brain runs without them. */
   readonly talks: ConversationController | null;
   /** Its relations and trades; null when `settings.relations.enabled` is false. */
   readonly relations: AgentRelations | null;
+  /** Its part in a village move; null or absent without a village board or relations. */
+  readonly village?: VillageController | null;
+  /** What it reads of its village's needs (`village/help.ts`); absent without a village board or relations. */
+  readonly help?: HelpHost;
   /** The places told in trades (task 8a2 reads a bot's line's place here); absent in a test host that has none. */
   readonly tradePlaces?: TradePlaces;
   readonly stack: readonly Work[];
@@ -160,6 +174,16 @@ export interface HeardDecision {
   /** The id of the talk on when the call was made, absent with none: the reply counts in that talk only. */
   readonly talkId?: string;
   readonly seenOfferId?: string;
+  /** The village offer the call was shown, which alone an accept or a refuse may close. */
+  readonly villageSeenOfferId?: string;
+  /** The chest ask the call was shown (the speaker's to me, or mine to a player), which alone a lend or lent yes or no may answer. */
+  readonly chestAsk?: ChestAsk;
+  /** The member's need the call was shown, which alone a help yes or no may answer. */
+  readonly need?: ShownNeed;
+  /** The id of the village vote the call was shown, which alone a vote yes or no may answer. */
+  readonly seenVoteId?: string;
+  /** What the call was shown of a player speaker, by whose kind a "join" yes or no is applied. */
+  readonly player?: PlayerJoinInput;
   /** The open trade with a bot speaker as it was before the model call; absent for a player and with no open trade. */
   readonly handMark?: HandMark;
 }
@@ -245,6 +269,19 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | und
   // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by. A line read again was looked at then, and the talk holds its first part already.
   const again = heard?.readAgain === true;
   if (!again) host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
+  // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1). A
+  // proposing whisper that names me opens a talk with its speaker when I am in none (plan 2026-12-23-collab-s1-move-in
+  // Task 5g); in a talk with another bot it stays as it was.
+  const proposal = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.talk.proposedToMe(message.username) === true;
+  const idle = host.talks?.current === null;
+  const namesMe = named.some((name) => name.toLowerCase() === host.options.persona.username.toLowerCase());
+  if (proposal && !(idle && namesMe)) return true;
+  // So is the whisper of a bot that asks for items out of my chest, asks me to fetch some, or asks my vote: it joins a
+  // conversation only when it names me (specs 2026-12-23-collab-s2a-chests D4, -s2b-needs D5 and -s4-votes D3).
+  const asked = message.channel === "whisper" && host.talks?.isMember(message.username) !== true && (host.relations?.chests?.awaits(message.username) === true || asksMe(host.help, message.username) || asksMyVote(host.help, message.username));
+  if (asked && !namesMe) return true;
+  // A village question is no answer to her goodbye: the talk she closed with its speaker does not keep it from opening one, as any line naming her.
+  if (proposal || asked) host.talks?.forgetGoodbye(message.username);
   host.talks?.heard(message.username, lineKept(host, again ? { ...message, message: heard.lastLine } : message), named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
@@ -302,6 +339,7 @@ async function conversationGate(host: ChatRoutingHost, message: PlayerMessage, h
     log(`  group: ${message.username} named ${named.join(", ")}, not me: recorded, no answer`);
     return false;
   }
+  if (host.relations?.chests?.awaitsPlayer(message.username) === true) return true;
   const [from, to] = persona.settings.conversation.groupReplyJitterMs;
   await sleepMs(from + (host.options.random ?? Math.random)() * (to - from), host.runSignal()).catch(() => undefined);
   const others = (host.talks?.current?.members ?? []).filter((name) => name.toLowerCase() !== self);
@@ -335,6 +373,20 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
 
 /** A reply once its trades were checked; `checked`: the world its own trade was last checked on. */
 type CheckedReply = Pick<HeardDecision, "decision" | "checked">;
+
+/**
+ * The chat tier's first answer as it goes on: its trades checked, then its order weighed. An answer to a chest ask, need,
+ * vote, move or player's asking takes on no order or trade of its own, a reply to a chest ask it may not lend for takes on
+ * no order, and a second answer (a refused trade's line, a weighed order) is held to the same.
+ */
+async function checkedReply(host: ChatRoutingHost, first: ChatDecision, input: ChatInput, village: ChatInput["village"], heard: Heard | undefined, heardAt: number): Promise<CheckedReply> {
+  const { log } = host.options;
+  const speaker = input.message.username;
+  const answersOnly = (reply: ChatDecision): ChatDecision => joinOnly(barredOnly(voteOnly(helpOnly(lendOnly(answerOnly(reply, village, log), speaker, log), speaker, log), input, speaker, log), input.chest?.barred !== undefined, speaker, log), speaker, log);
+  const traded = await withTradesChecked(host, answersOnly(first), input, heardAt);
+  const weighed = await withOrderWeighed(host, { ...traded, decision: answersOnly(traded.decision) }, input, heard, heardAt);
+  return { ...weighed, decision: answersOnly(weighed.decision) };
+}
 
 /**
  * The checked reply with the risk of its order weighed: after the trade checks, which may turn a trade into a plain order;
@@ -406,17 +458,28 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
+      await host.village?.atStatus(snapshot);
+      const village = host.village?.talk.chatInput(message.username, snapshot);
+      const chest = await host.relations?.chests?.shown(message.username, snapshot);
+      const need = shownNeed(host.help, message.username, persona.preferences);
+      const vote = shownVote(host.help, host.relations, message.username);
+      const player = host.village?.players.chatInput(message.username, snapshot);
       // The place a bot told in its line, for a request of it that the model writes from where it is not seen (task 8a2).
       const heardPlace = wordsCarryToBot(host, message.username) ? host.tradePlaces?.places.of(message.username) ?? null : null;
       const ownStock = await host.relations?.ownStock(snapshot);
-      const input: ChatInput = {persona, message: heardMessage, ...(heardPlace !== null && { heardPlace }), ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...host.relations?.chatFields(message.username, conversation?.others ?? [], snapshot, ownStock) };
+      const shownAreas = await host.areasToShow(snapshot);
+      // Task 3b: a bot recorded as a member of her village (the share rule of order-consent `isMemberBot`, read from her own areas as the guard reads them) is named in the trust line.
+      const otherAgents = host.options.otherAgents.names();
+      const villagers = otherAgents.filter((name) => isMemberBot(name, { persona, otherAgents, areas: host.ownAreas() })).sort();
+      const input: ChatInput = {...(chest?.facts !== undefined && { chest: chest.facts }), ...(need !== undefined && { need: need.facts }), ...(vote !== undefined && { vote }), ...(player !== undefined && { player }), persona, message: heardMessage, ...(heardPlace !== null && { heardPlace }), ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...shownAreas], ...(villagers.length > 0 && { villagers }), claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...host.relations?.chatFields(message.username, conversation?.others ?? [], snapshot, ownStock, village?.offered === true || vote !== undefined || player?.kind === "answer"), ...(village !== undefined && { village }) };
       const handMark = isOtherAgent(host, message.username) ? host.relations?.handMark(message.username) ?? null : null;
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       const first = await mind.chat(input, host.runSignal());
       call.made = first.asked !== false;
-      const { decision, checked } = await withOrderWeighed(host, await withTradesChecked(host, first, input, heardAt), input, heard, heardAt);
+      if (call.made) host.relations?.chests?.heard(chest?.ask);
+      const { decision, checked } = await checkedReply(host, first, input, village, heard, heardAt);
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), ...(talkId !== undefined && { talkId }), ...(handMark !== null && { handMark }), ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }), ...(chest?.ask !== undefined && { chestAsk: chest.ask }), ...(need !== undefined && { need }), ...(vote !== undefined && { seenVoteId: vote.id }), ...(player !== undefined && { player }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {

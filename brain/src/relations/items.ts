@@ -9,6 +9,13 @@ export const sideText = (items: readonly ItemCount[]): string => items.map((i) =
 /** What a stack is counted by. */
 type Stacks = readonly { readonly name: string; readonly count: number }[];
 
+/** `items` as one entry an item, the entries of an item summed, in the order each was first named. */
+export function perItem(items: readonly ItemCount[]): ItemCount[] {
+  const sums = new Map<string, number>();
+  for (const { item, count } of items) sums.set(item, (sums.get(item) ?? 0) + count);
+  return [...sums].map(([item, count]) => ({ item, count }));
+}
+
 /** How many of an item the inventory holds, over all its stacks. */
 export const carriedOf = (inventory: Stacks, item: string): number => inventory.filter((s) => s.name === item).reduce((sum, s) => sum + s.count, 0);
 
@@ -141,3 +148,16 @@ export function noSpareFact(owed: readonly OwedItem[], inventory: BotSnapshot["i
 /** What a bag may spend of an item: carried minus the reserved counts and the held ones (may be negative: nothing to spend). */
 export const spareCounter = (reserved: readonly ItemCount[], held: ReadonlyMap<string, number>) => (stacks: BotSnapshot["inventory"]) => (item: string): number =>
   carriedOf(stacks, item) - (reserved.find((entry) => entry.item === item)?.count ?? 0) - (held.get(item) ?? 0);
+
+/**
+ * A drop or a store entry cut to what no agreed trade owes: `entry` is null when none of it may go, and `kept` says what was
+ * kept, ending in `verb` ("drop" or "store") and the spare count; `kept` is null when the entry stands as asked.
+ */
+export function spareEntry(owed: readonly OwedItem[], inventory: BotSnapshot["inventory"], entry: { readonly item: string; readonly count?: number | undefined }, verb: "drop" | "store"): { readonly entry: typeof entry | null; readonly kept: string | null } {
+  const holding = owedSentence(owed, entry.item);
+  if (holding === "") return { entry, kept: null };
+  const carried = carriedOf(inventory, entry.item);
+  const spare = spareFor(carried, owed, entry.item);
+  if (entry.count !== undefined && entry.count <= spare) return { entry, kept: null };
+  return { entry: spare === 0 ? null : { item: entry.item, count: entry.count === undefined ? spare : Math.min(entry.count, spare) }, kept: `kept ${carried - spare} ${entry.item}: ${holding}: you can ${verb} ${spare}` };
+}

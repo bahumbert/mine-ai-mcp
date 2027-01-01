@@ -365,3 +365,130 @@ test("a clock disposed by using and advanced afterwards still advances", async (
   await clock.advance(50);
   assert.equal(clock.now() - before, 50);
 });
+
+/** The message of the assert `run` makes, or "" when it passes. */
+function failureMessage(run: () => void): string {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return "";
+}
+
+/** The first stack frame of the error `run` throws. */
+function topFrame(run: () => void): string {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).stack?.split("\n").find((line) => /^\s+at /.test(line)) ?? "";
+  }
+  return "";
+}
+
+test("a failed assert on the global timer count names the line that made each timer still pending", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const arm = () => { const timer = setTimeout(() => undefined, 60_000); return timer; };
+  const inner = () => { const timer = arm(); return timer; };
+  const outer = () => { const timer = inner(); return timer; };
+  const left = [0, 1].map(() => { const timer = outer(); return timer; });
+  const message = failureMessage(() => assert.equal(clock.pendingGlobalTimers(), 0, "no timer left behind"));
+  for (const timer of left) clearTimeout(timer);
+  assert.match(message, /no timer left behind/);
+  assert.match(message, /60000 ms timeout made at [^ \n]+:\d+ <- [^ \n]+:\d+ <- [^ \n]+:\d+ \(x2\)$/m);
+});
+
+test("a failed assert keeps the test's own line on top of its stack, counted or not", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const left = setTimeout(() => undefined, 60_000);
+  const counted = topFrame(() => assert.equal(clock.pendingGlobalTimers(), 0, "m"));
+  const uncounted = topFrame(() => assert.equal(1, 2, "m"));
+  clearTimeout(left);
+  assert.match(counted, /fake-clock\.test\.ts:\d+/);
+  assert.match(uncounted, /fake-clock\.test\.ts:\d+/);
+});
+
+test("a count read under a clock that was disposed names no timer under the next clock", () => {
+  {
+    const first = createFakeClock({ mode: "mocked" });
+    using _first = first.install();
+    first.pendingGlobalTimers();
+  }
+  const second = createFakeClock({ mode: "mocked" });
+  using _second = second.install();
+  const left = setTimeout(() => undefined, 60_000);
+  const message = failureMessage(() => assert.equal(1, 2, "m"));
+  clearTimeout(left);
+  assert.match(message, /^m/);
+  assert.doesNotMatch(message, /global timers still pending/);
+});
+
+test("a failed assert names the line of each timeout and interval still pending, and not a cleared or fired one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const cleared = setTimeout(() => undefined, 1_000);
+  clearTimeout(cleared);
+  setTimeout(() => undefined, 200);
+  await clock.advance(300);
+  const pendingTimeout = setTimeout(() => undefined, 9_000);
+  const pendingInterval = setInterval(() => undefined, 7_000);
+  const message = failureMessage(() => assert.equal(clock.pendingGlobalTimers(), 0, "m"));
+  clearTimeout(pendingTimeout);
+  clearInterval(pendingInterval);
+  assert.equal(message.split("made at").length - 1, 2, "one line per timer still pending");
+  assert.match(message, /9000 ms timeout made at \S*fake-clock\.test\.ts:\d+/);
+  assert.match(message, /7000 ms interval made at \S*fake-clock\.test\.ts:\d+/);
+  assert.doesNotMatch(message, /\b1000 ms timeout/);
+  assert.doesNotMatch(message, /\b200 ms timeout/);
+  assert.doesNotMatch(message, /\(x\d+\)/);
+});
+
+test("a failed deepEqual of a list holding the global timer count names the line of the timer", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const left = setTimeout(() => undefined, 60_000);
+  const message = failureMessage(() => assert.deepEqual([1, clock.pendingGlobalTimers()], [1, 0]));
+  clearTimeout(left);
+  assert.match(message, /60000 ms timeout made at \S*fake-clock\.test\.ts:\d+/);
+});
+
+test("a failed assert.ok on the global timer count names the line of the timer and keeps its message", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const left = setTimeout(() => undefined, 60_000);
+  const message = failureMessage(() => assert.ok(clock.pendingGlobalTimers() <= 0, "m"));
+  clearTimeout(left);
+  assert.match(message, /^m/);
+  assert.match(message, /60000 ms timeout made at \S*fake-clock\.test\.ts:\d+/);
+});
+
+test("a failed assert that read the count with no timer pending has its own message only", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const message = failureMessage(() => assert.equal(clock.pendingGlobalTimers(), 1, "m"));
+  assert.match(message, /^m/);
+  assert.doesNotMatch(message, /global timers still pending/);
+});
+
+test("a failed assert that did not read the count keeps its own message while a timer is pending", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const left = setTimeout(() => undefined, 60_000);
+  const message = failureMessage(() => assert.equal(1, 2, "m"));
+  clearTimeout(left);
+  assert.match(message, /^m/);
+  assert.doesNotMatch(message, /global timers still pending/);
+});
+
+test("disposing the installed clock gives back the assert functions it wrapped", () => {
+  const realEqual = assert.equal;
+  const realOk = assert.ok;
+  {
+    using _installed = createFakeClock({ mode: "mocked" }).install();
+    assert.notEqual(assert.equal, realEqual);
+  }
+  assert.equal(assert.equal, realEqual);
+  assert.equal(assert.ok, realOk);
+});

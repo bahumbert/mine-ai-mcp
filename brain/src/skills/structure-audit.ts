@@ -1,12 +1,12 @@
 // What a `build_structure` audit says: the cells it refused and why cells were left.
 import { z } from "zod";
+import { DIG_NOT_CONFIRMED } from "#src/world/unconfirmed-digs.ts";
 import { errorCode } from "../runtime-client.ts";
 
 export type Cell = { readonly x: number; readonly y: number; readonly z: number };
 
-export function sameCell(left: Cell, right: Cell): boolean {
-  return left.x === right.x && left.y === right.y && left.z === right.z;
-}
+/** Two cells are one as two plot centres are: one rule, under the name the cell readers ask it by. */
+export { sameCentre as sameCell } from "../land/plots.ts";
 
 /** The part of `build_structure`'s audit that names the cells it left refused (src/actions/build-structure/contract.ts `left`). */
 const refusedAuditSchema = z.object({
@@ -62,6 +62,8 @@ const leftGroupsSchema = z.object({ structure: z.object({ left: z.array(z.object
  */
 export function endedForWantOfRoute(error: string | null | undefined, result: Readonly<Record<string, unknown>> | undefined): boolean {
   if (error === undefined || error === null || !(error.startsWith("[BUILD_STOPPED]") || error.startsWith("[BUILD_INCOMPLETE]"))) return false;
+  // Cells not tried after unconfirmed digs read `not_reached`: asked again, the server leaves the same digs unanswered.
+  if (error.includes(DIG_NOT_CONFIRMED)) return false;
   const parsed = leftGroupsSchema.safeParse(result);
   if (!parsed.success) return false;
   return parsed.data.structure.left.some((group) => group.reason === "not_reached" || group.named.some((cell) => cell.cause === "route"));
@@ -80,6 +82,24 @@ export function wantsFooting(result: Readonly<Record<string, unknown>> | undefin
   return left.some((group) => group.reason === "nothing_to_place_against" || (group.reason === "refused" && group.named.some((cell) => cell.cause === "route")));
 }
 
+/** The cells a `build_structure` call left covered on all six sides: how many, and the few it names. */
+export interface CoveredLeft {
+  readonly count: number;
+  readonly named: readonly Cell[];
+}
+
+/**
+ * What a `build_structure` audit left covered, when every cell it left is so (the same call leaves them again: the runtime
+ * tries no dig at them); null when it left none, or a cell for another reason too.
+ */
+export function coveredLeft(result: Readonly<Record<string, unknown>> | undefined): CoveredLeft | null {
+  const parsed = refusedAuditSchema.safeParse(result);
+  if (!parsed.success) return null;
+  const { left } = parsed.data.structure;
+  if (left.length === 0 || left.some((group) => group.reason !== "covered_on_every_side")) return null;
+  return { count: left.reduce((sum, group) => sum + group.count, 0), named: left.flatMap((group) => group.named.map(({ x, y, z }) => ({ x, y, z }))) };
+}
+
 /** How many cells a `build_structure` audit left, when every one of them was refused (0 when some other reason is in it). */
 export function onlyRefused(result: Readonly<Record<string, unknown>> | undefined): number {
   const parsed = refusedAuditSchema.safeParse(result);
@@ -96,6 +116,22 @@ const structureAuditSchema = z.object({
     missing: z.array(z.object({ block: z.string(), count: z.number() })),
   }),
 });
+
+/** Why the cells a `build_structure` audit left were left, one "<count> <reason>" per group; none without an audit. */
+export function leftReasons(result: Readonly<Record<string, unknown>> | undefined): string[] {
+  const parsed = structureAuditSchema.safeParse(result);
+  return parsed.success ? parsed.data.structure.left.map(({ count, reason }) => `${count} ${reason.replaceAll("_", " ")}`) : [];
+}
+
+const unconfirmedAuditSchema = z.object({ structure: z.object({ placed: z.number(), dug: z.number(), unconfirmed: z.number().default(0) }) });
+
+/** What a build's audit says of its digs: the cells whose dig the server did not confirm, and whether it changed any block. */
+export function unconfirmedDigsOf(result: Readonly<Record<string, unknown>> | undefined): { readonly count: number; readonly changed: boolean } {
+  const parsed = unconfirmedAuditSchema.safeParse(result);
+  if (!parsed.success) return { count: 0, changed: false };
+  const { placed, dug, unconfirmed } = parsed.data.structure;
+  return { count: unconfirmed, changed: dug + placed > 0 };
+}
 
 /**
  * Why cells were left, for the planner: `[BUILD_INCOMPLETE]` errors already list it, but `[BUILD_STOPPED]` and

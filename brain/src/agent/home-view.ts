@@ -3,11 +3,26 @@ import { swappableRoles } from "../building/house-swap.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { heldKinds } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
+import { hasRoom } from "../bot-data-sql.ts";
+import { insideColumns, plotBox } from "../../../src/world/plots.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
 /** Whether a position lies inside the home's box, its edges included. */
 export function insideHome(home: Pick<HomeRecord, "min" | "max">, at: Position): boolean {
   return at.x >= home.min.x && at.x <= home.max.x && at.y >= home.min.y && at.y <= home.max.y && at.z >= home.min.z && at.z <= home.max.z;
+}
+
+/** A claim with no room read: its box is the door cell alone (`claim-house.ts`). */
+export const isRoomless = ({ min, max }: Pick<HomeRecord, "min" | "max">): boolean => min.x === max.x && min.z === max.z;
+
+/** Whether a chest is the home's: inside its box, or, for a claim with no room read, on the 9 x 9 home plot on its door. */
+export function isHomeChest(home: Pick<HomeRecord, "min" | "max" | "door">, at: Position): boolean {
+  return isRoomless(home) ? insideColumns({ min: at, max: at }, plotBox("home", home.door, true)) : insideHome(home, at);
+}
+
+/** The kept no-free-cell fact as the store hint takes it. `roomless`: such a house has no floor the bot can clear for a chest. */
+export function noFreeCellOf(home: HomeRecord, chests: number): { readonly chests: number; readonly roomless?: true } {
+  return { chests, ...(isRoomless(home) && { roomless: true as const }) };
 }
 
 /** The temporary parts with their blocks, in build order (`temporary: wall cobblestone, window open`); null when none. */
@@ -34,10 +49,16 @@ function bedClause(home: HomeRecord, respawn: BotSnapshot["respawn"]): string {
  * of each kind they hold (`stored`).
  */
 export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number; readonly held: ReadonlySet<string>; readonly stored: ReadonlyMap<string, number> } {
-  const inside = chests.filter((chest) => insideHome(home, chest));
+  const inside = chests.filter((chest) => isHomeChest(home, chest));
   const stored = new Map<string, number>();
   for (const { item, count } of inside.flatMap((chest) => chest.items ?? [])) stored.set(item, (stored.get(item) ?? 0) + count);
-  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside), stored };
+  return { room: inside.some(hasRoom), chests: inside.length, held: heldKinds(inside), stored };
+}
+
+/** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
+export function chestsKey(home: HomeRecord, chests: readonly KnownContainer[]): string {
+  const { chests: count, room } = homeChestRoom(home, chests);
+  return `${count}|${room}`;
 }
 
 /** Most kinds a chest clause names; the others are only counted. */
@@ -55,7 +76,7 @@ function contentsClause(chests: readonly KnownContainer[]): string | null {
 
 /** The chests inside the home's box: how many, the slots used of the slots known, any never opened, and what they hold. */
 function chestClause(home: HomeRecord, chests: readonly KnownContainer[]): string {
-  const inside = chests.filter((chest) => insideHome(home, chest));
+  const inside = chests.filter((chest) => isHomeChest(home, chest));
   if (inside.length === 0) return "no chest there";
   const opened = inside.filter((chest) => chest.slotCount !== null);
   const used = inside.reduce((sum, chest) => sum + chest.usedSlots, 0);

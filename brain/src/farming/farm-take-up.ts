@@ -8,20 +8,24 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { tookGround } from "../chat-place.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { saidText } from "../said-text.ts";
+import { farmLand, farmMember, homeUnplotted, leftByMove, ownerWords, workedFarmPlots, type LandPlot } from "../land/farm-land.ts";
 import { isPosition, POSITION } from "../land/plot-said.ts";
-import { namesPlot, plotName } from "../land/places.ts";
+import { plotName, plotsNamed } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
-import { horizontal, landNear, landOutOfReach, ownPlots, sameCentre, type Plot } from "../land/plots.ts";
+import { horizontal, landOutOfReach, sameCentre } from "../land/plots.ts";
+import type { HomeRecord } from "../mind.ts";
 import type { KnownFarm } from "../memory.ts";
-import type { BlockArea, BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey } from "../runtime-types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { homeOutOfReach } from "../skills/light-zone.ts";
 import { navigateInput } from "../skills/positions.ts";
 import type { Step } from "../actions.ts";
+import { plotField } from "./field.ts";
 import { builtBoxesOf, keptCells } from "./farm-growth.ts";
-import { carried, makeFarm, plantingItem, tendKnown, tendPlot } from "./farm-skill.ts";
+import { carried, makeFarm, plantingItem, tendKnown } from "./farm-skill.ts";
+import { tendHow, tendPlot } from "./farm-tend.ts";
 import { farmBox, farmPlot, FARM_SIZES, type FarmPlot, type FarmSize } from "./plot.ts";
 import { farmStandsOnSoil } from "./site.ts";
 
@@ -43,19 +47,27 @@ export function farmsIn(farms: readonly KnownFarm[], dimension: string): KnownFa
 }
 
 /**
+ * The farms of `dimension` the bot works from its home: a note of the land a moved home left (`leftByMove`) is no farm of
+ * its here, so it is never tended, and no hint names it.
+ */
+export function farmsOnWorked(farms: readonly KnownFarm[], areas: readonly ProtectedArea[], self: string, dimension: string, home: Pick<HomeRecord, "door" | "dimension" | "moved"> | null): KnownFarm[] {
+  return farmsIn(farms, dimension).filter((farm) => !leftByMove(farm, areas, self, home));
+}
+
+/**
  * The answer in place of a new farm once {@link KNOWN_FARMS} farms are kept, naming them; null while fewer are. A farm
  * counts when it is on the land a new one would go on (the nearest) and its ground is still soil: one of another land or
  * dimension, or on dead ground, cannot be tended from here and does not count.
  */
 export async function keptFarmsText(
-  context: Pick<SkillContext, "runtime" | "soil" | "self" | "farms">,
+  context: Pick<SkillContext, "runtime" | "soil" | "self" | "farms" | "home">,
   areas: readonly ProtectedArea[],
   at: Pick<BotSnapshot, "position" | "dimension">,
 ): Promise<string | null> {
   const farms = context.farms ?? [];
   // Fewer notes than the limit: nothing to read.
   if (farms.length < KNOWN_FARMS) return null;
-  const land = landNear(ownPlots(areas, context.self ?? "", at.dimension), at.position);
+  const land = farmLand(areas, context.self ?? "", at.dimension, context.home?.() ?? null, at.position).filter((plot) => plot.member === undefined);
   const kept: KnownFarm[] = [];
   for (const farm of farmsIn(farms, at.dimension)) {
     if (!land.some((plot) => insideColumns({ min: farm.centre, max: farm.centre }, plot))) continue;
@@ -66,11 +78,6 @@ export async function keptFarmsText(
   return `you keep ${KNOWN_FARMS} farms in mind: tend those: ${named}; farm with "beside" one's position and no "side" to tend it`;
 }
 
-/** The step that tends the farm whose middle is `water`: a farm step naming its place, with no side (plan 2026-12-22-one-farm-per-order Task 1). */
-export function tendHow(water: Position): string {
-  return `farm with "beside":"${water.x} ${water.y} ${water.z}" and no "side"`;
-}
-
 // A position `beside` (`isPosition`, `POSITION`) is read in `land/plot-said.ts` with the pen's; farm-take-up re-exports it.
 export { isPosition };
 
@@ -79,7 +86,14 @@ function farmList(farms: readonly KnownFarm[]): string {
   return farms.map((farm) => `${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}`).join(", ");
 }
 
-/** What a position `beside` is answered with when it names no farm, and the farms the bot keeps (none: nothing said). */
+/** The bot's own farms in mind on its worked land, of `dimension`: a member's farm, and one a move left, are not told as its own. */
+export async function ownWorkedFarms(context: Pick<SkillContext, "runtime" | "self" | "farms" | "home">, dimension: string): Promise<KnownFarm[]> {
+  const areas = await context.runtime.protectedRegions();
+  const self = context.self ?? "";
+  return farmsOnWorked(context.farms ?? [], areas, self, dimension, context.home?.() ?? null).filter((farm) => farmMember(areas, self, farm) === undefined);
+}
+
+/** What a position `beside` is answered with when it names no farm, and the farms the bot has (none: nothing said). */
 export function positionClause(farms: readonly KnownFarm[]): string {
   if (farms.length === 0) return "";
   const list = farmList(farms);
@@ -91,8 +105,9 @@ export function positionClause(farms: readonly KnownFarm[]): string {
  * not wired, as in a bare test context, is not checked). Null when in reach.
  */
 function reachRefusal(context: SkillContext, areas: readonly ProtectedArea[], snapshot: BotSnapshot): string | null {
-  const land = landNear(ownPlots(areas, context.self ?? "", snapshot.dimension), snapshot.position);
   const home = context.home?.();
+  // A moved home on no plot has no land by it: a new farm is judged from its door, never from the land it left.
+  const land = homeUnplotted(areas, context.self ?? "", snapshot.dimension, home ?? null) ? [] : farmLand(areas, context.self ?? "", snapshot.dimension, home ?? null, snapshot.position);
   return land.length > 0 ? landOutOfReach(land, snapshot, FARM_LAND_WORKS) : home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
 }
 
@@ -108,38 +123,6 @@ export async function newFarmRefusal(context: SkillContext, snapshot: BotSnapsho
   if (reach !== null) return { detail: reach, farmsKept: false };
   const kept = await keptFarmsText(context, areas, snapshot);
   return kept === null ? null : { detail: kept, farmsKept: true };
-}
-
-/** What stands on a farm plot: the size its farmland reaches, that farmland (`x,z`), and the blocks over it, counted. */
-interface Field {
-  readonly size: FarmSize;
-  readonly farmland: ReadonlySet<string>;
-  readonly over: ReadonlyMap<string, number>;
-}
-
-/** How far the largest farm reaches from its middle. */
-const REACH = (FARM_SIZES[FARM_SIZES.length - 1]! - 1) / 2;
-
-/**
- * The field around `centre` (soil on its row or one under it). Its size is that of the outermost ring holding farmland,
- * never its built box: a stopped growth leaves a box larger than its field. Null with no farmland.
- */
-function readField(area: BlockArea, centre: Position): Field | "unloaded" | null {
-  const farmland = new Set<string>();
-  const over = new Map<string, number>();
-  let ring = 0;
-  for (let dx = -REACH; dx <= REACH; dx += 1) for (let dz = -REACH; dz <= REACH; dz += 1) {
-    const [x, z] = [centre.x + dx, centre.z + dz];
-    const column = [-1, 0, 1].map((up) => area.blocks.get(areaKey(x, centre.y + up, z)));
-    if (column.some((block) => block === undefined || block === "unloaded")) return "unloaded";
-    const [under, level, above] = column as [string, string, string];
-    const top = level === "farmland" ? above : under === "farmland" ? level : null;
-    if (top === null || (dx === 0 && dz === 0)) continue;
-    farmland.add(`${x},${z}`);
-    if (top !== "air") over.set(top, (over.get(top) ?? 0) + 1);
-    ring = Math.max(ring, Math.abs(dx), Math.abs(dz));
-  }
-  return ring === 0 ? null : { size: (2 * ring + 1) as FarmSize, farmland, over };
 }
 
 /**
@@ -171,42 +154,46 @@ async function walkToFarm(context: SkillContext, snapshot: BotSnapshot, centre: 
   return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach ${where}: ${there.error ?? there.status}` };
 }
 
-/** A watered farm tended as it stands: its box protected unless one that large is held, then one tend and its note. */
-async function tendTakenUp(context: SkillContext, held: Plot, farm: FarmPlot, crop: string): Promise<SkillResult> {
+/**
+ * A watered farm tended as it stands: its box protected unless one that large is held, then one tend and its note. Another
+ * member's farm (`mine` false) is tended only: no box is protected for it.
+ */
+async function tendTakenUp(context: SkillContext, held: LandPlot, farm: FarmPlot, crop: string): Promise<SkillResult> {
+  const mine = held.member === undefined;
   const { water } = farm;
   const self = context.self ?? "";
-  if (!builtBoxesOf(await context.runtime.protectedRegions(), self, held, water).some((box) => box.size >= farm.size)) {
+  if (mine && !builtBoxesOf(await context.runtime.protectedRegions(), self, held, water).some((box) => box.size >= farm.size)) {
     const box = await protectBuilt(context, held, farmBox(farm), `farm ${crop}`, `Keep my own digging out of my ${crop} farm.`, context.self);
     if (box.status === "failed") return { status: "failed", detail: `could not protect your ${crop} farm: ${box.error}` };
   }
   const plant = carried(await context.runtime.status(), crop) > 0 ? crop : null;
   if (context.signal.aborted) return { status: "stopped" };
-  context.progress?.(`tending my ${crop} farm: harvesting what is ripe and replanting`);
-  const made = { madeAt: new Date().toISOString(), standing: true };
-  return tookGround((await tendPlot(context, farm, crop, plant, made, `found your ${crop} farm again around ${water.x} ${water.y} ${water.z}`)).result);
-}
-
-/** The blocks of the largest farm's square around `centre`, and the field standing there (see {@link readField}). */
-async function plotField(runtime: BotRuntime, centre: Position): Promise<{ readonly area: BlockArea; readonly field: Field | "unloaded" | null }> {
-  const area = await runtime.blocksIn({ x: centre.x - REACH, y: centre.y - 1, z: centre.z - REACH }, { x: centre.x + REACH, y: centre.y + 1, z: centre.z + REACH });
-  return { area, field: readField(area, centre) };
+  context.progress?.(`tending ${mine ? "my" : "a member's"} ${crop} farm: harvesting what is ripe and replanting`);
+  const made = { madeAt: new Date().toISOString(), standing: true, member: held.member };
+  const place = `${water.x} ${water.y} ${water.z}`;
+  const told = mine ? `found your ${crop} farm again around ${place}` : `tended ${crop} farm around ${place}, another member's: its farm is not yours to make`;
+  return tookGround((await tendPlot(context, farm, crop, plant, made, told)).result);
 }
 
 /**
- * An own farm plot with no note, read after the walk there. Watered, its field is tended as it stands, with no leveling
+ * A farm plot with no note, read after the walk there. Watered, its field is tended as it stands, with no leveling
  * and none of a new farm's items. Dry, it is made again at its size with its farmland kept. Its crop is the one standing,
- * else the step's. With no farmland standing there, a new farm of `size` is made on it.
+ * else the step's. With no farmland standing there, a new farm of `size` is made on it. Another member's plot is never
+ * made or watered by the bot: it is tended as it stands, or refused.
  */
-export async function takeUpFarm(context: SkillContext, held: Plot, crop: string, land: readonly Plot[], size: FarmSize): Promise<SkillResult> {
+export async function takeUpFarm(context: SkillContext, held: LandPlot, crop: string, land: readonly LandPlot[], size: FarmSize): Promise<SkillResult> {
   const { centre } = held;
-  const where = `your farm plot around ${centre.x} ${centre.y} ${centre.z}`;
-  const walked = await walkToFarm(context, await context.runtime.status(), centre, where, `my farm plot around ${centre.x} ${centre.y} ${centre.z}`);
+  const mine = held.member === undefined;
+  const at = `farm plot around ${centre.x} ${centre.y} ${centre.z}`;
+  const where = `${ownerWords(held.member)} ${at}`;
+  const walked = await walkToFarm(context, await context.runtime.status(), centre, where, `${mine ? "my" : ownerWords(held.member)} ${at}`);
   if (walked !== null) return walked;
   const { area, field } = await plotField(context.runtime, centre);
   // Before "no farmland": a stopped step must not go on to a new farm, which would reserve and then release this plot.
   if (context.signal.aborted) return { status: "stopped" };
   if (field === "unloaded") return { status: "failed", detail: `${where} is not all loaded: go_to it, then farm` };
   if (field === null) {
+    if (!mine) return { status: "failed", detail: `${where} is another member's and has no farmland: not yours to make; say farm with no "beside" to make your own` };
     // The walk there moved the bot: it is read again.
     const there = await context.runtime.status();
     if (context.signal.aborted) return { status: "stopped" };
@@ -217,6 +204,7 @@ export async function takeUpFarm(context: SkillContext, held: Plot, crop: string
   if (context.signal.aborted) return { status: "stopped" };
   const plot = farmPlot(centre, field.size);
   if (area.blocks.get(areaKey(centre.x, centre.y, centre.z)) !== "water") {
+    if (!mine) return { status: "failed", detail: `${where} is another member's and its middle is dry: not yours to water; say farm with no "beside" to make your own` };
     const kept = { ...plot, keep: keptCells(field.farmland, centre) };
     return makeFarm(context, await context.runtime.status(), kept, standing ?? crop, land);
   }
@@ -229,9 +217,9 @@ export async function takeUpFarm(context: SkillContext, held: Plot, crop: string
  * The farm a `beside` names: its plot of the land (by name, or by a position in its columns) with its note if it has one, else
  * a noted farm with no plot that a position is in.
  */
-type Named = { readonly land: readonly Plot[] } & (
-  | { readonly plot: Plot; readonly known: undefined }
-  | { readonly plot: Plot | undefined; readonly known: KnownFarm }
+type Named = { readonly land: readonly LandPlot[] } & (
+  | { readonly plot: LandPlot; readonly known: undefined }
+  | { readonly plot: LandPlot | undefined; readonly known: KnownFarm }
 );
 
 /** The columns of a noted farm's field (its size around its middle), as a box whose heights do not count. */
@@ -241,16 +229,18 @@ function fieldColumns(farm: KnownFarm): { readonly min: Position; readonly max: 
 }
 
 /** The farm `beside` names from `snapshot`, or null. A bare "farm" names the nearest farm plot; a name is a plot's own (plotName). */
-export function namedFarm(context: Pick<SkillContext, "self" | "farms">, areas: readonly ProtectedArea[], snapshot: BotSnapshot, beside: string): Named | null {
-  const plots = ownPlots(areas, context.self ?? "", snapshot.dimension);
-  const land = landNear(plots, snapshot.position);
+export function namedFarm(context: Pick<SkillContext, "self" | "farms" | "home">, areas: readonly ProtectedArea[], snapshot: BotSnapshot, beside: string): Named | null {
+  const self = context.self ?? "";
+  const home = context.home?.() ?? null;
+  const plots = workedFarmPlots(areas, self, snapshot.dimension, home);
+  const land = farmLand(areas, self, snapshot.dimension, home, snapshot.position);
   const farmPlots = land.filter((plot) => plot.kind === "farm");
-  // A note of another dimension at the same place is another farm's.
-  const farms = farmsIn(context.farms ?? [], snapshot.dimension);
-  const ofPlot = (plot: Plot): Named => ({ land, plot, known: farms.find((farm) => sameCentre(farm.centre, plot.centre)) });
+  // A note of another dimension at the same place is another farm's; one the home's move left is none of this land's.
+  const farms = farmsOnWorked(context.farms ?? [], areas, self, snapshot.dimension, home);
+  const ofPlot = (plot: LandPlot): Named => ({ land, plot, known: farms.find((farm) => sameCentre(farm.centre, plot.centre)) });
   const at = POSITION.exec(beside);
   if (at === null) {
-    const matches = farmPlots.filter((plot) => namesPlot(plot, land, beside));
+    const matches = plotsNamed(land, beside).filter((plot) => plot.kind === "farm");
     const nearest = [...matches].sort((a, b) => horizontal(a.centre, snapshot.position) - horizontal(b.centre, snapshot.position))[0];
     return nearest === undefined ? null : ofPlot(nearest);
   }
@@ -264,9 +254,9 @@ export function namedFarm(context: Pick<SkillContext, "self" | "farms">, areas: 
   return noted === undefined ? null : { land, plot: undefined, known: noted };
 }
 
-/** The refusal of a position with a side that names a farm: the step that tends it, and what a new farm's place takes. */
+/** The refusal of a position with a side that names a farm (`farm`, led by whose it is): the step that tends it, and what a new farm's place takes. */
 function tendAdvice(beside: string, farm: string, how: string, plotText: string): SkillResult {
-  return { status: "failed", detail: `${saidText(beside, 96)} is your ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
+  return { status: "failed", detail: `${saidText(beside, 96)} is ${farm}: ${how} to tend it; a new farm takes a plot's name as "beside"${plotText}` };
 }
 
 /**
@@ -274,20 +264,24 @@ function tendAdvice(beside: string, farm: string, how: string, plotText: string)
  * (a house, the reach, the farms kept: {@link newFarmRefusal}; no crop), else the plot taken up. With a position and a side,
  * the step that takes it up is named when a field stands there and that step would not be refused; else null.
  */
-async function takeUpNamed(context: SkillContext, snapshot: BotSnapshot, step: Extract<Step, { skill: "farm" }>, plot: Plot, land: readonly Plot[]): Promise<SkillResult | null> {
+async function takeUpNamed(context: SkillContext, snapshot: BotSnapshot, step: Extract<Step, { skill: "farm" }>, plot: LandPlot, land: readonly LandPlot[]): Promise<SkillResult | null> {
   const { side, crop } = step;
   if (side !== undefined) {
-    const { field } = await plotField(context.runtime, plot.centre);
+    const { area, field } = await plotField(context.runtime, plot.centre);
     if (context.signal.aborted) return { status: "stopped" };
     if (field === null || field === "unloaded") return null;
+    // A member's dry middle is not the bot's to water: the take-up refuses it, so it is not advised.
+    if (plot.member !== undefined && area.blocks.get(areaKey(plot.centre.x, plot.centre.y, plot.centre.z)) !== "water") return null;
   }
-  const refused = await newFarmRefusal(context, snapshot);
+  // A member's farm takes no plot of the bot's: only its reach is asked, not the house or the farms kept.
+  const refused = plot.member === undefined ? ((await newFarmRefusal(context, snapshot))?.detail ?? null) : reachRefusal(context, await context.runtime.protectedRegions(), snapshot);
   if (context.signal.aborted) return { status: "stopped" };
   if (side !== undefined) {
     // Taking the plot up plants: the step it names needs a crop, as a bare one does.
-    return refused === null ? tendAdvice(step.beside!, "farm", `${tendHow(plot.centre)}, with a "crop",`, ` (${plotName(plot, land)})`) : null;
+    const whose = plot.member === undefined ? "your farm" : plotName(plot, land);
+    return refused === null ? tendAdvice(step.beside!, whose, `${tendHow(plot.centre)}, with a "crop",`, ` (${plotName(plot, land)})`) : null;
   }
-  if (refused !== null) return { status: "failed", detail: refused.detail };
+  if (refused !== null) return { status: "failed", detail: refused };
   return crop === undefined ? { status: "failed", detail: NEEDS_CROP } : takeUpFarm(context, plot, crop, land, step.size ?? FARM_SIZES[0]);
 }
 
@@ -322,12 +316,14 @@ export async function tendNamed(context: SkillContext, snapshot: BotSnapshot, st
   const onSoil = await farmStandsOnSoil(context.runtime, farmPlot(known.centre, known.size as FarmSize), context.soil);
   if (context.signal.aborted) return { status: "stopped" };
   if (!onSoil) return null;
+  const member = farmMember(areas, context.self ?? "", known);
   if (step.side !== undefined) {
     // The advice names the step that tends this farm: only a farm that step tends is named, so the next step is not refused.
     const plotText = named.plot === undefined ? "" : ` (${plotName(named.plot, named.land)})`;
-    return tendAdvice(beside, `${known.crop} farm`, tendHow(known.centre), plotText);
+    return tendAdvice(beside, `${ownerWords(member)} ${known.crop} farm`, tendHow(known.centre), plotText);
   }
-  const walked = await walkToFarm(context, snapshot, known.centre, `your ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`, `my ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`);
+  const farm = `${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`;
+  const walked = await walkToFarm(context, snapshot, known.centre, `${ownerWords(member)} ${farm}`, `${member === undefined ? "my" : ownerWords(member)} ${farm}`);
   if (walked !== null) return walked;
   const now = await context.runtime.status();
   if (context.signal.aborted) return { status: "stopped" };

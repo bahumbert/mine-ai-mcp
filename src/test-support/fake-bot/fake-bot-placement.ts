@@ -285,6 +285,8 @@ function placedCells(bot: FakeBot, world: FakeWorld, name: string, destination: 
       { cell: destination.plus(facing.vector), block: blockWith(bot, name, { part: "head", facing: facing.name }) },
     ];
   }
+  // A torch clicked on a side face stands out from it as a wall torch (contract check `support-lost`).
+  if (name === "torch" && face.y === 0) return [{ cell: destination, block: blockWith(bot, "wall_torch", { facing: directionOf(face) }) }];
   return [{ cell: destination, block: name }];
 }
 

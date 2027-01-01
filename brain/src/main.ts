@@ -1,24 +1,27 @@
-import { dirname, join } from "node:path";
-import { Agent } from "./agent.ts";
-import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
-import { botsReached, meetBot, type FirstContact } from "./first-contact.ts";
+import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
+import { botsReached, openBrainLog } from "./first-contact.ts";
 import type { BrainLog } from "./brain-log.ts";
 import { OpenAiCompatibleModel } from "./chat-model.ts";
 import { readLocalizedChat } from "./chat-range.ts";
 import { ConversationBudget, maxConversations } from "./conversation/controller.ts";
 import { LlmMind, type LocalizedChat } from "./llm-mind.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
+import { ChestBoard } from "./relations/chest-board.ts";
 import { TradeBoard } from "./relations/board.ts";
-import { ModelQueue, MODEL_QUEUE_FILE, startStaggered } from "./model-queue.ts";
-import { OtherAgents } from "./other-agents.ts";
+import { VillageBoard } from "./village/board.ts";
+import { ModelQueue, startStaggered } from "./model-queue.ts";
+import { BrainRoster, type RosterDeps, type RosterShared } from "./roster.ts";
+import { serveRoster } from "./roster-stdin.ts";
+import { ENGINE_SETTINGS } from "./engine-settings.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
 import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
+import { timeoutSignal } from "./wall-timers.ts";
 import { FixedGameData } from "./gathering/fixed-game-data.ts";
 
-const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
+const USAGE = `Usage: bun brain/src/main.ts (--agent <persona.json>=<mcp url> [--agent ...] | --roster-stdin) [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
   --agent            A persona file and the MCP endpoint of the bot host playing it (repeat for more agents).
                      The persona's username must match that host's --username.
@@ -56,6 +59,8 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
   --start-gap        Seconds between one agent's start and the next one's (default 0: all at once). The model server
                      queues first calls from many bots at once for a minute or more.
   --start-when-free  Also start the next agent only once a model slot is free (needs --model-slots).
+  --roster-stdin     Serve the roster from stdin instead of --agent: add and remove commands in, one event line per command out
+                     (the launcher's protocol, brain/src/roster-protocol.ts). Takes no --agent.
   --max-conversations  How many conversations this brain's characters may have opened at once (default 2; 0: none opens one).
                      Conversations are spec 2026-10-18-conversations-design.
 
@@ -142,119 +147,151 @@ function positiveInteger(value: string | undefined): number | null {
   return value !== undefined && Number.isInteger(number) && number > 0 ? number : null;
 }
 
-/**
- * The bots to play, each with its runtime and brain log: the first contact with a host waits for a starting body, and a
- * bot whose body does not come up is left out.
- */
-async function reachBots(specs: readonly AgentSpec[], personas: readonly Persona[]) {
-  const met = await botsReached(specs.map(({ url }, index) => {
-    const { id, username } = personas[index]!;
-    const log = botLog(id);
-    const connect = (contact: FirstContact) => McpBotRuntime.connect(url, `agent-${id}`, username, contact);
-    return { log, contact: meetBot(url, connect, { log }) };
-  }));
-  return met.flatMap((bot, index) => (bot === null ? [] : [{ ...bot, persona: personas[index]! }]));
-}
-
-/** One mind per persona, its three tiers counted by the brain's model queue and reported to its brain log. */
-function createMinds(
-  personas: readonly Persona[],
-  brainLogs: readonly (BrainLog | null)[],
+/** One persona's mind, its three tiers counted by the brain's model queue and reported to its brain log. */
+function createMind(
+  persona: Persona,
+  brainLog: BrainLog | null,
   queue: ModelQueue,
   overrides: Readonly<Record<"chat" | "action" | "planner", string | undefined>>,
   localizedChat: LocalizedChat | undefined,
-): LlmMind[] {
-  return personas.map((persona, index) => {
-    // The order check (plan 2026-12-10-order-completion-a8 T37) asks the action model, tracked once.
-    const action = queue.track(createModel(persona, "action", overrides.action), persona.id);
-    const models = {
-      chat: queue.track(createModel(persona, "chat", overrides.chat), persona.id),
-      action,
-      check: action,
-      planner: queue.track(createModel(persona, "planner", overrides.planner), persona.id),
-    };
-    console.log(`[${persona.id}] models: chat ${models.chat.name}, action ${models.action.name}, planner ${models.planner.name}`);
-    const brainLog = brainLogs[index];
-    console.log(`[${persona.id}] brain log: ${brainLog?.path ?? "none (the host did not say where its bot data is)"}`);
-    return new LlmMind(models, brainLog === null ? undefined : (call) => brainLog?.write({ kind: "model", ...call }), localizedChat);
+): LlmMind {
+  // The order check (plan 2026-12-10-order-completion-a8 T37) asks the action model, tracked once.
+  const action = queue.track(createModel(persona, "action", overrides.action), persona.id);
+  const models = {
+    chat: queue.track(createModel(persona, "chat", overrides.chat), persona.id),
+    action,
+    check: action,
+    planner: queue.track(createModel(persona, "planner", overrides.planner), persona.id),
+  };
+  console.log(`[${persona.id}] models: chat ${models.chat.name}, action ${models.action.name}, planner ${models.planner.name}`);
+  console.log(`[${persona.id}] brain log: ${brainLog?.path ?? "none (the host did not say where its bot data is)"}`);
+  return new LlmMind(models, brainLog === null ? undefined : (call) => brainLog?.write({ kind: "model", ...call }), localizedChat);
+}
+
+/** The relations settings of the first persona (the engine defaults with no persona, as with --roster-stdin). */
+async function firstRelations(specs: readonly AgentSpec[], goalCalls: number | undefined): Promise<typeof ENGINE_SETTINGS.relations> {
+  if (specs.length === 0) return ENGINE_SETTINGS.relations;
+  const firstPersona = (await loadAgentPersonas([specs[0]!.personaPath], goalCalls, loadPersona))[0];
+  if (firstPersona === undefined) throw new Error(`no persona in ${specs[0]!.personaPath}`);
+  return firstPersona.settings.relations;
+}
+
+/** The launcher's bots: commands on stdin, events on stdout. SIGINT or SIGTERM closes the input, which stops the bots. */
+async function serveStdinRoster(roster: BrainRoster, queue: ModelQueue, shutdown: AbortController, gapMs: number, startWhenFree: boolean): Promise<void> {
+  const inputDone = new AbortController();
+  process.once("SIGINT", () => inputDone.abort());
+  process.once("SIGTERM", () => inputDone.abort());
+  await serveRoster({
+    roster,
+    input: process.stdin,
+    write: (line) => console.log(line),
+    stop: () => shutdown.abort(),
+    gapMs,
+    whenFree: startWhenFree ? (signal) => queue.whenFree(signal) : () => Promise.resolve(),
+    signal: inputDone.signal,
+    log: (line) => console.log(`${new Date().toISOString()} [roster] ${line}`),
   });
+  queue.flush();
+  // The bots have stopped or their bound has passed. A hung connect or step still holds its socket or timer, which would
+  // keep this process alive with no one to talk to (the brain's log and queue files are written synchronously).
+  process.exit(0);
+}
+
+/** The stop words of the process, from `--stop-words` or the environment, said in the log when there are any. */
+function processStopWords(flag: string | undefined): ReturnType<typeof parseStopWords> {
+  const stopWords = parseStopWords(flag ?? env("MINE_AI_STOP_WORDS"));
+  if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
+  return stopWords;
+}
+
+/** The model queue of the process, its bot chat cap read from `--chat-slots` or the environment. Its file is set by the roster, from the first started bot's brain log (the server folder the monitor reads). */
+function processQueue(slots: number | null, chatSlotsFlag: string | undefined): ModelQueue {
+  const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
+  const chatSlots = chatSlotsFor(slots, chatSlotsFlag, env("MODEL_CHAT_SLOTS"), queueLog);
+  const queue = new ModelQueue({ slots, chatSlots, file: null, log: queueLog });
+  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
+  return queue;
 }
 
 async function main(): Promise<void> {
   const { values } = parseBrainArgs();
-  if (values.help || values.agent === undefined) {
+  const rosterStdin = values["roster-stdin"] === true;
+  if (values.help || (values.agent === undefined && !rosterStdin)) {
     console.log(USAGE);
     return;
   }
-  const specs = readSpecs(values.agent);
+  if (rosterStdin && values.agent !== undefined) throw new Error("[BAD_START_ARG] --roster-stdin takes no --agent");
+  const specs = values.agent === undefined ? [] : readSpecs(values.agent);
   const goalCalls = goalCallsLimit(values["goal-calls-per-minute"] ?? env("MINE_AI_GOAL_CALLS_PER_MINUTE"));
   if (goalCalls !== undefined) console.log(`goal calls per minute: ${goalCalls}`);
-  const personas = await loadAgentPersonas(specs.map((spec) => spec.personaPath), goalCalls, loadPersona);
-  const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
-  const usernames = personas.map((persona) => persona.username);
-  const otherAgentsFile = values["other-agents-file"];
-  const bots = await reachBots(specs, personas);
-  const brainLogs = bots.map((bot) => bot.brainLog);
   const slots = positiveInteger(values["model-slots"] ?? env("MODEL_SLOTS"));
   const gapMs = startGapMs(values["start-gap"]);
+  if (values["start-when-free"] && slots === null) throw new Error("[BAD_START_ARG] --start-when-free needs --model-slots (or MODEL_SLOTS)");
+  // The first persona's settings size the process's boards (as they always did); every persona loads again in the roster.
+  // With --roster-stdin there is no first persona: the bots come later, each with its own, so the boards take the engine defaults.
+  const relations = await firstRelations(specs, goalCalls);
+  const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const everyone = new EveryoneLines();
   const tradeBoard = new TradeBoard((line) => console.log(`${new Date().toISOString()} [board] ${line}`));
+  // One village board and one chest board for the process; each bot joins them on start (roster), the village board
+  // through its agent's village part (village/controller.ts, none with relations off).
+  const villageBoard = new VillageBoard({ startMinutes: relations.startMinutes, offersForgetMinutes: relations.offersForgetMinutes, payBackMinutes: relations.payBackMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
-  const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
-  if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
+  const stopWords = processStopWords(values["stop-words"]);
   const speakerBudget = new SpeakerBudget(speakerBudgetLimits(values["speaker-chat-per-minute"] ?? env("MINE_AI_SPEAKER_CHAT_PER_MINUTE"), values["speaker-chat-burst"] ?? env("MINE_AI_SPEAKER_CHAT_BURST")));
-  if (values["start-when-free"] && slots === null) throw new Error("[BAD_START_ARG] --start-when-free needs --model-slots (or MODEL_SLOTS)");
-  // <server dir>/bots/<bot>/brain.jsonl: the queue file goes in the server folder, where the monitor finds it from any bot.
-  const firstLog = brainLogs.find((log) => log !== null);
-  const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
-  const chatSlots = chatSlotsFor(slots, values["chat-slots"], env("MODEL_CHAT_SLOTS"), queueLog);
-  const queue = new ModelQueue({ slots, chatSlots, file: firstLog === undefined ? null : join(dirname(dirname(dirname(firstLog.path))), MODEL_QUEUE_FILE), log: queueLog });
-  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
+  const queue = processQueue(slots, values["chat-slots"]);
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
-  const minds = createMinds(bots.map((bot) => bot.persona), brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
+  const modelOverrides = { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] };
   // What a till failed on is learned once for every character of the process; the game's recipes and drops are read once.
   const soil = new TillFacts();
   const gameData = new FixedGameData();
 
   const shutdown = new AbortController();
+
+  const deps: RosterDeps = {
+    loadPersona,
+    // The brain log's read of the host's `/health` is bounded: a host that takes the connection and never answers gives no log, the bot runs.
+    openBrainLog: (url, contact) => openBrainLog(url, { ...contact, fetch: (input, init) => fetch(input, { ...init, signal: timeoutSignal(10_000) }) }),
+    connect: (url, clientName, username, contact) => McpBotRuntime.connect(url, clientName, username, contact),
+    createMind: (persona, brainLog) => createMind(persona, brainLog, queue, modelOverrides, localizedChat),
+    log: (line) => console.log(line),
+  };
+  const shared: RosterShared = {
+    tradeBoard,
+    chestBoard,
+    village: villageBoard,
+    everyone,
+    speakerBudget,
+    soil,
+    gameData,
+    budget,
+    queue,
+    stopWords,
+    knownNames,
+    extraOthers: values["other-agent"] ?? [],
+    otherAgentsFile: values["other-agents-file"] ?? null,
+    ...(localizedChat !== undefined && { localizedChat }),
+    ...(goalCalls !== undefined && { goalCalls }),
+  };
+  const roster = new BrainRoster(deps, shared, shutdown.signal);
+  if (rosterStdin) return serveStdinRoster(roster, queue, shutdown, gapMs, values["start-when-free"] === true);
+  // Each bot's first contact is its prepare (roster.ts): a bot whose body does not come up is left out, the others play (`botsReached`).
+  const met = await botsReached(specs.map((spec) => ({ log: botLog(spec.personaPath), contact: roster.prepare({ id: spec.personaPath, personaPath: spec.personaPath, url: spec.url }) })));
+  const prepared = met.flatMap((bot) => (bot === null ? [] : [bot]));
+  // Registered only after the connects: nothing watches the signal while the bots connect, so until then a signal ends the process.
   process.once("SIGINT", () => shutdown.abort());
   process.once("SIGTERM", () => shutdown.abort());
 
-  const runs: Promise<void>[] = [];
   await startStaggered(
-    bots.map((bot, index) => ({ ...bot, index })),
-    ({ persona, runtime, brainLog, index }, afterMs) => {
-      const log = botLog(persona.id);
-      const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
-      const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
-      const agent = new Agent({
-        persona,
-        runtime,
-        mind: minds[index]!,
-        otherAgents,
-        knownNames,
-        soil,
-        gameData,
-        everyone,
-        speakerBudget,
-        stopWords,
-        tradeBoard,
-        conversations: { budget, modelFree: () => queue.freeFor(persona.id), shutdown: shutdown.signal },
-        ...(localizedChat !== undefined && { localizedChat }),
-        log,
-        ...(brainLog !== null && { journal: (event) => brainLog.write(event) }),
-      });
-      queue.started(persona.id);
-      const after = afterMs === null ? "first" : `+${(afterMs / 1000).toFixed(1)}s after the previous`;
-      log(`started ${persona.id} (${after}, ${queue.inFlight()} model calls in flight)`);
-      runs.push(agent.run(shutdown.signal).catch((error: unknown) => log(`stopped on error: ${String(error)}`)));
-    },
+    prepared,
+    (bot, afterMs) => roster.start(bot, afterMs),
     { gapMs, whenFree: values["start-when-free"] ? (signal) => queue.whenFree(signal) : null, signal: shutdown.signal },
   );
-  await Promise.all(runs);
+  await roster.done();
   queue.flush();
-  await Promise.all(bots.map((bot) => bot.runtime.close()));
+  await Promise.all(prepared.map((bot) => bot.runtime.close()));
 }
 
 await main();

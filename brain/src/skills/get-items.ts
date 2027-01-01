@@ -1,17 +1,25 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
+import { holds } from "#src/world/chest-owner.js";
 import { describeMaterials } from "../building/blueprint.ts";
-import { chestNote, chestsHolding, planChestStops, takeFromChests, type ChestStop, type HeldStock } from "../gathering/chest-stock.ts";
+import type { ActOutcome } from "../body.ts";
+import { plotBoxesIn } from "../chest-facts.ts";
+import { claimStock, stillLent } from "../gathering/claim-chests.ts";
+import { chestKey, chestNote, fartherChests, loanGrantsLeft, loansIn, nextChestStop, takeableStock, takeFromChests, type ChestStop, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
 import { stalledRequest } from "../gathering/gather-action.ts";
+import { takeAtStop } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units } from "../gathering/gather-materials.ts";
 import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FOOD, foodSources, type FoodSource } from "../gathering/food-source.ts";
-import { CHEST_FETCH_RANGE, FOOD_SOURCE_TRIES, MAX_CHEST_STOPS } from "../gathering/limits.ts";
+import { CHEST_FETCH_RANGE, FOOD_SOURCE_TRIES } from "../gathering/limits.ts";
 import { carried, type Stacks } from "../gathering/stacks.ts";
 import { isWetSite } from "../gathering/stations.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import type { WarehouseNote } from "../village/places-note.ts";
+import { inWarehouse, tellStock, usableWarehouse, warehouseChests } from "../village/warehouse.ts";
 import { mergedKeep, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import { awayFrom, backStep, failedStartNote, houseScaffoldKeep } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
@@ -63,28 +71,124 @@ export async function getItems(context: SkillContext, items: Asked, options: Get
 /** The fetch of named items: the known chests first (when asked), then the gathering engine, then the walk back (as `options` say). */
 async function fetchItems(context: SkillContext, items: Asked, options: FetchOptions): Promise<SkillResult> {
   const before = await context.runtime.status();
-  const stock = options.fromChests === true ? await chestsHolding(context.runtime, items.map(({ item }) => item), before.position, before.dimension) : [];
-  const { stops } = planChestStops(items, stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  const fetch = () => fetchAndReturn(context, before, items, options, stock, stops);
+  const self = context.self ?? null;
+  const names = items.map(({ item }) => item);
+  const board = context.chestBoard;
+  const loans = options.fromChests === true && self !== null && board !== undefined ? loansIn(board, self, before.dimension) : new Map<string, ChestLoan>();
+  // The bot's own chests, and the lent ones capped at what the grant rows still allow (spec D1, D6).
+  const shared = options.fromChests === true ? usableWarehouse(context.villageMove?.warehouse, context.areas ?? [], before.dimension) : null;
+  const read = async () => options.fromChests === true ? takeableStock(context.runtime, self, loans, names, before.position, before.dimension) : [];
+  let stock = await read();
+  if (shared !== null && toldOnly(shared, stock, names, before.position)) {
+    const ended = await lookInWarehouse(context, shared, before.dimension);
+    if (ended !== null) return ended;
+    stock = await read();
+  }
+  // A player's yes names no chest: what it lends is looked for in their claim, when the chests known here are short.
+  const claim = await claimStock(context, loans, items, stock, before.position);
+  if (claim.cut !== undefined) return context.signal.aborted ? { status: "stopped" } : endedLook(claim.cut);
+  stock = [...stock, ...claim.rows];
+  // The grants read now: each stop and the note are planned from what the grant rows and the loans allow at that moment.
+  const grantsNow = async (): Promise<Map<string, number>> => self === null || loans.size === 0 ? new Map<string, number>() : loanGrantsLeft(context.runtime, self, loans);
+  // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
+  // A lender who stopped, left or whose grant ended gives no more from the next stop on, before the grant is revoked.
+  const openRows = (short: Asked, visited: ReadonlySet<string>) => stillLent(context, loans, stock.filter((row) => !visited.has(chestKey(row))), short, claim.notes);
+  const nextStop: NextStop = async (short, visited) => nextChestStop(short, await openRows(short, visited), CHEST_FETCH_RANGE, await grantsNow());
+  const chests: Chests = { stock, loans, nextStop, grantsNow };
+  const fetch = () => fetchAndReturn(context, before, items, options, shared === null ? chests : { ...chests, shared });
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
-  return stops.length === 0 ? fetch() : withMaterialsKept(context.runtime, items.map(({ item }) => item), fetch);
+  const result = await ((await nextStop(items, new Set())) === undefined ? fetch() : withMaterialsKept(context.runtime, names, fetch));
+  return ledBy(claim.notes, result);
 }
 
-/** Which of `stops` are the character's own chests, so that what they give is its stock: a chest found beside a known own one is the other half of it, and with the list unread each may be its own (undefined: all of them). */
-async function ownStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, stops: readonly ChestStop[]): Promise<((stop: ChestStop) => boolean) | undefined> {
-  if (tookStock === undefined || self === undefined || stops.length === 0) return undefined;
+/** A result with what was found about the lenders' chests said first. */
+function ledBy(notes: readonly string[], result: SkillResult): SkillResult {
+  return notes.length === 0 || result.status === "stopped" ? result : { ...result, detail: `${notes.join("; ")}; ${result.detail}` };
+}
+
+/** Whether a look into chests before the fetch ends the step: it was cut by a reflex or an event, or it spent a hold (the next order would meet it again). */
+const endsFetch = ({ status, error }: ActOutcome): boolean => status === "cancelled" || stalledRequest(error ?? undefined);
+
+/** The end of a fetch whose look into chests {@link endsFetch}. */
+function endedLook({ error }: ActOutcome): SkillResult {
+  // A spent hold says its own words, as one met at a chest stop.
+  if (error !== null && stalledRequest(error)) return { status: "failed", detail: error };
+  return { status: "failed", detail: `${error ?? "cancelled"} (the body was taken: a reflex or an event cut it short; send get_items again when it is over)` };
+}
+
+/** The chests a fetch may stop at: the stock read, the loans behind its lent chests, the stop each step plans, and the grants read now (for the note of what is left). */
+interface Chests {
+  readonly stock: readonly HeldStock[];
+  readonly loans: ReadonlyMap<string, ChestLoan>;
+  readonly nextStop: NextStop;
+  readonly grantsNow: () => Promise<Map<string, number>>;
+  /** The village warehouse the bot may use: a take from it tells the members the stock left. */
+  readonly shared?: WarehouseNote;
+}
+
+/** Whether some wanted item is in the warehouse only by what was told of it: no chest seen inside its box holds that item, and it is in range. */
+function toldOnly(shared: WarehouseNote, stock: readonly HeldStock[], names: readonly string[], from: Position): boolean {
+  return Math.hypot(shared.door.x - from.x, shared.door.z - from.z) <= CHEST_FETCH_RANGE
+    && (shared.stock ?? []).some(({ item, count }) => count > 0 && names.includes(item) && !stock.some((row) => row.item === item && inWarehouse(shared, row)));
+}
+
+/**
+ * Walks to the warehouse and opens its chests, so that what they hold is known: the chest round then takes from them, and
+ * what they show is told as the stock. Null to go on, else the step's end (stopped, the body was taken, or a spent hold).
+ */
+async function lookInWarehouse(context: SkillContext, shared: WarehouseNote, dimension: string): Promise<SkillResult | null> {
+  const why = "Look in the village warehouse for what I need.";
+  const walk = await context.body.act("navigate", navigateInput(shared.door, GO_TO_RANGE), why, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  if (endsFetch(walk)) return endedLook(walk);
+  if (walk.status !== "succeeded") return null;
+  const chests = await warehouseChests(context.runtime, shared);
+  let seen = chests.length === 0;
+  for (const { x, y, z } of chests) {
+    const opened = await context.body.act("use_container", { operation: "inspect", x, y, z }, why, { signal: context.signal });
+    if (context.signal.aborted) return { status: "stopped" };
+    if (endsFetch(opened)) return endedLook(opened);
+    seen ||= opened.status === "succeeded";
+  }
+  // With no chest opened it saw nothing: the stock it was told stays.
+  if (seen) await tellStock(context, shared, dimension, []);
+  return null;
+}
+
+/**
+ * Which stops give the character's stock, not fetched work (plan 2026-12-25-collab-after-trust Task 1b): a lent chest
+ * (`owner` set), a chest of a village warehouse (the fetch's `shared` one, or a warehouse plot's, whoever placed it) and its
+ * own chests. A chest found beside a known own one is the other half of it, and with the list unread each may be its own.
+ */
+async function stockStops({ tookStock, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, chestsKnown: boolean, shared: WarehouseNote | undefined): Promise<(stop: ChestStop) => boolean> {
+  const every = () => true;
+  if (tookStock === undefined || self === undefined || !chestsKnown) return every;
   // A little farther than the stops go: the question counts from the block it stands in, and the known half may be the farther one.
   const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE + 3, dimension).catch(() => null);
-  return own === null ? undefined : (stop) => own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
+  if (own === null) return every;
+  const plots = plotBoxesIn(await runtime.protectedRegions().catch(() => []), dimension);
+  const warehouses = [...plots.stores, ...(shared === undefined ? [] : [shared])];
+  return (stop) => stop.owner !== undefined || warehouses.some((box) => holds(box, stop)) || own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1);
 }
 
-async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, stock: readonly HeldStock[], stops: readonly ChestStop[]): Promise<SkillResult> {
+async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, chests: Chests): Promise<SkillResult> {
   const { purpose, reserve, means, ignoreClaims, walkKeep = means === true ? await houseScaffoldKeep(context) : NO_KEEP } = options; // a means fetch keeps no bill; its walks keep the house's scaffold
   const { position: start, inventory, dimension: startDimension } = before;
   const targets = items.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
-  const taking = await takeFromChests(context, stops, await ownStops(context, before, stops));
+  // What a stop took of a loan counts as it ends, and its lender hears of its chest: a stopped or thrown step too.
+  const { shared } = chests;
+  let fromShared = false;
+  const taking = await takeFromChests(context, items, chests.nextStop, (at, take) => takeAtStop(context, chests.loans, at, async () => {
+    const stop = await take();
+    if (shared !== undefined && stop.gave.length > 0 && inWarehouse(shared, stop.stop)) {
+      fromShared = true;
+      context.villageMove?.gifts?.took(stop.gave);
+    }
+    return stop;
+  }), await stockStops(context, before, chests.stock.length > 0, shared));
+  if (shared !== undefined && fromShared) await tellStock(context, shared, startDimension, []);
   const took = taking.clauses.map((clause) => `${clause}; `).join("");
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   // A spent hold at a chest: the next leg or source would be refused the same way, so the fetch fails here, not as a refused source (plan 2026-12-28-fix-repeated-holds Task 2).
@@ -94,7 +198,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
     return purpose === undefined ? wearGained(context, before, failed) : failed;
   }
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
-  const note = chestNote(await chestsLeftBehind(context, stock, targets));
+  const note = chestNote(await chestsLeftBehind(context, chests, targets));
   // What was taken leads the detail and the chest left behind ends it, whatever else the step says between.
   const told = (result: SkillResult, away = ""): SkillResult => result.status === "stopped" ? result : { ...result, detail: `${took}${result.detail}${away}${note}` };
   // A fetch for a purpose leaves wearing to its caller; a fetch for its own items wears what it gained, done or failed (plan 2026-12-13-l6fix-armour T4).
@@ -110,7 +214,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
   const usedOwn = gathered.usedOwn !== undefined ? { usedOwn: gathered.usedOwn } : {};
   const kept = mergedKeep(walkKeep, { items: items.map(({ item }) => item), reserve: [], scaffold: [] });
-  const back = options.walksBack === false ? { kind: "near" as const } : await comeBack(context, start, stops.length > 0, kept, keep);
+  const back = options.walksBack === false ? { kind: "near" as const } : await comeBack(context, start, taking.made > 0, kept, keep);
   if (back.kind === "stopped") return await stillCarrying(context, targets) ? finish({ status: "done", detail: `${detail}; the walk back was stopped: go_to back to where the fetch began`, ...usedOwn }) : { status: "stopped" };
   if (back.kind === "dry") return finish({ status: "done", detail: `${detail}; stayed on dry land: where the fetch started is in water`, ...usedOwn });
   // The items are carried: that is the fetch done; the next step walks where it needs to (live 2026-10-10 run 10: a failed fetch looped the explore).
@@ -148,12 +252,15 @@ async function walkBack(context: SkillContext, start: Position, afterChestStop: 
   }
 }
 
-/** The nearest chest beyond the range for each item still short after the chest stops (a read of the inventory, only when a chest was known). */
-async function chestsLeftBehind(context: SkillContext, stock: readonly HeldStock[], targets: Asked): Promise<readonly HeldStock[]> {
+/**
+ * The nearest chest beyond the range for each item still short after the chest stops (a read of the inventory, and of the grants
+ * after the stops, only when a chest was known): a lent chest is noted for what its grant still allows.
+ */
+async function chestsLeftBehind(context: SkillContext, { stock, grantsNow }: Chests, targets: Asked): Promise<readonly HeldStock[]> {
   if (stock.length === 0) return [];
   const { inventory } = await context.runtime.status();
   const short = targets.map(({ item, count }) => ({ item, count: count - carried(inventory, item) }));
-  return planChestStops(short, stock, CHEST_FETCH_RANGE, 0).farther;
+  return fartherChests(short, stock, CHEST_FETCH_RANGE, await grantsNow());
 }
 
 /**
@@ -214,7 +321,7 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
   while (tried.size < FOOD_SOURCE_TRIES) {
     const now = await context.runtime.status();
     if (units(foodsGained(start.inventory, now.inventory, foods)) >= asked) break;
-    const sources = await foodSources(context.runtime, now, context.signal).catch(() => []);
+    const sources = await foodSources(context.runtime, context.self ?? null, now, context.signal).catch(() => []);
     if (context.signal.aborted) return { status: "stopped" };
     const source = sources.find((candidate) => !tried.has(sourceKey(candidate)));
     if (source === undefined) break;

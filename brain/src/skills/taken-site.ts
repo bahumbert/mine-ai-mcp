@@ -51,10 +51,13 @@ export async function takenSiteRefusal(context: SkillContext, at: Taken, hooks: 
   hooks.giveUp();
   await hooks.giveBack();
   await holdSite(context, plan);
-  const next = starter ? await nextSpot(context, status) : null;
+  // A far spot is no use to a step placed by "beside" or "side", nor to a move whose partner is there to build beside.
+  const placed = step.beside !== undefined || step.side !== undefined || context.villageMove?.pendingMove()?.partnerOnline === true;
+  const next = starter && !placed ? await nextSpot(context, status) : null;
   const head = `${TAKEN_HEAD}${placeText(plan.site.door)}: `;
   const body = resumed === null ? "nothing was dug or built there" : `your unfinished ${plan.template.kind} there is given up, nothing was dug or built`;
-  const tail = next === null ? "; build somewhere else" : `; the next best known spot: ${JSON.stringify({ ...step, x: next.door.x, y: next.door.y, z: next.door.z })} builds it there`;
+  const other = placed ? `; try another "beside" or "side"` : "; build somewhere else";
+  const tail = next === null ? other : `; the next best known spot: ${JSON.stringify({ ...step, x: next.door.x, y: next.door.y, z: next.door.z })} builds it there`;
   return { status: "failed", detail: `${head}${body}${tail}` };
 }
 

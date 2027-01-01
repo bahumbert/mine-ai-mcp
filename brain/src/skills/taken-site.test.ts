@@ -7,7 +7,7 @@ import { planTemplate, siteAt, type HousePlan, type Site } from "../building/pla
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import { BodyDown, type Position } from "../runtime-client.ts";
 import { LandSurvey } from "../land/survey.ts";
-import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { takenSiteRefusal, TAKEN_HEAD } from "./taken-site.ts";
 import { builds, contextFor } from "./skill-fixtures.test.ts";
@@ -76,6 +76,36 @@ test("the next best known spot is named, and a build at the spot the text names 
   runtime.queryBotData = async () => [];
   const built = await runStep(stepSchema.parse(JSON.parse(named)), context);
   assert.equal(built.status, "done", detailOf(built));
+});
+
+const movePending = (partnerOnline: boolean): SkillContext["villageMove"] =>
+  ({ pendingMove: () => ({ partner: "Theo", door: null, partnerOnline }), moveDone: () => undefined }) as unknown as SkillContext["villageMove"];
+const PLACE_WORDS = `${STANDING}: nothing was dug or built there; try another "beside" or "side"`;
+
+for (const [name, placed, extra] of [
+  ["a step with a side", { side: "north" }, {}],
+  ["a move to a partner online", {}, { villageMove: movePending(true) }],
+] as const) {
+  test(`a taken site of ${name} names "beside" or "side" and no far spot`, async () => {
+    const runtime = site([{ name: "dirt", count: 25 }]);
+    standWalls(runtime, starter);
+    runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[0, 0, 64, 0, 0, 0, 5, 6]] : []);
+    const { context } = agent(runtime);
+    const step = buildStep({ ...AT_DOOR, ...placed });
+    const hooks = { giveBack: async () => undefined, giveUp: () => undefined };
+    const refused = await takenSiteRefusal({ ...context, ...extra }, { plan: planAt(starter), step, own: true, resumed: null }, hooks);
+    assert.equal(refused?.status === "failed" && refused.detail, PLACE_WORDS);
+  });
+}
+
+test("a taken site with a move to a partner away still names the next best known spot", async () => {
+  const runtime = site([{ name: "dirt", count: 25 }]);
+  standWalls(runtime, starter);
+  runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? [[0, 0, 64, 0, 0, 0, 5, 6]] : []);
+  const { context } = agent(runtime);
+  const hooks = { giveBack: async () => undefined, giveUp: () => undefined };
+  const refused = await takenSiteRefusal({ ...context, villageMove: movePending(false) }, { plan: planAt(starter), step: buildStep(AT_DOOR), own: true, resumed: null }, hooks);
+  assert.match((refused?.status === "failed" && refused.detail) || "", /the next best known spot: \{.*\} builds it there$/u);
 });
 
 test("walls that come into the world on the walk to the spot: the same refusal, after the walk", async () => {

@@ -1,6 +1,6 @@
 // What the mind is asked and answers about conversations: a talk's facts, its opening and its gist (split out of mind.ts, which exports them).
 import type { ConversationKind, PlannedLength } from "./conversation/state.ts";
-import type { ChatLine, TradeDecision } from "./mind.ts";
+import type { ChatLine, TradeDecision, VillageDecision } from "./mind.ts";
 import type { Persona } from "./persona.ts";
 import type { ItemCount } from "./relations/types.ts";
 
@@ -54,6 +54,12 @@ export interface OpeningInput {
   readonly relations?: readonly string[];
   /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. `terms`: it was sent to propose exactly this swap. */
   readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[]; readonly terms?: Pick<TradeDecision, "give" | "get"> };
+  /** Living together with the one near (the village field of the opening call); its facts line is shown, and only then is a proposal read. */
+  readonly village?: { readonly facts: string };
+  /** The bot's own turn in a talk it came to: the partner was called over and has come (plan 2026-12-23-collab-s1-move-in Task 9e). */
+  readonly called?: true;
+  /** The bot's own turn: the lines said so far in the talk, its own and its partners', oldest first. */
+  readonly said?: readonly { readonly speaker: string; readonly text: string }[];
 }
 
 export interface OpeningDecision {
@@ -65,6 +71,8 @@ export interface OpeningDecision {
   /** The names the opening line asks for items or help and what; only read when the opening was given relations. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;
+  /** A proposal to live together, only with `OpeningInput.village`, an opening and action "propose". */
+  readonly village?: VillageDecision;
 }
 
 export interface GistInput {

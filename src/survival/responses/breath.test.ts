@@ -5,7 +5,12 @@ import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/inde
 import { watch } from "../../test-support/pending.js";
 import { waterFixture } from "../../test-support/water.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { setSignClaimsProvider } from "../../world/claim-provider.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
+import { claimsHeldBy } from "../../test-support/chest-grant-scene.js";
+import { roomClaim } from "../../test-support/room-claim.js";
+import { SignMemory } from "../../bot-data/sign-claims.js";
 import { Budgets } from "../state/budgets.js";
 import { roofDigFits, surface } from "./breath.js";
 
@@ -21,7 +26,7 @@ test("a roof dig reserves its answer margin: exactly enough air fits, one tick s
 });
 
 /** What a test cell holds; leaves are a roof dug by hand within a breath, stone is not (owner 2026-10-19: Q2). */
-type Cell = "water" | "air" | "stone" | "oak_leaves";
+type Cell = "water" | "air" | "stone" | "oak_leaves" | "chest";
 const SPEED = 0.1;
 /** The server's air meter: 15 ticks a bubble, 20 bubbles. */
 const TICKS_PER_BUBBLE = 15;
@@ -326,6 +331,17 @@ for (const ticksPerSecond of [20, 10]) {
     assert.deepEqual(digs, ["0,2,0"]);
   });
 
+  // The other side ceiling has lava over it: the guarded one is the only lava-free one.
+  test(`a ceiling beside the bot another owner guards is not dug: the bot's own roof is (${ticksPerSecond} tps)`, async (t) => {
+    const world = swim(t, threeWide);
+    const digs = withLava(world, [new Vec3(0, 2, 1), new Vec3(-1, 3, 0)]);
+    // Theo's claimed door above that ceiling: the block under a door is its owner's.
+    await claimsHeldBy(temporaryBotData({ closeAfter: t }), world.bot, "Theo", { ...roomClaim("Theo"), door: { x: 1, y: 3, z: 0 } });
+    // Run past the attempt's own bound: a bot held at the guarded ceiling ends stuck with nothing dug.
+    await world.run(700, 600);
+    assert.deepEqual(digs, ["0,2,0"]);
+  });
+
   test(`a ceiling beside the bot too slow to dig is not taken: the bot's own roof is (${ticksPerSecond} tps)`, async (t) => {
     const world = swim(t, stoneBeside);
     const digs = withLava(world, [new Vec3(0, 2, 1)]);
@@ -346,6 +362,29 @@ test("a roof in another owner's region is not dug: the ways are asked again, the
   setProtectedRegionsProvider(world.bot, () => [sceneRegionOf("Tom")]);
   const { outcome, digs } = await world.run(300, 200);
   assert.deepEqual(digs, [], "no dig was started");
+  assert.equal(outcome.kind, "stuck");
+  assert.equal(outcome.roofDig, "refused");
+  assert.deepEqual(world.held(), []);
+});
+
+/** Theo's structure claim over the roof cell (0,2,0): the chest there is his, and no region is set (plan 2026-12-23 T3). */
+async function holdTheoClaimOverRoof(t: Parameters<typeof waterFixture>[0], bot: Parameters<typeof setSignClaimsProvider>[0]): Promise<void> {
+  const memory = new SignMemory(temporaryBotData({ closeAfter: t }), bot.username);
+  memory.record(
+    { dimension: "overworld", position: { x: 0, y: 5, z: -2 }, block: "oak_wall_sign", front: ["Theo", "", "", ""], back: ["", "", "", ""] },
+    { owner: "Theo", kind: "structure", pending: false, min: { x: -1, y: 2, z: -1 }, max: { x: 1, y: 3, z: 1 }, door: null },
+    new Date("2026-12-23T10:00:00.000Z"),
+  );
+  await memory.settled();
+  setSignClaimsProvider(bot, () => memory);
+}
+
+test("a roof that is another owner's chest is not dug: the ways are asked again, the attempt ends stuck naming `refused`, controls released", async (t) => {
+  const chestRoof = (x: number, y: number, z: number): Cell => (x === 0 && y === 2 && z === 0 ? "chest" : leavesRoofed(sealedPocket("stone"))(x, y, z));
+  const world = swimWorld(t, chestRoof, new Vec3(0.5, 0.2, 0.5));
+  await holdTheoClaimOverRoof(t, world.bot);
+  const { outcome, digs } = await world.run(300, 200);
+  assert.deepEqual(digs, [], "no dig was started under Theo's chest");
   assert.equal(outcome.kind, "stuck");
   assert.equal(outcome.roofDig, "refused");
   assert.deepEqual(world.held(), []);

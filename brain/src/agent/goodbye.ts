@@ -12,10 +12,10 @@ export function goodbyeText(line: string): string {
 }
 
 /**
- * Notes the goodbye this bot's reply says to `to`, when the reply only closes the talk: no trade, errand or ask, and the
- * talk is between the two of them. Any other line of this bot to `to` forgets an earlier note.
+ * Notes the goodbye this bot's reply says to `to`, when the reply only closes the talk: no trade, errand, ask or village
+ * move, and the talk is between the two of them. Any other line of this bot to `to` forgets an earlier note.
  */
-export function noteLineSaid(host: ChatRoutingHost, decision: Pick<ChatDecision, "say" | "close" | "trade" | "errand" | "asksOf">, to: string, talkId: string | undefined): void {
+export function noteLineSaid(host: ChatRoutingHost, decision: Pick<ChatDecision, "say" | "close" | "trade" | "errand" | "asksOf" | "village" | "join">, to: string, talkId: string | undefined): void {
   const budget = host.options.conversations?.budget;
   if (budget === undefined) return;
   const self = host.options.persona.username;
@@ -23,7 +23,8 @@ export function noteLineSaid(host: ChatRoutingHost, decision: Pick<ChatDecision,
   const text = goodbyeText(decision.say);
   const current = host.talks?.current ?? null;
   const alone = current !== null && talkId !== undefined && current.id === talkId && isOnlyMember(current, self, to);
-  const bare = decision.close === true && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined;
+  // A village move or a word on living on the land is a question or an answer the other bot reads: never a bare goodbye.
+  const bare = decision.close === true && decision.trade === undefined && decision.errand === undefined && decision.asksOf === undefined && decision.village === undefined && decision.join === undefined;
   if (bare && text !== "" && alone) budget.noteGoodbye(self, to, text);
 }
 

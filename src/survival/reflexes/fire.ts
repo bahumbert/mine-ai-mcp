@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { pickUpPlacedWater } from "../../actions/use-bucket/use-bucket.js";
-import { LIFE_SAVING_REMOVAL_MS, pendingLifeSavingPlacements, removeLifeSavingPlacements, setLifeSavingWaterHook } from "../../world/life-saving-placements.js";
+import { guardedPlacementRefusal, LIFE_SAVING_REMOVAL_MS, pendingLifeSavingPlacements, removeLifeSavingPlacements, setLifeSavingWaterHook } from "../../world/life-saving-placements.js";
 import { describeProtectedRegion } from "../../world/protected-regions.js";
 import { bucketAvailable, waterLandingSupply, type WorldView } from "../../navigation/index.js";
 import { advancingLavaAt, lavaChangedNear } from "../../world/lava-flow.js";
@@ -165,7 +165,11 @@ async function escapeAndRemove(bot: Bot, world: WorldView, signal: AbortSignal, 
   }
   const leftInRegion = pendingLifeSavingPlacements(bot)
     .filter(entry => entry.dimension === bot.game.dimension)
-    .map(({ cell: { x, y, z }, region }) => ({ x, y, z, region: describeProtectedRegion(region) }));
+    .map((entry) => {
+      const { cell: { x, y, z }, region } = entry;
+      const guarded = guardedPlacementRefusal(bot, entry);
+      return { x, y, z, region: describeProtectedRegion(region), ...(guarded !== null && { guarded }) };
+    });
   return {
     kind, healthBefore, healthAfter: bot.health,
     footing: { recovered: record.recovered, last: record.last }, airborneTicks: record.airborneTicks,
@@ -177,7 +181,10 @@ async function escapeAndRemove(bot: Bot, world: WorldView, signal: AbortSignal, 
 
 /** The interrupted action carries the cells still owed to another owner even when it resumes successfully. */
 function placementsLeftReason(left: Awaited<ReturnType<typeof escapeAndRemove>>["leftInRegion"]): string {
-  return left.map(({ x, y, z, region }) => `left a life-saving block in ${region} at ${x} ${y} ${z}. Return to remove it when safe or ask its owner.`).join(" ");
+  return left.map(({ x, y, z, region, guarded }) => {
+    const ending = guarded ? `: ${guarded}.` : ". Return to remove it when safe or ask its owner.";
+    return `left a life-saving block in ${region} at ${x} ${y} ${z}${ending}`;
+  }).join(" ");
 }
 
 /** Fire owns its environmental authority; combat policy cannot prohibit escape. */

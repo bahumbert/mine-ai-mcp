@@ -44,9 +44,16 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/build/small-home-night-zombie.yaml", /exclusive/u],
   ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
   ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
+  // The mob spawning and the night are server-wide, and the spawn check reads every hostile the server makes: a server of its own.
+  ["scenarios/light/village-no-spawn.yaml", /exclusive/u],
+  ["scenarios/light/village-no-spawn-unlit.yaml", /exclusive/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
+  // The night is set server-wide (time midnight, a zombie that burns in daylight): a server of its own.
+  ["scenarios/navigation/wall-ring-zombie.yaml", /exclusive/u],
+  ["scenarios/navigation/wall-gate-zombie.yaml", /exclusive/u],
+  ["scenarios/navigation/wall-gate-open-zombie.yaml", /exclusive/u],
   // Natural terrain at a fixed place (seeded default world): lanes are flat.
   ["scenarios/collect/cast-obsidian.yaml", /world\.type/u],
   ["scenarios/pathfinder/obsidian-lava-approach.yaml", /world\.type/u],
@@ -68,6 +75,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // Measures the server's ticks from a use to its window at tick rate 10: the rate is the server's own, set by its `tick rate` line.
   ["contract/scenarios/window-open-ticks-10.yaml", /exclusive/u],
   ["contract/scenarios/bed-wake-position-pocket.yaml", /exclusive/u],
+  // What a dug support takes down, at tick rate 10: the rate is the server's own, set by its `tick rate` line.
+  ["contract/scenarios/support-lost-10.yaml", /exclusive/u],
   // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
   ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
   // The take-back scenes set the time, the daylight cycle and the sleeping share (two sleep through a night the server does not skip, one sleeps by day): the whole server's.
@@ -94,6 +103,7 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/world-age-at-slow-tick.yaml", /exclusive/u],
   // A contract check that joins a second player: the template's tick command puts every other player in spectator.
   ["contract/scenarios/far-player-position.yaml", /exclusive/u],
+  ["contract/scenarios/window-other-player.yaml", /exclusive/u],
   // A second player joins and the bot fights it: natural regeneration is off for the whole server (the check's fixture).
   ["contract/scenarios/player-hits-seen.yaml", /exclusive/u],
   // Its pvp-off sibling sets a server property (pvp), so it gets a server of its own (README "server: properties").

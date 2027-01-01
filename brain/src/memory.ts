@@ -1,16 +1,20 @@
 import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
-import { sameDimension } from "./bot-data-sql.ts";
-import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
+import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
+import { materialsSchema, plainRolesSchema, shapesSchema } from "./building/material-schemas.ts";
 import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
-import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
+import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import { keptPlaces, noteSelects, OWN_PLACE_SQL, placeNoteKey } from "./memory-places.ts";
+import { KEPT_PLACE_SQL, keptPlaces, noteSelects, placeNoteKey } from "./memory-places.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
+import { describePen, penSchema } from "./pen-memory.ts";
+import { facing, position, villageMemorySchema, villageNoteOf, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
+import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
+import { claimNoteSchema, describeClaimNote, describePlacesNote, freeHousesOf, placesNoteSchema, type ClaimNote, type EndedWarehouse, type FreeHouseNote, type FreeHouses, type PlacesNote, type WarehouseNote, warehouseEndsOf } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -77,28 +81,8 @@ export interface AnimalUse {
   readonly gained: readonly { readonly item: string; readonly count: number }[];
 }
 
-/**
- * Where the bot bred a kind of farm animal and how many stood near then (plan 2026-12-14-animal-breeding T11): a note per
- * breed, one kept per spot ({@link sameHerdSpot}). `bredAt` is the wall-clock ISO time of the breed.
- */
-export interface KnownHerd {
-  readonly animal: string;
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  readonly dimension: string;
-  readonly bredAt: string;
-  readonly adultsNear: number;
-  readonly youngNear: number;
-}
-
-/** Two breeds of one animal in one dimension within this many blocks are one spot (the value of `HERD_RADIUS` in `src/world/sighting-words.ts`). */
-const HERD_SPOT_BLOCKS = 16;
-
-/** Whether two herds are one spot: the same animal, the same dimension (`minecraft:overworld` = `overworld`), within {@link HERD_SPOT_BLOCKS}. */
-export function sameHerdSpot(a: KnownHerd, b: KnownHerd): boolean {
-  return a.animal === b.animal && sameDimension(a.dimension, b.dimension) && Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= HERD_SPOT_BLOCKS;
-}
+/** The herd of a breed spot: the shape and the spot rule live in herd-spot.ts; both are re-exported here. */
+export { sameHerdSpot, type KnownHerd };
 
 /**
  * What a whole read of the pen saw (plan 2026-12-14-animal-farm-herd e3): the animals inside it per kind (adults and
@@ -180,7 +164,23 @@ export type Memory =
   /** The combat stance last chosen with `StanceKeeper.choose`; the latest one is the start stance of the next brain. */
   | { readonly kind: "combat_stance"; readonly name: string }
   /** The house it calls home: the latest note wins (see {@link HomeRecord}). */
-  | { readonly kind: "home"; readonly home: HomeRecord };
+  | { readonly kind: "home"; readonly home: HomeRecord }
+  /** A village move: the offer, the pending move and the refusal kept for the next talk (see memory-note.ts). */
+  | VillageMemory
+  /** Per activity, who covered the bot's work of it: the newest note wins (see notes.ts). */
+  | HelpNote
+  /** What the bot hauls from its old base, and what it released there (see notes.ts). */
+  | HaulNote
+  /** The village wall as the bot last read it; written only when the runs change. Not in KINDS: the monitor reads it (see notes.ts). */
+  | WallNote
+  /** The wall cells the bot placed; read back on its own ({@link wallCellsQuery}), not in KINDS (see notes.ts). */
+  | WallBuiltNote
+  /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
+  | UnlitNote
+  /** The village warehouse and free houses the bot knows; the newest note wins (see places-note.ts). */
+  | ({ readonly kind: "village_places" } & PlacesNote)
+  /** The claim of a free house begun and not finished; the newest note wins (see places-note.ts). */
+  | ({ readonly kind: "claim" } & ClaimNote);
 
 export interface PastConversation {
   readonly id: string;
@@ -201,6 +201,18 @@ export interface Recalled {
   readonly places: readonly KnownPlace[];
   /** The latest home note's house, or null when none was ever noted. */
   readonly home: HomeRecord | null;
+  /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
+  readonly village: VillageNote | null;
+  readonly villagePlaces: WarehouseNote | null;
+  /** The warehouses that ended, kept to be passed on (the same note). */
+  readonly villageWarehouseEnded: readonly EndedWarehouse[];
+  /** The free houses it knows and those that ended (the same note). */
+  readonly villageFree: FreeHouses;
+  /** The house of the claim begun and not finished, null with none. */
+  readonly villageClaim: FreeHouseNote | null;
+  /** The newest "help" and "haul" notes (`village/notes.ts`), or null when none was ever noted; the village keeps them. */
+  readonly help: HelpNote | null;
+  readonly haul: HaulNote | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;
@@ -242,64 +254,36 @@ export interface RecallLimits {
   readonly herds?: number;
 }
 
-const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "animal_use", "pen", "pens", "herd"] as const; // not "shelter": the monitor reads those notes
+export const PREFIX = "brain memory";
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places", "claim", "help", "haul"] as const; // not "shelter": the monitor reads those notes
 
-const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
-const facing = z.enum(["north", "south", "east", "west"]);
-const penCensus = z.object({
-  seenAt: z.string(),
-  changedAt: z.string(),
-  animals: z.array(z.object({ name: z.string().min(1), adults: z.number().int().min(0), young: z.number().int().min(0) })),
-  gateOpen: z.boolean().nullable(),
-  gateMissing: z.number().int().min(0),
-  gone: z.number().int().min(0),
-});
-const penSchema = z.object({
-  state: z.enum(["building", "ready"]),
-  box: z.object({ min: position, max: position }),
-  gate: position,
-  facing,
-  size: z.number().int().positive(),
-  dimension: z.string().min(1),
-  madeAt: z.string(),
-  homeDoor: position,
-  regionId: z.number().int().optional(),
-  animal: z.string().min(1).optional(),
-  gates: z.union([z.literal(1), z.literal(2)]).optional(),
-  census: penCensus.optional(),
-  previous: penCensus.optional(),
-  lastBrought: z.object({ animal: z.string().min(1), inside: z.number().int().min(0), lost: z.number().int().min(0), at: z.string() }).optional(),
-});
-const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
-const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
 const claimFields = {
   owner: z.string().min(1).optional(),
   dimension: z.string().min(1).optional(),
   claim: z.strictObject({ position, facing, attach: z.enum(["ground", "wall"]), placed: z.boolean() }).optional(),
 };
-const plainRoles = z.array(z.enum(BUILD_ROLES));
 // The unfinished note's fields; its `previous` is one more such note without a `previous` (a note keeps one level).
 const unfinishedFields = {
   kind: z.string().min(1),
   site: z.object({ door: position, facing }),
   part: z.number().int().min(0),
   prepared: z.boolean().optional(),
-  materials: materials.optional(),
-  shapes: shapes.optional(),
-  plainRoles: plainRoles.optional(),
+  materials: materialsSchema.optional(),
+  shapes: shapesSchema.optional(),
+  plainRoles: plainRolesSchema.optional(),
   namedDoor: z.string().min(1).optional(),
   refused: z.array(position).optional(),
   template: z.string().min(1).optional(),
   family: z.string().min(1).optional(),
   structure: z.enum(STRUCTURE_IDS).optional(),
+  as: z.enum(BUILD_AS).optional(),
   stage: z.number().int().min(0).optional(),
   stages: z.number().int().positive().optional(),
   stageName: z.string().min(1).optional(),
   ...claimFields,
 };
 /** A house built: by its template, or (an older note) by its classic size and style; a classic one carries both. */
-const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), starter: z.boolean().optional(), hung: z.boolean().optional(), ...claimFields });
+const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials: materialsSchema, shapes: shapesSchema.optional(), plainRoles: plainRolesSchema.optional(), starter: z.boolean().optional(), hung: z.boolean().optional(), forMove: z.literal(true).optional(), as: z.enum(BUILD_AS).optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -370,8 +354,15 @@ const memorySchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("home"),
-    home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema }),
+    home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema, moved: z.literal(true).optional() }),
   }),
+  villageMemorySchema,
+  helpNoteSchema,
+  haulNoteSchema,
+  wallNoteSchema,
+  unlitNoteSchema,
+  placesNoteSchema,
+  claimNoteSchema,
   z.object({ kind: z.literal("pen"), pen: penSchema.nullable() }),
   z.object({ kind: z.literal("pens"), pens: z.array(penSchema) }),
 ]);
@@ -408,7 +399,7 @@ export function queuePensNote(body: Body, log: (line: string) => void, pens: rea
 export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: string; readonly context: string } {
   // A relation's context names its partner (`relation:Theo`), so the book finds the old note of that partner to replace.
   const kind = memory.kind === "relation" ? relationNote(memory.relation).context : memory.kind;
-  const stored = memory.kind === "relation" ? { ...memory, relation: versioned(memory.relation) } : memory;
+  const stored = memory.kind === "relation" ? { ...memory, relation: versioned(memory.relation) } : memory.kind === "village_built" ? storedWallBuilt(memory) : memory;
   const note = describe(memory, scoring).slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, "");
   return { note, context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
@@ -435,32 +426,33 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     case "combat_stance": return `I chose combat stance ${memory.name}.`;
     case "animal_use": return `I used ${memory.item} on ${memory.animal} and got ${memory.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}.`;
     case "herd": return `I bred ${memory.animal} at ${memory.x} ${memory.y} ${memory.z}, ${memory.dimension} (${memory.bredAt}).`;
+    case "village": return villageSentence(memory);
     case "home": {
       const { home } = memory;
       return `My home is ${home.name}, door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing} in ${home.dimension}.`;
     }
     case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
     case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
+    case "help": case "haul": case "village_wall": case "village_built": case "village_unlit": return describeVillageNote(memory);
+    case "village_places": return describePlacesNote(memory);
+    case "claim": return describeClaimNote(memory);
   }
-}
-
-/** One pen as a sentence: its size, its animal when it has one, its gate and whether it is built. */
-function describePen(pen: KnownPen): string {
-  const kind = pen.animal === undefined ? "" : `${pen.animal} `;
-  return `My size ${pen.size} ${kind}pen, ${pen.gates === 2 ? "two gates from" : "gate"} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
 }
 
 /**
  * One `query_bot_data` statement returning the `context` of this bot's latest memories of each kind (`newestFirst` puts
- * them in order). Its home and each house of its own are read past newer places, and are the last a cut answer leaves out.
+ * them in order). Its home, the notes of its move, claim and village, the house it left unfinished, and each house kept
+ * (its own, and the warehouse it built) are read past newer places, and are the last a cut answer leaves out.
  * `username` is a validated Minecraft username (letters, digits, underscore), so it is safe inside the literal.
  */
 export function recallQuery(username: string, limits: RecallLimits): string {
   const { starts, latest, ownHouses } = noteSelects<(typeof KINDS)[number]>(username, PREFIX);
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
-  // The order is what a cut answer keeps (rows and bytes): the home, its own houses, then the newest (`newestFirst`).
-  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY ${starts("home")} DESC, ${starts("place")} AND ${OWN_PLACE_SQL} DESC, note_id DESC`;
+  const kinds = [latest("place", limits.places), ownHouses, latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("claim", 1), latest("help", 1), latest("haul", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])];
+  // The order is what a cut answer keeps (rows and bytes): the single notes a move, a claim and a village hang on, with the
+  // home and the house left unfinished; then its own houses, then the newest (`newestFirst`).
+  const singles = (["home", "village", "haul", "claim", "village_places", "unfinished_house"] as const).map(starts).join(" OR ");
+  return `SELECT note_id, context FROM (${kinds.join(" UNION ")}) ORDER BY (${singles}) DESC, ${starts("place")} AND ${KEPT_PLACE_SQL} DESC, note_id DESC`;
 }
 
 /**
@@ -479,12 +471,13 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   const relations = new Map<string, Relation>();
   let skipped = 0;
   let combatStance: string | undefined;
-  let home: HomeRecord | undefined;
+  let home: HomeRecord | undefined, village: VillageNote | undefined, placesNote: PlacesNote | undefined;
+  let help: HelpNote | undefined, haul: HaulNote | undefined, claim: ClaimNote | undefined;
   const animalUses = new Map<string, AnimalUse>();
   const herds: KnownHerd[] = [];
   let pens: readonly KnownPen[] | undefined;
   for (const context of contexts) {
-    const memory = parse(context);
+    const memory = parseMemory(context);
     if (memory === null) {
       if (context.startsWith(`${PREFIX}: relation:`)) skipped += 1;
       continue;
@@ -494,6 +487,11 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "pen" && pens === undefined) pens = memory.pen === null ? [] : [memory.pen];
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
+    if (memory.kind === "village" && village === undefined) village = villageNoteOf(memory);
+    if (memory.kind === "village_places") placesNote ??= memory;
+    if (memory.kind === "claim") claim ??= memory;
+    if (memory.kind === "help") help ??= memory;
+    if (memory.kind === "haul") haul ??= memory;
     if (memory.kind === "place" && !places.has(placeNoteKey(memory.place))) places.set(placeNoteKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
@@ -522,10 +520,11 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: keptPlaces([...places.values()].reverse(), limits.places), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: warehouseEndsOf(placesNote), villageFree: freeHousesOf(placesNote), villageClaim: claim?.claim ?? null, help: help ?? null, haul: haul ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
-function parse(context: string): Memory | null {
+/** The memory a note's context carries; null when it is not one of the brain's or does not parse. */
+export function parseMemory(context: string): Memory | null {
   if (!context.startsWith(`${PREFIX}: `)) return null;
   const json = context.slice(context.indexOf("{"));
   try {
@@ -555,30 +554,6 @@ export function activityNotesQuery(username: string): string {
     `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
 }
 
-/** This bot's shelter notes, newest first, as `note_id` and `context` (for {@link staleShelterNotes}). */
-export function shelterNotesQuery(username: string): string {
-  const prefix = `${PREFIX}: shelter `;
-  return `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' ` +
-    `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
-}
-
-/** The ids of every shelter note but the newest (one hole is kept per bot), from rows of `note_id` and `context`, newest first. */
-export function staleShelterNotes(rows: readonly (readonly unknown[])[]): number[] {
-  const ids: number[] = [];
-  for (const [id, context] of rows) {
-    if (parse(String(context ?? ""))?.kind === "shelter" && typeof id === "number") ids.push(id);
-  }
-  return ids.slice(1);
-}
-
-/** The hole of the newest shelter note, from rows of `note_id` and `context`, newest first: null when there is none or it does not parse. */
-export function recallShelter(rows: readonly (readonly unknown[])[]): ShelterHole | null {
-  const newest = rows[0];
-  if (newest === undefined) return null;
-  const memory = parse(String(newest[1] ?? ""));
-  return memory?.kind === "shelter" ? memory.hole : null;
-}
-
 /**
  * The ids of activity-time notes older than the last `minutes` of play (spec 2026-10-04-activity-time-travel-
  * terraforming: the hour rotates), from rows of `note_id` and `context`, newest first. The note that crosses the hour
@@ -588,7 +563,7 @@ export function staleActivityNotes(rows: readonly (readonly unknown[])[], minute
   const stale: number[] = [];
   let played = 0;
   for (const [id, context] of rows) {
-    const memory = parse(String(context ?? ""));
+    const memory = parseMemory(String(context ?? ""));
     if (memory?.kind !== "activity_time" || typeof id !== "number") continue;
     if (played >= minutes) stale.push(id);
     else played += memory.time.minutes;

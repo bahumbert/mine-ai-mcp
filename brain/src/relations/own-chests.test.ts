@@ -2,10 +2,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Body } from "../body.ts";
+import { privateContainers } from "../chest-facts.ts";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { TradeDecision } from "../mind.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { checkTradeDecision } from "./checks.ts";
 import { BREAD, IRON, look, onMockedClock, pair, tradeOf } from "./trade-pair-fixtures.test.ts";
@@ -44,6 +46,19 @@ test("a failed read of the chests is told apart from having none", async () => {
   const runtime = atHome([]);
   runtime.knownContainers = async () => { throw new Error("busy"); };
   assert.equal(await readOwnStock(runtime, "Ayla", runtime.snapshot), null);
+});
+
+test("a chest it placed in the village warehouse is no private stock: it can be neither promised nor spoken of", async () => {
+  const runtime = atHome([chest(3, [{ item: "oak_log", count: 5 }]), chest(90, [{ item: "coal", count: 7 }])]);
+  runtime.areas.push(plotRow(60, "warehouse", { x: 3, y: 64, z: 0 }, "Ayla", { village: true }), plotRow(61, "warehouse", { x: 90, y: 64, z: 0 }, "Ayla", { village: true }));
+  assert.deepEqual(await readOwnStock(runtime, "Ayla", runtime.snapshot), { near: [], far: [] });
+});
+
+test("with the protected areas unread whole, no chest is sure to be none of a warehouse's: the read says nothing of the stock, and no chest is private", async () => {
+  const runtime = atHome([chest(3, [{ item: "oak_log", count: 5 }])]);
+  runtime.readProtectedRegions = async () => ({ values: [], complete: false });
+  assert.equal(await readOwnStock(runtime, "Ayla", runtime.snapshot), null);
+  assert.deepEqual(await privateContainers(runtime, "Ayla", runtime.snapshot.position, 64, "overworld"), []);
 });
 
 test("the lines say near chests count as carried and far ones cannot be promised", () => {
@@ -214,6 +229,13 @@ test("my standing offer stays payable once I walked beyond the near reach of its
 test("a chest read that fails leaves my stock as I last read it: my standing offer is accepted", onMockedClock(async (clock) => {
   const t = await offeredFromChest(clock);
   t.ayla.runtime.knownContainers = async () => { throw new Error("database is locked"); };
+  assert.deepEqual((await t.ayla.relations.ownStock(t.ayla.runtime.snapshot)).near.map((stored) => stored.item), ["bread", "torch"]);
+  assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
+}));
+
+test("a read of the protected areas that fails leaves my stock as I last read it: my standing offer is accepted", onMockedClock(async (clock) => {
+  const t = await offeredFromChest(clock);
+  t.ayla.runtime.readProtectedRegions = async () => { throw new Error("database is locked"); };
   assert.deepEqual((await t.ayla.relations.ownStock(t.ayla.runtime.snapshot)).near.map((stored) => stored.item), ["bread", "torch"]);
   assert.deepEqual(await t.theoAccepts(), ["agreed", "agreed"]);
 }));

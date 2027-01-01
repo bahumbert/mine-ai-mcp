@@ -2,22 +2,20 @@
 // kept in place by the skills that protect or release one; the overlap tests live in `protected-areas.ts`.
 import { sameOwner } from "../../../src/world/plots.ts";
 import { SITE_SEARCH } from "../building/house-site.ts";
-import { describeOverlaps as describeAreas, LEVELING_LABEL, overlapsOf } from "../protected-areas.ts";
+import { describeOverlaps as describeAreas, overlapsOf, ownerSaid } from "../protected-areas.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { saidName, saidText } from "../said-text.ts";
+import { saidText } from "../said-text.ts";
 
-export { LEVELING_LABEL, overlapsOf, SITE_SEARCH };
-export { overlapsBox as boxesOverlap } from "../protected-areas.ts";
+export { overlapsOf, SITE_SEARCH };
+export { isLevelingMargin, LEVELING_LABEL, overlapsBox as boxesOverlap } from "../protected-areas.ts";
 
-/** Whether a row is a leveling job's margin: no house, land or light counts it (whose it is, the caller knows). */
-export function isLevelingMargin(area: { readonly label: string }): boolean {
-  return area.label.startsWith(LEVELING_LABEL);
-}
-
-/** `#2 "farm" (yours)`, `#1 "home" (owned by Tom)`: an area named by its id, its label and whose it is (`self` is the bot's name). */
+/**
+ * `#2 "farm" (yours)`, `#1 "home" (owned by Tom)`: an area named by its id, its label and whose it is (`self` is the bot's
+ * name). A village row's owner is a sign's text: quoted, as the prompt's area lines quote it.
+ */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
-  return `#${area.regionId} ${saidText(area.label, 80)} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${saidName(area.owner)}`})`;
+  return `#${area.regionId} ${saidText(area.label, 80)} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${ownerSaid(area)}`})`;
 }
 
 /** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */
@@ -50,7 +48,7 @@ function ringSpots(origin: Position, ring: number): Position[] {
   return spots.sort((a, b) => Math.hypot(a.x - origin.x, a.z - origin.z) - Math.hypot(b.x - origin.x, b.z - origin.z));
 }
 
-export function noteArea(context: SkillContext, area: ProtectedArea): void {
+export function noteArea(context: Pick<SkillContext, "areas">, area: ProtectedArea): void {
   if (context.areas === undefined) return;
   const index = context.areas.findIndex((known) => known.regionId === area.regionId);
   if (index === -1) context.areas.push(area);

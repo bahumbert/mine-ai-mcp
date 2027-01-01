@@ -2,6 +2,7 @@
 import type { Activity } from "../activities.ts";
 import type { Step } from "../actions.ts";
 import type { ChatDecision, Objective } from "../mind.ts";
+import { isHandOver } from "../village/errand.ts";
 import type { AgentRelations } from "./agent-relations.ts";
 
 /** The code a `give_item` step's failure starts with when a give to the requester is outside any trade that counts it (spec 2026-11-08-trading-p2-fixes D2). */
@@ -15,7 +16,7 @@ export const GIVE_OUTSIDE_TRADE = "[GIVE_OUTSIDE_TRADE]";
  */
 export function stepGiveRefusal(relations: AgentRelations | null, objective: Objective, step: Step): string | null {
   const { requester } = objective;
-  if (relations === null || step.skill !== "give_item" || objective.handoff !== undefined) return null;
+  if (relations === null || step.skill !== "give_item" || objective.handoff !== undefined || isHandOver(objective, step)) return null;
   if (requester === null) return relations.myOpenSideHas(step.player, step.item) ? relations.giveOutsideTrade(step.player, step.item, step.count, false) : null;
   if (requester.toLowerCase() !== step.player.toLowerCase()) return null;
   return relations.giveOutsideTrade(requester, step.item, step.count, objective.tradeCameToNothing === true);
@@ -33,6 +34,23 @@ export function swapMeant(relations: AgentRelations | null, objective: Objective
   if (requester !== null && requester.toLowerCase() !== step.player.toLowerCase()) return null;
   if (relations.tradeCounts(step.player, step.item, step.count)) return null;
   return `you want ${step.in_return} back for ${step.count} ${step.item}, and a give gets nothing back: agree a trade with ${step.player} in talk, or give it for nothing`;
+}
+
+/** Whether the roll made for the speaker's line turned their requests down: never for a name in `authority`, which is not rolled. */
+export function turnedDown(relations: AgentRelations | null, speaker: string): boolean {
+  return relations?.obeys(speaker)?.obeys === false;
+}
+
+/**
+ * The decision of a turned-down speaker's line: a "yes" to lend or help is a "no", and its words, which promised it, are
+ * not said. Unchanged with no such yes. `ownBack`: the "lend" gives the speaker their own goods back, which no roll decides.
+ */
+export function refuseAsks(decision: ChatDecision, ownBack = false): ChatDecision {
+  const lend = decision.lend === "yes" && !ownBack;
+  const help = decision.help === "yes";
+  if (!lend && !help) return decision;
+  const refusedByCode = { ...decision.refusedByCode, ...(lend && { lend: true as const }), ...(help && { help: true as const }) };
+  return { ...decision, say: "", ...(lend && { lend: "no" as const }), ...(help && { help: "no" as const }), refusedByCode };
 }
 
 /** An order is refused with the log line saying why, or taken, with a log line and the marks the agent keeps when the trade made it special. */
@@ -71,9 +89,8 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
   if (restated !== undefined && restated.state !== "done" && restated.partner.toLowerCase() === speaker.toLowerCase() && relations.trades.walksTo(speaker) && decision.errand === undefined && decision.tradeDropped === undefined) {
     return { kind: "refused", log: `not taken: the line repeats trade ${restated.id} with ${restated.partner}, which is ${restated.state} (${request})` };
   }
-  const mood = relations.obeys(speaker);
-  if (mood !== null && !mood.obeys) {
-    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(mood.chance * 100)} %, rolled no (${request})`, byMood: true };
+  if (turnedDown(relations, speaker)) {
+    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(relations.obeys(speaker)!.chance * 100)} %, rolled no (${request})`, byMood: true };
   }
   if (came) {
     return { kind: "taken", log: `taken after the line's trade with ${speaker} came to nothing: its gives to ${speaker} are refused (${request})`, tradeCameToNothing: true, duringTrade: "came to nothing" };

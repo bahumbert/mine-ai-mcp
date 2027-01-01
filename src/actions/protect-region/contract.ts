@@ -1,7 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { MAX_REGION_SIDE } from "../../bot-data/protected-regions.js";
-import { MAX_LANDS, PLOT_CONTACT, plotBox, type PlotKind } from "../../world/plots.js";
+import { MAX_LANDS, PLOT_CONTACT, PLOT_KINDS, plotBox, type PlotKind } from "../../world/plots.js";
 import type { BlockCorner, ProtectedRegion } from "../../world/protected-regions.js";
 import { actionResultSchema } from "../action.js";
 
@@ -15,8 +15,8 @@ export const PROTECT_REGION_DESCRIPTION =
   "a block inside it and collect_block never takes a block inside it; walking through and opening doors stay allowed. " +
   "build_structure still works inside regions this bot owns, and refuses cells in regions someone else owns. " +
   `Give corner_a and corner_b, or center and radius; each side is at most ${MAX_REGION_SIDE} blocks. ` +
-  "Or give plot {kind: home, farm or pen, center}: a plot is a land's start (a home) or an extension of it (a farm or " +
-  `pen, touching a plot of your land); at most ${MAX_LANDS} lands are kept, a land being a home with its farm, pen and ` +
+  "Or give plot {kind: home, farm, pen or warehouse, center}: a plot is a land's start (a home) or an extension of it (a farm, " +
+  `pen or warehouse, touching a plot of your land); at most ${MAX_LANDS} lands are kept, a land being a home with its farm, pen, warehouse and ` +
   "built boxes. A built box (corners plus land: a plot's region id) must lie inside that plot. " +
   "Protecting the same box for the same owner again returns the existing region. " +
   "Regions persist with bot data (main.protected_regions); remove one with unprotect_region. Runs beside the foreground action.";
@@ -39,9 +39,11 @@ export const protectRegionInputSchema = z.strictObject({
     .describe(`Blocks from the centre to each face, 0-${MAX_REGION_RADIUS}.`),
   plot: z
     .strictObject({
-      kind: z.enum(["home", "farm", "pen"]).describe("home: the house; farm or pen: a plot of the same land."),
+      kind: z
+        .enum(PLOT_KINDS)
+        .describe("home: the house; farm or pen: a plot of the same land; warehouse: the village's shared store, beside a plot of your land."),
       center: blockSchema.describe(
-        "The plot's centre block: a home takes the block at its door (the feet block the bot stands on there), a farm the water, a pen the middle of its ground; the plot's rows run from the centre's row.",
+        "The plot's centre block: a home and a warehouse take the block at its door (the feet block the bot stands on there, the warehouse's door), a farm the water, a pen the middle of its ground; the plot's rows run from the centre's row.",
       ),
       small: z
         .literal(true)
@@ -64,6 +66,10 @@ export const protectRegionInputSchema = z.strictObject({
     .refine(isOneLine, "owner must be one line of text, with no control characters: send the player's name as the game spells it")
     .optional()
     .describe("Whose build this is: a player's name. Omit it for this bot's own build."),
+  village: z
+    .literal(true)
+    .optional()
+    .describe("True for another member's village: its farm plot is open ground to the village. Give owner with it."),
   label: z
     .string()
     .trim()
@@ -85,6 +91,8 @@ export interface ProtectRegionRequest {
   readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner; readonly small?: true };
   /** Set for a built box: the region id of the plot it lies in. */
   readonly land?: number;
+  /** Set when the region is another member's village (collaboration S1); absent otherwise. */
+  readonly village?: boolean;
 }
 
 export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest {
@@ -103,6 +111,7 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     return {
       min: box.min, max: box.max, owner: parsed.owner ?? null, label: parsed.label, reason: parsed.reason,
       plot: small === true ? { kind, centre: center, small: true } : { kind, centre: center },
+      ...(parsed.village === true ? { village: true } : {}),
     };
   }
   if (cornered === centred) throw new Error("protect_region needs either corner_a and corner_b, or center and radius.");
@@ -130,6 +139,7 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     label: parsed.label,
     reason: parsed.reason,
     ...(parsed.land === undefined ? {} : { land: parsed.land }),
+    ...(parsed.village === true ? { village: true } : {}),
   };
 }
 
@@ -140,18 +150,24 @@ export const protectedRegionSchema = z.strictObject({
   max: blockSchema,
   owner: z.string().min(1),
   label: z.string().min(1),
-  plot: z.strictObject({ kind: z.enum(["home", "farm", "pen"]), centre: blockSchema }).optional(),
+  plot: z.strictObject({ kind: z.enum(PLOT_KINDS), centre: blockSchema }).optional(),
   /** The land's id (the region id of its first plot); null when the region is its own land. */
   landId: z.number().int().positive().nullish(),
+  /** Set only on another member's village region (collaboration S1); absent on an ordinary one. */
+  village: z.literal(true).optional(),
+  /** Set only on a region the zone pass saw and this bot holds (collaboration S1c); absent otherwise. protect_region does not take it. */
+  seen: z.literal(true).optional(),
 });
 
 /** A stored region as a tool result: the box, its owner and its land, without any holder bookkeeping (`heldBy`, `peer`). */
 export function regionResult(region: ProtectedRegion): z.input<typeof protectedRegionSchema> {
-  const { regionId, dimension, min, max, owner, label, plot, landId } = region;
+  const { regionId, dimension, min, max, owner, label, plot, landId, village, seen } = region;
   return {
     regionId, dimension, min, max, owner, label,
     ...(plot === undefined ? {} : { plot }),
     ...(landId === undefined ? {} : { landId }),
+    ...(village === true ? { village: true as const } : {}),
+    ...(seen === true ? { seen: true as const } : {}),
   };
 }
 
@@ -175,6 +191,9 @@ export const protectRegionOutcomes = {
   landLimitReached: () =>
     `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land ` +
     `(another player's, or a box on its own).`,
+  /** A village is another member's land: the bot's own name as its owner is refused (`self` is this bot's name). */
+  villageOwnName: (self: string) =>
+    `[VILLAGE_OWN_NAME] A village region is another member's land: ${self} is this bot, so give the other member's name, or leave village out.`,
   /** `blocking` names the region it overlaps (`describeProtectedRegion`); `isPlot` tells a plot from a box. */
   plotOverlap: (plotKind: PlotKind, blocking: string, isPlot: boolean, owner: string) =>
     `[PLOT_OVERLAP] The ${plotKind} plot would overlap ${blocking}: ` +
@@ -185,5 +204,5 @@ export const protectRegionOutcomes = {
   builtBoxOutsidePlot: (plotRegionId: number) =>
     `[BUILT_BOX_OUTSIDE_PLOT] The box is not inside plot #${plotRegionId}: keep its x and z inside the plot, or leave land out.`,
   landNotPlot: (regionId: number) =>
-    `[BUILT_BOX_OUTSIDE_PLOT] #${regionId} is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.`,
+    `[BUILT_BOX_OUTSIDE_PLOT] #${regionId} is not a plot of your land: give the region id of a home, farm, pen or warehouse plot, or leave land out.`,
 } as const;

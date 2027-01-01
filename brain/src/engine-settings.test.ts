@@ -14,13 +14,13 @@ test("the fixed values are the ones every character ran on", () => {
       groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
     },
     relations: {
-      enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
-      tradeReach: 32, seekReach: 64,
+      enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, goneForGoodMinutes: 1_440, maxOpenTrades: 3,
+      tradeReach: 32, seekReach: 64, chestGrantMinutes: 10,
       obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
       score: {
         amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5, orderFollowed: -2, stockGivenLeast: -1, stockGivenMost: -4 }, repeat: { minutes: 30, share: 0.5 },
         hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
-        nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2,
+        nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5, atMember: 1 }, requestAnswerMinutes: 2,
       },
     },
   });
@@ -54,6 +54,13 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ conversation: { gistLines: 200 } }), true);
   assert.equal(ok({ relations: { payBackMinutes: 0 } }), false);
   assert.equal(ok({ relations: { payBackMinutes: 20 } }), true);
+  for (const [minutes, accepted] of [[0, false], [1, true], [60, true], [61, false], [2.5, false]] as const) {
+    assert.equal(ok({ relations: { chestGrantMinutes: minutes } }), accepted, `chestGrantMinutes ${minutes}`);
+  }
+  assert.equal(ok({ relations: { helpQuietMinutes: 0 } }), false);
+  assert.equal(ok({ relations: { helpQuietMinutes: 1 } }), true);
+  assert.equal(ok({ relations: { helpQuietMinutes: 60 } }), true);
+  assert.equal(ok({ relations: { helpQuietMinutes: 61 } }), false);
   assert.equal(ok({ relations: { enabled: false } }), true);
   assert.equal(ok({ relations: { score: { bands: { enemy: -10, dislike: -20 } } } }), false);
   assert.equal(ok({ relations: { score: { bands: { like: 70 } } } }), false);
@@ -64,6 +71,10 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ relations: { score: { take: { atFriend: 0, atTop: 1 } } } }), true, "the whole 0 to 1 range is allowed");
   assert.equal(ok({ relations: { score: { take: { atFriend: -0.01 } } } }), false);
   assert.equal(ok({ relations: { score: { take: { atTop: 1.01 } } } }), false);
+  assert.equal(ok({ relations: { score: { take: { atTop: 0.6, atMember: 0.5 } } } }), false, "the top share may not be above the member share");
+  assert.equal(ok({ relations: { score: { take: { atTop: 0.5, atMember: 0.5 } } } }), true, "equal to the member share is allowed");
+  assert.equal(ok({ relations: { score: { take: { atFriend: 0, atTop: 0, atMember: 0 } } } }), true, "a member share of 0 is allowed");
+  assert.equal(ok({ relations: { score: { take: { atMember: 1.01 } } } }), false);
   assert.equal(ok({ relations: { score: { ledgerSize: 2 } } }), false);
   assert.equal(ok({ relations: { score: { amounts: { hurt: -101 } } } }), false);
   assert.equal(ok({ relations: { score: { repeat: { share: 1.5 } } } }), false);

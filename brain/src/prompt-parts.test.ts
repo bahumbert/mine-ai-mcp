@@ -14,6 +14,7 @@ import { describeStepLines, goalParts, hasAnimalUses, narrateParts, narrateText,
 import { situationEventPart } from "./prompt-parts-event.ts";
 import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { hitSituation, workHitWorst } from "./prompt-fixtures-hit.ts";
+import { opportunityLine, villageOfferHint, type Opportunity } from "./opportunities.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, weighBoldness, withoutShelter } from "./agent/situation-options.ts";
@@ -25,7 +26,8 @@ import { StayWatch } from "./agent/stay.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
-import { opportunityLine, type Opportunity } from "./opportunities.ts";
+import { wallHint } from "./village/wall-facts.ts";
+import type { WallFacts, WallGate, WallRun } from "./village/wall-runs.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -124,7 +126,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["chest_left", "room", "steps", "made", "failures", "players", "areas", "claims", "chests", "paused", "pen", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "claims", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
@@ -191,6 +193,81 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
     if (tier !== "narrate") assert.match(fitted.text, /Places claimed by signs/u, `${tier}: the 200 full claims keep their line`);
   }
+});
+
+/** The goal worst case with a pressing village offer to a 16-character partner, the longest Minecraft name (spec D5). */
+const VILLAGE_PARTNER_16 = "Bartholomew_Zedd";
+function goalWorstVillage(): GoalInput {
+  const base = goalWorst();
+  return { ...base, opportunities: [{ activities: ["socialising"], pressing: true, text: villageOfferHint(VILLAGE_PARTNER_16) }, ...base.opportunities] };
+}
+
+test("the goal worst case with a village offer to a 16-character partner fits the goal budget, the pressing hint never cut (plan 2026-12-23-collab-s1-move-in T4 step 5)", () => {
+  const goal = goalWorstVillage();
+  const hint = villageOfferHint(VILLAGE_PARTNER_16);
+  assert.equal(VILLAGE_PARTNER_16.length, 16, "the longest Minecraft name");
+  const parts = goalParts(goal);
+  assert.ok(unlimited(parts, "goal").text.includes(hint), "the offer's hint is in the worst case");
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), parts, SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(hint), "the pressing offer hint is kept");
+});
+
+/** The goal worst case with a member's care offer (`member_need`, not pressing) for a 16-character member: the offer is a caring hint, so it is one more line of the worst case (plan 2026-12-23-collab-s3-warehouse Task 18 step 3). */
+test("the goal worst case with a member's care offer for a 16-character member, built by the finders, fits the goal budget; a full list cuts the offer, never a pressing hint (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+  assert.equal(VILLAGE_PARTNER_16.length, 16, "the longest Minecraft name");
+  const base = goalWorst();
+  const offers = caringNeeds({
+    snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
+  }, 1).filter((need) => need.kind === "member_need");
+  const line = `"${VILLAGE_PARTNER_16}" of your village is short of sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  assert.deepEqual(offers.map((need) => need.text), [line], "the finders produce the offer line");
+  // The worst list is full (six hint lines): the offer is not pressing, so it is the line cut first; the pressing hints stay.
+  const goal: GoalInput = { ...base, opportunities: [...base.opportunities, ...caringHints(offers)] };
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  const whole = unlimited(goalParts(goal), "goal").text;
+  for (const pressing of base.opportunities.filter((hint) => hint.pressing === true)) assert.ok(whole.includes(pressing.text), "a pressing hint is in the worst case");
+  assert.equal(fitted.text.includes(line), false, "a full list cuts the non-pressing offer");
+});
+
+test("the goal with a member's care offer and room in the hint list shows the offer's line, worst case and fitted (plan 2026-12-23-collab-s3-warehouse Task 18 step 3)", () => {
+  const base = goalWorst();
+  const offers = caringNeeds({
+    snapshot: { ...goalP50().snapshot, inventory: [{ name: "netherite_sword", count: 2, families: ["sword"] }] }, ownHome: true, unfinished: false, ranged: null,
+    memberNeeds: [{ member: VILLAGE_PARTNER_16, kind: "weapon", family: "sword" }],
+  }, 1).filter((need) => need.kind === "member_need");
+  const line = `"${VILLAGE_PARTNER_16}" of your village is short of sword; you carry a spare netherite_sword: give_item it to them if you want`;
+  const goal: GoalInput = { ...base, opportunities: caringHints(offers) };
+  assert.ok(unlimited(goalParts(goal), "goal").text.includes(line), "the offer's line is in the worst case");
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(line), "the offer's line is in the fitted prompt");
+});
+
+/** The goal worst case with the village wall's hint at its longest: two gates, two stretches to build and two partly standing, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2 and Task 16). */
+function goalWorstWall(): GoalInput {
+  const base = goalWorst();
+  const gate = (id: string): WallGate => ({ id, side: "north", x: -30000, z: -30000, standing: false, y: 64, leadsOut: true });
+  // A gate's run is one block; a stretch to build needs its blocks (the facts of a read list the gates' runs too).
+  const gateRun = (id: string): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -30000 }, state: "to_build", fill: 1, partlyStanding: false });
+  const stretch = (id: string, partlyStanding = false): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -29994 }, state: "to_build", fill: 21, partlyStanding });
+  const facts: WallFacts = {
+    gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false, old: [], takeDownDue: false,
+    runs: [gateRun("gate north -30000,-30000"), gateRun("gate north -30000,-29999"), stretch("north -30000,-29998"), stretch("north -30000,-29997"), stretch("north -30000,-29996", true), stretch("north -30000,-29995", true)],
+  };
+  return { ...base, opportunities: [...wallHint({ member: true, skill: true, wall: facts }), ...base.opportunities] };
+}
+
+test("the goal worst case with the wall's hint, beside a bed, a chest and a light, fits the goal budget (plan 2026-12-23-collab-s5-walls Task 15 step 2)", () => {
+  const goal = goalWorstWall();
+  const hint = goal.opportunities.find((opportunity) => opportunity.activities.includes("building"))?.text;
+  assert.equal(hint, "your village's wall is open: 2 gates to build (gate north -30000,-30000, takes 1 fence gate; ..), 2 stretches to build (north -30000,-29998, takes 21 blocks; ..), 2 partly standing (north -30000,-29996, takes 21 blocks; ..)");
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  console.log(`goal with wall hint: ${fitted.estimated}/${PROMPT_BUDGET.goal - reservedTokens("goal")}, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(hint ?? "\u0000"), "the pressing wall hint is kept");
 });
 
 test("the pen line follows the home alone: a home with no situation event offers it, no home or a situation event does not (plan 2026-12-19-animal-farm-pen-a4 f4)", () => {
@@ -945,6 +1022,32 @@ const claimsText = (claims: readonly SignClaimFact[], level = 0, online: readonl
 /** The text left once every JSON string literal is taken out: what the prompt says outside the quotes. */
 const outsideQuotes = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"/gu, "<quoted>");
 
+test("a claim on shared land says who else lives there, after the claim", () => {
+  const theo = signClaim("Theo", 30, { door: { x: 30, y: 64, z: 0 } });
+  const dirk = signClaim("Dirk", 51, { door: { x: 51, y: 64, z: 0 }, lines: ["Dirk", "Theo's yard"] });
+  assert.match(claimsText([theo, dirk], 0, ["Theo"]), /house claimed by "Theo" 30 blocks east \(sign: "Theo" \/ "keep out"; "Theo" is online\), lives with "Dirk";/u);
+});
+
+test("the lives-with names show two at a time, then the count", () => {
+  const door = (x: number) => ({ x, y: 64, z: 0 });
+  const touching = ["Theo", "Dirk", "Ada", "Bea"].map((owner, index) => signClaim(owner, 21 * index + 0, { door: door(21 * index) }));
+  assert.match(claimsText(touching.slice(0, 2)), /"Theo" is not around now\), lives with "Dirk";/u);
+  assert.match(claimsText(touching.slice(0, 3)), /"Theo" is not around now\), lives with "Ada" and "Dirk";/u, "names in name order");
+  assert.match(claimsText(touching), /"Theo" is not around now\), lives with "Ada", "Bea" and 1 more;/u, "two names, then the count");
+});
+
+test("no lives-with text when the claim stands alone or the level drops the names", () => {
+  const alone = signClaim("Theo", 30, { door: { x: 30, y: 64, z: 0 } });
+  assert.equal(claimsText([alone]), "- Places claimed by signs (a sign says who claims it; it may be false): house claimed by \"Theo\" 30 blocks east (sign: \"Theo\" / \"keep out\"; \"Theo\" is not around now).", "a claim alone is byte for byte as before");
+  const dirk = signClaim("Dirk", 51, { door: { x: 51, y: 64, z: 0 } });
+  const shared = [alone, dirk];
+  assert.match(claimsText(shared, 0), /lives with "Dirk"/u, "the names show at level 0");
+  assert.match(claimsText(shared, 1), /lives with "Dirk"/u, "the names still show one level before the last");
+  assert.equal(claimsText(shared, 2).includes("lives with"), false, "the last level drops the names");
+  const situation = part(workParts({ ...workP50(), snapshot: snapshotWith([], [{ username: "Tom", position: null }]), claims: shared, situation: situationWorst() }), "claims").render(0);
+  assert.equal(situation.includes("lives with"), false, "a situation event drops the names");
+});
+
 test("claims show nearest first with direction and quoted sign", () => {
   assert.equal(claimsText([signClaim("Tom", 30)]),
     "- Places claimed by signs (a sign says who claims it; it may be false): house claimed by \"Tom\" 30 blocks east (sign: \"Tom\" / \"keep out\"; \"Tom\" is online).");
@@ -1032,6 +1135,59 @@ test("the room part follows the places and is shed first; no room line, no part 
   assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
   assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
   assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
+});
+
+const CHEST_OFFER =`you lack bread: "Ayla" has a house near: you can ask them for items from their chest by whisper, at any distance (no walk there); after their yes, get_items takes them from that chest`;
+const CHEST_STATES = [`you asked "Bo" for 3 bread: no answer yet`, `"Cy" refused to lend you 2 apple`];
+const workSystem = (input: WorkInput): string => workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+
+test("the chest lines go into the work message, and the ask_chest line into the system prompt only with the offer (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const offered = { ...workP50(), chestLines: { offer: CHEST_OFFER, states: CHEST_STATES } };
+  const text = unlimited(workParts(offered), "work").text;
+  for (const line of [CHEST_OFFER, ...CHEST_STATES]) assert.ok(text.includes(`\n- ${line}.`), line);
+  assert.equal(offeredLines(offered).askChest, true);
+  assert.ok(workSystem(offered).includes('{"skill":"ask_chest"'), "the usage line goes with the offer");
+  const stated = { ...workP50(), chestLines: { states: CHEST_STATES } };
+  assert.equal(offeredLines(stated).askChest, false, "no offer: no usage line");
+  assert.doesNotMatch(workSystem(stated), /ask_chest/u);
+});
+
+const PUT_OFFER = `your store found no room: "Ayla" has a house near: you can ask them to keep items in their chest by whisper, at any distance (no walk there); after their yes, store_items puts them there`;
+
+test("the put offer goes first after the take offer, and the ask_chest line names the ops offered (plan 2026-12-23-collab-s2a-chests Task 18)", () => {
+  const usage = (chestLines: NonNullable<WorkInput["chestLines"]>) => workSystem({ ...workP50(), chestLines }).split("\n").find((line) => line.includes('"skill":"ask_chest"'));
+  const put = { putOffer: PUT_OFFER, states: CHEST_STATES };
+  assert.ok(unlimited(workParts({ ...workP50(), chestLines: put }), "work").text.includes(`\n- ${PUT_OFFER}.`));
+  assert.match(usage(put) ?? "", /"op":"put",.* ask them to keep items in their chest by whisper, at any distance \(no walk there\); after their yes, store_items puts them there$/u);
+  assert.match(usage({ offer: CHEST_OFFER, states: [] }) ?? "", /"op":"take",/u);
+  const both = { offer: CHEST_OFFER, putOffer: PUT_OFFER, states: [] };
+  const text = unlimited(workParts({ ...workP50(), chestLines: both }), "work").text;
+  assert.ok(text.includes(`\n- ${CHEST_OFFER}.\n- ${PUT_OFFER}.`), text);
+  assert.match(usage(both) ?? "", /"op":"take"\|"put",.*get_items takes them from that chest.*store_items puts them there/u);
+  const event = workHitWorst();
+  assert.equal(workSystem({ ...event, chestLines: put }), workSystem(event), "a situation event: no offer");
+});
+
+test("no chest line, or a situation event, leaves the work prompt byte-equal and without ask_chest (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const plain = workP50();
+  const none = { ...plain, chestLines: { states: [] } };
+  assert.equal(unlimited(workParts(none), "work").text, unlimited(workParts(plain), "work").text);
+  assert.equal(workSystem(none), workSystem(plain));
+  const event = workHitWorst();
+  const offered = { ...event, chestLines: { offer: CHEST_OFFER, states: CHEST_STATES } };
+  assert.equal(unlimited(workParts(offered), "work").text, unlimited(workParts(event), "work").text);
+  assert.equal(workSystem(offered), workSystem(event));
+  assert.equal(offeredLines(offered).askChest, false);
+});
+
+test("the chest lines shed from the last under a tight budget, the offer kept and the rest counted (plan 2026-12-23-collab-s2a-chests Task 12b)", () => {
+  const states = ["one", "two", "three", "four", "five"];
+  const chests = part(workParts({ ...workP50(), chestLines: { offer: CHEST_OFFER, states } }), "chests");
+  assert.ok(SHRINK_ORDER.work.includes("chests"));
+  assert.equal(chests.render(0), [CHEST_OFFER, ...states].map((line) => `- ${line}.`).join("\n"));
+  assert.equal(chests.render(1), `${[CHEST_OFFER, "one", "two", "three"].map((line) => `- ${line}.`).join("\n")}\n- and 2 more about chests.`);
+  assert.equal(chests.render(2), `${[CHEST_OFFER, "one"].map((line) => `- ${line}.`).join("\n")}\n- and 4 more about chests.`);
+  assert.equal(chests.maxLevel, 2);
 });
 
 test("a step's trade hint reads after its detail in the step lines, and is cut with it", () => {

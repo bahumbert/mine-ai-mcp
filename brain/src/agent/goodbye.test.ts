@@ -8,7 +8,8 @@ import { ConversationBudget } from "../conversation/controller.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
 import { agentFor, restingAgent, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
-import { goodbyeText } from "./goodbye.ts";
+import type { ChatRoutingHost } from "./chat-routing.ts";
+import { goodbyeText, noteLineSaid } from "./goodbye.ts";
 
 const talksOf = (agent: unknown) => (agent as { talks: ConversationController }).talks;
 const relationsOf = (agent: unknown) => (agent as { relations: { asked(names: string[], what: string, whisperTo: null, snapshot: unknown): void; book: { get(name: string): { requests: unknown[] } | null } } }).relations;
@@ -135,6 +136,16 @@ for (const row of SENDER_REPLIES) {
     await agent.handle(say("Vex", "Ayla, bye"));
     assert.ok(runtime.said.at(-1)?.startsWith(text), `said: ${runtime.said.at(-1)}`);
     assert.equal(budget.takeGoodbye("Ayla", "Vex", goodbyeText(text)), noted, "noted for its addressee");
+  });
+}
+
+// A village move or a word on living on the land is something the other bot reads: its line is never skipped as a goodbye.
+for (const carried of [{ village: { action: "propose" as const } }, { join: "yes" as const }, {}]) {
+  const field = Object.keys(carried)[0] ?? "nothing else";
+  test(`a close that carries ${field} is noted only when it carries nothing else`, async (t) => {
+    const { budget, agent } = await talkWithVex(t);
+    noteLineSaid(agent as unknown as ChatRoutingHost, { say: "Bye, Vex!", close: true, ...carried }, "Vex", talksOf(agent).current!.id);
+    assert.equal(budget.takeGoodbye("Ayla", "Vex", goodbyeText("Bye, Vex!")), field === "nothing else");
   });
 }
 
