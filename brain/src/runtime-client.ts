@@ -18,6 +18,7 @@ import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 import { peerAreasOfReply, peerRegionsInput, protectPlotInput, protectRegionInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
+import { readExitThreats, type ExitThreat } from "./runtime-exit-threats.ts";
 import { NeighbourMarking, type NeighbourRuled } from "./village/neighbour-mark.ts";
 import { craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, readSignsSchema, regionResultSchema, sayResultSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
@@ -190,6 +191,8 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
   peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]>;
   /** Others' claims in `at.dimension` (never `self`'s own), nearest first, at most 200 (`signClaimsQuery`). */
   signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]>;
+  /** The hostile mobs that would reach a bot standing at `exit`, nearest first (`view_status` with `exit`, `nearby.exitThreats`); `[]` when none is named or the read fails. */
+  exitThreats(exit: Position): Promise<readonly ExitThreat[]>;
   close(): Promise<void>;
 }
 
@@ -470,6 +473,8 @@ export class McpBotRuntime extends NeighbourMarking implements BotRuntime {
   async signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
     return (await this.queryBotData(signClaimsQuery(self, at))).map(signClaimOfRow);
   }
+
+  exitThreats(exit: Position): Promise<readonly ExitThreat[]> { return readExitThreats((args) => this.call("view_status", args, "Check which hostile mobs could reach my way out."), exit); }
 
   async readEvents(): Promise<RuntimeEvents> {
     return readEventPages((limit) => this.call("read_recent_events", { limit }, "Check for players talking to me or hitting me."), (fight) => this.fights.recordFights([fight]));

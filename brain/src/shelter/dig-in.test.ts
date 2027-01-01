@@ -7,6 +7,7 @@ import { stackOf } from "../testing-foods.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { navigateOutcomes } from "../../../src/actions/navigate/contract.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import type { SkillResult } from "../skills.ts";
 import { digShelterFlow, outsideWords, type ShelterContext, type ShelterHole, type ShelterTimings } from "./dig-in.ts";
 
 /** Quick clocks for a night in the fake: the landing and the wait slices last milliseconds. */
@@ -92,6 +93,8 @@ function rig(options: RigOptions = {}) {
 }
 
 const detailOf = (result: { readonly status: string; readonly detail?: string }) => result.detail ?? "";
+const keptShutOf = (result: SkillResult) => "keptShut" in result && result.keptShut === true;
+const sendAgainOf = (result: SkillResult) => "sendAgain" in result && result.sendAgain === true;
 const failed = (error: string, status: ActOutcome["status"] = "failed", code: string | null = status === "refused" ? "ACTION_BUSY" : null): ActOutcome => ({ status, error, code, preempted: false });
 
 /** Intercepts body outcomes to model an unmeasured reflex handing control back. */
@@ -1385,4 +1388,149 @@ test("outside words name the night and the three nearest hostiles, and nothing e
   assert.equal(outsideWords({ position, clock: night, hostiles: [] }), "it is still night outside");
   assert.equal(outsideWords({ position, clock: { phase: "day", minutesUntilChange: 5 }, hostiles: [at("zombie", 6, 64, 0)] }), "hostile mobs near: zombie 6 blocks");
   assert.equal(outsideWords({ position, clock: { phase: "day", minutesUntilChange: 5 }, hostiles: [] }), "");
+});
+
+// The hole stays shut (plan 2027-01-01-p5-nights Task 5a, spec D4). The fake answers `exitThreats` from `exitAnswer`.
+const CREEPER = [{ name: "creeper", distance: 3 }] as const;
+/** The result's detail ends with the resume and health words `withResumes` and `withHealthLine` add (unchanged by this task). */
+const RESULT_TAIL = "; resumes: 0; health \\d+ of \\d+$";
+const EXACT_KEPT = new RegExp(`^sheltered in a hole roofed with dirt at 0 61 0 for \\d+ min; I did not open it: creeper 3 blocks from the way out \\(0 64 0\\)\\. To stay: \\{"skill":"dig_shelter","minutes":<1-15>\\}\\. To leave: go_to a spot away from it\\. Or fight it\\.${RESULT_TAIL}`);
+const EXACT_CLIMBED = new RegExp(`^sheltered in a hole roofed with dirt at 0 61 0 for \\d+ min; climbed out${RESULT_TAIL}`);
+/** A minutes-by-day shelter on the installed fake clock: a minute is 10 ms of it, and the flow's waits move it. */
+function minutesRig(clock: ReturnType<typeof createFakeClock>, extra: Parameters<typeof rig>[0] = {}) {
+  const r = rig({ dayCame: async () => true, timings: { minuteMs: 10, waitSliceMs: 1 }, ...extra });
+  const told: ShelterHole[] = [];
+  const run = (options: { readonly minutes: number }, remembered?: ShelterHole | null) => clock.settle(digShelterFlow({ ...r.context, ...(remembered !== undefined && { remembered }), onHole: (hole) => told.push(hole) }, options), 10_000, 1);
+  return { ...r, run, told };
+}
+
+test("threat at the exit: no dig, no walk, done, the exact string of spec D4", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  r.runtime.exitAnswer = () => CREEPER;
+  const result = await r.run({ minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(result.keptShut, true);
+  assert.match(detailOf(result), EXACT_KEPT);
+  assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63, 62, 61]);
+  assert.deepEqual(r.walks().filter((walk) => walk.range === 1), []);
+  assert.deepEqual(r.runtime.exitReads, [{ x: 0, y: 64, z: 0 }]);
+});
+
+test("no threat: climbs out as before, no keptShut", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  r.runtime.exitAnswer = () => [];
+  const result = await r.run({ minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal("keptShut" in result, false);
+  assert.match(detailOf(result), EXACT_CLIMBED);
+  assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63, 62, 61, 63]);
+});
+
+test("out of the hole: no look at the exit, the walk-back failure stays as today", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  // Once the roof is placed the flow walks back into the hole; that walk is refused every time, so the bot stands out of it.
+  r.onPlace(() => { r.moveTo(0.5, 64, 0.5); r.runtime.failures.navigate = "[NO_PATH] the walk back in is blocked"; });
+  r.runtime.exitAnswer = () => CREEPER;
+  const result = await r.run({ minutes: 2 });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /^could not return to the hole: \[NO_PATH\] the walk back in is blocked; gave up after 4 resumes; now at 0 64 0;/);
+  assert.equal("keptShut" in result, false);
+  assert.deepEqual(r.runtime.exitReads, []);
+});
+
+test("first climb dug the roof and failed, threat on the second look: open-hole words, memory told roofed false", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  // The first look is clear; the climb digs the roof and its walk fails; the second look sees the creeper.
+  r.runtime.exitAnswer = () => (r.runtime.exitReads.length === 1 ? [] : CREEPER);
+  r.runtime.failNext.navigate = { error: "the way out is blocked" };
+  const result = await r.run({ minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(result.keptShut, true);
+  assert.match(detailOf(result), new RegExp(`^my hole is open above me: creeper 3 blocks from the way out \\(0 64 0\\)\\. To stay: \\{"skill":"dig_shelter","minutes":<1-15>\\}\\. To leave: go_to a spot away from it\\. Or fight it\\.; resumes: 1 \\([^)]*\\); health \\d+ of \\d+$`));
+  assert.deepEqual(r.told.at(-1), { x: 0, y: 64, z: 0, depth: 3, roofed: false });
+});
+
+test("stop during the read: stopped", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  r.runtime.exitAnswer = () => { r.controller.abort(); return []; };
+  const result = await r.run({ minutes: 2 });
+  assert.equal(result.status, "stopped", detailOf(result));
+  assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63, 62, 61]);
+  assert.deepEqual(r.walks().filter((walk) => walk.range === 1), []);
+});
+
+// Next action from a remembered hole (plan Task 5a step 2): `dig_shelter minutes 1` walks into its own hole and digs nothing.
+// The pocket's cell: none (a plain roofed hole), air (the bed taken back), a white bed (left standing, as `sleep` leaves it).
+const REMEMBERED_NEXT_ROWS = [
+  { name: "a plain roofed hole", pocket: null },
+  { name: "a bed shelter's hole, pocket side open and the bed taken back", pocket: "air" },
+  { name: "a bed shelter's hole, bed left standing in its pocket", pocket: "white_bed" },
+] as const;
+for (const row of REMEMBERED_NEXT_ROWS) {
+  test(`${row.name}: dig_shelter minutes 1 digs nothing, then climbs out`, async () => {
+    const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+    const r = minutesRig(clock);
+    openColumn(r, 0);
+    r.runtime.world.set("0,63,0", "dirt");
+    if (row.pocket !== null) r.runtime.world.set("1,61,0", row.pocket);
+    if (row.pocket === "white_bed") r.runtime.blockTags = { ...r.runtime.blockTags, white_bed: ["beds"] };
+    r.moveTo(0.5, 61, 0.5);
+    const result = await r.run({ minutes: 1 }, { x: 0, y: 64, z: 0, depth: 3, roofed: true });
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), EXACT_CLIMBED);
+    assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63]);
+  });
+}
+
+test("an open roof on the remembered hole is closed first, then the climb digs it and walks out", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  openColumn(r, 0);
+  r.moveTo(0.5, 61, 0.5);
+  const result = await r.run({ minutes: 1 }, { x: 0, y: 64, z: 0, depth: 3, roofed: false });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(r.calls("place").length, 1);
+  assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63]);
+  assert.equal(r.walks().filter((walk) => walk.range === 1).length, 1);
+});
+
+test("a remembered hole less than full depth is kept: the threat keeps it shut and nothing is dug below its floor", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  openColumn(r, 0);
+  r.runtime.world.set("0,63,0", "dirt");
+  r.moveTo(0.5, 62, 0.5);
+  r.runtime.exitAnswer = () => CREEPER;
+  const result = await r.run({ minutes: 1 }, { x: 0, y: 64, z: 0, depth: 2, roofed: true });
+  assert.equal(keptShutOf(result), true, detailOf(result));
+  assert.match(detailOf(result), /^sheltered in a hole roofed with dirt at 0 62 0 for \d+ min; I did not open it: creeper 3 blocks from the way out \(0 64 0\)\./u);
+  assert.deepEqual(r.calls("dig"), []);
+});
+
+test("kept again on the next stay, and a walk out once the mob is gone: the hole is never dug deeper", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = minutesRig(clock);
+  openColumn(r, 0);
+  r.runtime.world.set("0,63,0", "dirt");
+  r.moveTo(0.5, 61, 0.5);
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true };
+  r.runtime.exitAnswer = () => CREEPER;
+  const first = await r.run({ minutes: 1 }, hole);
+  assert.equal(keptShutOf(first), true, detailOf(first));
+  assert.equal(sendAgainOf(first), true);
+  const second = await r.run({ minutes: 1 }, hole);
+  assert.equal(keptShutOf(second), true, detailOf(second));
+  assert.match(detailOf(second), EXACT_KEPT);
+  assert.deepEqual(r.calls("dig"), []);
+  r.runtime.exitAnswer = () => [];
+  const third = await r.run({ minutes: 1 }, hole);
+  assert.equal(third.status, "done", detailOf(third));
+  assert.match(detailOf(third), EXACT_CLIMBED);
+  assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63]);
+  assert.equal(r.walks().filter((walk) => walk.range === 1).length, 1);
 });

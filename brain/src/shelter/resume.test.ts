@@ -8,11 +8,15 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position } from "../runtime-client.ts";
 import { waitForDay } from "./dig-in.ts";
-import { resumeShelter, type ShelterAct, type ShelterContext } from "./resume.ts";
+import { resumeShelter, wayOutWords, type ShelterAct, type ShelterContext } from "./resume.ts";
 import type { ShelterSpot } from "./spot.ts";
 
 /** A hole three deep from the surface cell 0 64 0: its floor is at feet y 61, its bed pocket to the east. */
 const SPOT: ShelterSpot = { x: 0, y: 64, z: 0, support: { x: 1, y: 63, z: 0 }, face: "west", dug: 0, cost: 0, bed: { dx: 1, dz: 0 } };
+
+test("wayOutWords names each threat with its rounded distance from the way out, in the order given, joined by commas, the count singular at 1", () => {
+  assert.equal(wayOutWords([{ name: "zombie", distance: 1.4 }, { name: "spider", distance: 6 }], SPOT), "zombie 1 block from the way out (0 64 0), spider 6 blocks from the way out (0 64 0)");
+});
 
 /** A bot at `position` in the fake's dirt (ground up to 63), the `air` cells opened. */
 function contextAt(position: Position, air: readonly string[] = []): ShelterContext {

@@ -343,6 +343,8 @@ export type SkillResult =
     readonly whole?: true;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
+    /** `keptShut`: a shelter left its hole shut (or its open roof as it was) because a hostile mob waits at the way out: the detail names the mob, the stay and the leave (spec 2027-01-01-p5-nights D4). */
+    readonly keptShut?: true;
     /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */
     readonly inChest?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */

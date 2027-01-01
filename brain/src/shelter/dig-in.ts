@@ -5,11 +5,11 @@ import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { distanceBetween } from "../skills/positions.ts";
-import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
+import { DEPTH, describeNoSpot, entryOf, isInHole, isInShaft, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { shelterHealthWords } from "./health-words.ts";
 import { foodToEat } from "../agent/food-options.ts";
-import { cellOf, finishShelter, heldBelow, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
+import { cellOf, finishShelter, heldBelow, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type Roof, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
 
@@ -320,6 +320,32 @@ async function withHealthLine(result: SkillResult, healthBefore: number | null, 
 }
 
 /**
+ * The hole the memory holds, when she stands in its shaft (spec 2027-01-01-p5-nights D4): its spot as dug, so the flow
+ * digs nothing and searches nothing, with its roof when the roof cell is still solid. Null when there is no such hole,
+ * she is not in it, or no wall of the shaft is solid to place a roof against (the search then goes on as before).
+ */
+async function rememberedSpot(context: ShelterContext): Promise<{ readonly spot: ShelterSpot; readonly depth: number; readonly roof: Roof | null } | null> {
+  const hole = context.remembered;
+  if (hole === null || hole === undefined || hole.depth < 1) return null;
+  if (!isInShaft((await context.runtime.status()).position, hole, hole.depth)) return null;
+  const roofCell = { x: hole.x, y: hole.y - 1, z: hole.z };
+  const walls: readonly { readonly cell: Position; readonly face: ShelterSpot["face"] }[] = [
+    { cell: { x: hole.x + 1, y: hole.y - 1, z: hole.z }, face: "west" },
+    { cell: { x: hole.x - 1, y: hole.y - 1, z: hole.z }, face: "east" },
+    { cell: { x: hole.x, y: hole.y - 1, z: hole.z + 1 }, face: "north" },
+    { cell: { x: hole.x, y: hole.y - 1, z: hole.z - 1 }, face: "south" },
+  ];
+  const cells = await context.runtime.cellsAt([roofCell, ...walls.map((wall) => wall.cell)]).catch(() => []);
+  const kinds = await context.runtime.blockKinds(cells.map((cell) => cell.name));
+  const isSolid = (cell: (typeof cells)[number] | undefined) => cell !== undefined && cell.loaded && kinds[cell.name]?.solid === true;
+  const wall = walls.find((_, index) => isSolid(cells[index + 1]));
+  if (wall === undefined) return null;
+  const roof = isSolid(cells[0]) ? { block: cells[0]!.name, placed: true, words: `in a hole roofed with ${cells[0]!.name}` } : null;
+  const spot: ShelterSpot = { x: hole.x, y: hole.y, z: hole.z, support: wall.cell, face: wall.face, dug: hole.depth, cost: 0 };
+  return { spot, depth: hole.depth, roof };
+}
+
+/**
  * Run the shelter stages, retaining the dug depth and interruption causes across resumes; the open hole is told on every
  * exit. `healthBefore` is her health when the shelter began (null when unread): the result says what the stay did for it.
  */
@@ -327,12 +353,13 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
   const progress = { causes: [...spent.causes], waitedMs: spent.waitedMs };
   const stayed = { reached: false };
   const staying: ShelterContext = { ...context, onStayed: () => { stayed.reached = true; context.onStayed?.(); } };
-  const spot = await findShelter(staying, act, progress);
+  const kept = await rememberedSpot(staying);
+  const spot = kept?.spot ?? await findShelter(staying, act, progress);
   if ("status" in spot) return withHealthLine(withResumes(spot, progress.causes), healthBefore, stayed.reached, context.runtime);
-  const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: progress.causes, waitedMs: progress.waitedMs };
+  const state: ShelterProgress = { spot, depth: kept?.depth ?? 0, landed: true, roof: kept?.roof ?? null, causes: progress.causes, waitedMs: progress.waitedMs };
   // The finally tells the open hole also when a step throws (N5 of plan T6 review).
   try {
-    const result = await digAndShelter(staying, act, rawAct, state, stayed);
+    const result = await digAndShelter(staying, act, rawAct, state, stayed, kept !== null);
     return await withHealthLine(result, healthBefore, stayed.reached || state.depth > 0, context.runtime);
   } finally {
     reportOpenHole(context, state);
@@ -342,10 +369,15 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
 /**
  * The dig, the roof and the wait, resumed until the shelter ends; `state` carries the hole across resumes. `stayed.reached`
  * is set before a search moves on from a hole, so the result of the new spot still says what the first hole did for her.
+ * `kept`: the hole is the remembered one, so its first pass digs nothing (spec 2027-01-01-p5-nights D4.2).
  */
-async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress, stayed: { reached: boolean }): Promise<SkillResult> {
+async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress, stayed: { reached: boolean }, kept = false): Promise<SkillResult> {
+  let digsNothing = kept;
   for (;;) {
-    const dug = await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
+    const dug = digsNothing
+      ? { depth: state.depth, landed: state.landed, failure: undefined }
+      : await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
+    digsNothing = false;
     if ("status" in dug) return withResumes(dug, state.causes);
     state.depth = dug.depth; state.landed = dug.landed;
     let cause = dug.failure?.error ?? (dug.failure === undefined ? undefined : dug.failure.status);

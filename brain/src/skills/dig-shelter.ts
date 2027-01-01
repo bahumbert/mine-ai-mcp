@@ -34,7 +34,8 @@ export async function digShelter(context: SkillContext, step: Extract<Step, { sk
   const snapshot = await context.runtime.status();
   if (step.home === true) return shutInHome(context, step.minutes, snapshot);
   if (step.minutes === undefined && !shelterNightOf(snapshot)) return withResumes({ status: "failed", detail: SHELTER_NO_NIGHT + hideHealsNothing(snapshot) }, []);
-  return digShelterFlow(shelterContextOf(context, snapshot), step, context.shelterExitRequested, context.shelterBegunByDay);
+  // The hole the memory holds: a dig_shelter from inside it keeps that hole, digging nothing (spec 2027-01-01-p5-nights D4).
+  return digShelterFlow({ ...shelterContextOf(context, snapshot), remembered: context.shelter?.() ?? null }, step, context.shelterExitRequested, context.shelterBegunByDay);
 }
 
 /** What both shelter steps give their flow. */

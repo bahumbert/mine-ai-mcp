@@ -245,6 +245,23 @@ for (const [name, areas] of [
   assert.deepEqual(runtime.submitted, []);
 });
 
+test("dig_shelter from inside the remembered hole: the skill passes the hole, so it digs nothing below the roof", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // A day start: `minutes` counts only then (digShelterFlow's deadline), so the stay ends after its minute.
+  const runtime = shelterRuntime(6_000);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 61, z: 0.5 } };
+  runtime.world.set("0,63,0", "dirt");
+  runtime.world.set("0,62,0", "air");
+  runtime.world.set("0,61,0", "air");
+  const hole: ShelterHole = { x: 0, y: 64, z: 0, depth: 3, roofed: true };
+  const context = contextFor(runtime, { body: new Body(runtime, () => undefined, INSTANT_TYPING), shelter: () => hole });
+  const result = await clock.settle(digShelter(context, { skill: "dig_shelter", minutes: 1 }), 120_000, 1_000);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match("detail" in result ? result.detail : "", /^sheltered in a hole roofed with dirt at 0 61 0 for \d+ min; climbed out/u);
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "raw_action" && call.input.operation === "dig").map((call) => call.input.y), [63]);
+});
+
 /** Her small home with its door hung and shut at night: the record says hung, the doorway holds the door. */
 function hungHome(options: Parameters<typeof homeRig>[0] = {}) {
   const r = homeRig(options);

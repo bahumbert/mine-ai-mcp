@@ -372,6 +372,30 @@ test("peerRegions calls view_protected_regions with a floored center, the radius
   assert.deepEqual(areas, [{ regionId: -1, holder: "Bruno", label: "small rustic house", owner: "Tester", min: row.min, max: row.max }]);
 });
 
+test("exitThreats: view_status with the exit cell, the hostile mobs it names; none named or a refused read gives []", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const threats = [{ name: "creeper", distance: 3 }, { name: "zombie", distance: 6.5 }];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      assert.equal(input.name, "view_status");
+      sent.push({ ...input.arguments });
+      const situation = sent.length === 1 ? { nearby: { exitThreats: threats } } : { nearby: {} };
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", situation } } } } };
+    }, close: async () => {},
+  };
+  const bot = runtimeOver(client);
+  assert.deepEqual(await bot.exitThreats({ x: 0, y: 64, z: -4 }), [{ name: "creeper", distance: 3 }, { name: "zombie", distance: 6.5 }]);
+  assert.deepEqual(await bot.exitThreats({ x: 0, y: 64, z: 0 }), [], "the next answer names none");
+  assert.deepEqual(sent.map((argument) => argument.exit), [{ x: 0, y: 64, z: -4 }, { x: 0, y: 64, z: 0 }]);
+  const refused: ToolClient = { callTool: async () => { throw new Error("view_status refused"); }, close: async () => {} };
+  assert.deepEqual(await runtimeOver(refused).exitThreats({ x: 0, y: 64, z: 0 }), [], "a failed read is no threat: the flow opens the hole as before");
+});
+
+test("exitThreats: a body stop during the read rejects, it is not read as no threat", async () => {
+  const stopped: ToolClient = { callTool: async () => { throw new Error("[RUNTIME_STOPPED] the body stopped"); }, close: async () => {} };
+  await assert.rejects(runtimeOver(stopped).exitThreats({ x: 0, y: 64, z: 0 }), /\[RUNTIME_STOPPED\]/u);
+});
+
 test("parsePlaceSign preserves confirmation, fill evidence and every refusal", () => {
   const sign = { target: { x: 3, y: 64, z: -2 }, block: "oak_sign", facing: "north", attach: "ground", lines: ["owner", "", "", ""], confirmed: true, placed: true };
   assert.deepEqual(parsePlaceSign({ status: "succeeded", sign }), { status: "succeeded", error: null, code: null, sign });

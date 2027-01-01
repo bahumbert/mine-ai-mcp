@@ -9,6 +9,7 @@ import type { SurfaceArea } from "./runtime-types.ts";
 import { fakeSurface } from "./test-support/fake-surface.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import type { ChestAccess } from "./runtime-side-calls.ts";
+import type { ExitThreat } from "./runtime-exit-threats.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { hurtsOf, type CombatEvent } from "./runtime-events.ts";
 import { bareDimension } from "./land/plots.ts";
@@ -773,6 +774,16 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
     this.peerReads.push({ center, radius });
     parseViewProtectedRegionsRequest(peerRegionsInput(center, radius));
     return [...this.peers];
+  }
+
+  /** What `exitThreats` answers for an exit cell, as a test sets it (none by default). The reply's shape: `view-status/contract.ts` (`nearby.exitThreats`); which mobs it names: `view-status/exit-threats.ts`. */
+  exitAnswer: (exit: Position) => readonly ExitThreat[] = () => [];
+  /** Where each `exitThreats` read was asked: the exit cell. */
+  readonly exitReads: Position[] = [];
+
+  async exitThreats(exit: Position): Promise<readonly ExitThreat[]> {
+    this.exitReads.push({ x: exit.x, y: exit.y, z: exit.z });
+    return this.exitAnswer(exit).map((threat) => ({ ...threat }));
   }
 
   /** Others' sign claims `signClaims` answers, as set by a test: the SQL's own and dimension filters and order are not simulated (proved in `runtime-client.test.ts`). */
