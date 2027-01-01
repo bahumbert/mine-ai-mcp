@@ -2132,7 +2132,7 @@ test("a crop that is its own seed: get_items names where a first one comes from,
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
   runtime.dropSources = { ...runtime.dropSources, carrot: [{ block: "carrots", chance: 1, planted: true, seed: "carrot" }] };
-  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.025, hostile: true }] };
+  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.008333, hostile: true }] };
   const result = await runStep({ skill: "get_items", items: [{ item: "carrot", count: 16 }] }, contextFor(runtime));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";

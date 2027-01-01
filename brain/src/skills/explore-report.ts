@@ -6,7 +6,7 @@ import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { animalMobs } from "../animals-nearby.ts";
 import { deathTail, describeWay, isWet, notOpen, skyWords, wetPlaceWords } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, type lostTools } from "../gathering/gather-action.ts";
-import { obtainedBy } from "../gathering/how-to-get.ts";
+import { killsWords, obtainedBy } from "../gathering/how-to-get.ts";
 import { describeLastSeen, describeWhereabouts } from "../gathering/hunt-drops.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -52,7 +52,14 @@ export async function creatureTail(context: SkillContext, mob: NearbyMob, drop: 
   const how = await obtainedBy(context.runtime, drop).catch(() => null);
   return how?.way === "hunt" && how.mob === mob.name
     ? `${bring}get_items ${drop} hunts it there`
-    : `a hunt step takes ${drop} from it: hunt ${mob.name} for ${drop}`;
+    : `a hunt step takes ${drop} from it${await oneDropKills(context, mob.name, drop)}: hunt ${mob.name} for ${drop}`;
+}
+
+/** The kills one `drop` takes from this mob, in words; "" for a sure drop, and when its chance cannot be read. */
+async function oneDropKills(context: SkillContext, mob: string, drop: string): Promise<string> {
+  const sources = await context.runtime.mobSources([drop]).catch(() => null);
+  const source = sources?.[drop]?.find((candidate) => candidate.mob === mob);
+  return source === undefined ? "" : killsWords(1, source.chance);
 }
 
 /** The one wording of a biome place an explore names (spec D3): within reach, where to stand and what then; farther, the go_to. */

@@ -282,7 +282,7 @@ const CARROT: Step = { skill: "hunt", mob: "zombie", drop: "carrot", count: 1 };
 /** A zombie hunt for a carrot (the mob drops rotten flesh and carrots); at poll `carrotAt` one carrot comes. */
 function zombieHunt(carrotAt?: number) {
   const runtime = gatherer();
-  runtime.whereabouts = { zombie: { mob: "zombie", hostile: true, loaded: 1, drops: [{ item: "rotten_flesh", chance: 1, food: 4 }, { item: "carrot", chance: 0.025, food: 3 }] } };
+  runtime.whereabouts = { zombie: { mob: "zombie", hostile: true, loaded: 1, drops: [{ item: "rotten_flesh", chance: 1, food: 4 }, { item: "carrot", chance: 0.008333, food: 3 }] } };
   runtime.durations.collect_mob_drop = 100;
   return watchedStep(CARROT, runtime, (_tool, poll) => {
     if (poll % 2 === 0) runtime.addItem("rotten_flesh", 1);

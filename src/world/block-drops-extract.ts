@@ -29,6 +29,8 @@ interface Entry {
   readonly conditions?: readonly Condition[];
   readonly children?: readonly Entry[];
   readonly functions?: readonly LootFunction[];
+  /** How often a roll draws this entry against the pool's others; 1 when unset. */
+  readonly weight?: number;
 }
 
 /** A number a table gives, or draws: evenly from `min` to `max` (uniform), or `n` times with chance `p` (binomial). */
@@ -135,12 +137,32 @@ function requirementOf(conditions: readonly Condition[] | undefined, outer: Requ
 
 type State = Readonly<Record<string, string>>;
 
-/** One drop of a pool: the most the pool gives of it, the block states in which an alternative listed before it drops instead, and the share of draws that give one. */
+/**
+ * One drop of a pool: the most the pool gives of it, the block states in which an alternative listed before it drops
+ * instead, the share of its `set_count` draws that give one, and the share of breaks whose rolls draw its entry.
+ */
 interface PoolDrop {
   readonly drop: BlockDrop;
   readonly most: number;
   readonly unless: readonly State[];
   readonly share: number;
+  readonly poolShare: number;
+}
+
+/**
+ * The chance the pool's rolls draw `entry` at least once. A roll draws one entry by weight among those that can be drawn:
+ * the entries with no condition of their own, and this one (conditioned entries exclude each other: magma cube froglights).
+ */
+function poolShareOf(pool: Pool, entry: Entry): number {
+  const weightOf = ({ weight = 1 }: Entry) => weight;
+  const rivals = pool.entries.filter((other) => other !== entry && (other.conditions ?? []).length === 0);
+  const share = weightOf(entry) / rivals.reduce((sum, rival) => sum + weightOf(rival), weightOf(entry));
+  const most = mostNumber(pool.rolls);
+  const least = typeof pool.rolls === "object" ? pool.rolls.min ?? most : most;
+  if (share === 1) return 1;
+  let drawn = 0;
+  for (let rolls = least; rolls <= most; rolls++) drawn += 1 - (1 - share) ** rolls;
+  return drawn / (most - least + 1);
 }
 
 /** The states in which one of these entries is sure to drop: those that ask for nothing but a state of the block. */
@@ -149,18 +171,22 @@ function certainStates(entries: readonly Entry[]): State[] {
     ? [requirementOf(conditions, { chance: 1 }).state ?? {}] : []);
 }
 
-/** The item entries of a pool in loot order, nested alternatives and groups flattened under their conditions. */
-function itemDrops(pool: Pool, entries: readonly Entry[], outer: Requirement, unless: readonly State[] = []): PoolDrop[] {
-  return entries.flatMap((entry): PoolDrop[] => {
-    const requirement = requirementOf(entry.conditions, outer);
-    if (entry.type === "minecraft:item" && entry.name !== undefined) {
-      const drop = { item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) };
-      const functions = [...entry.functions ?? [], ...pool.functions ?? []];
-      return [{ drop, most: mostNumber(pool.rolls) * mostOf(functions), unless, share: shareOf(functions) }];
-    }
-    const children = entry.children ?? [];
-    return children.flatMap((child, i) => itemDrops(pool, [child], requirement, entry.type === "minecraft:alternatives" ? [...unless, ...certainStates(children.slice(0, i))] : unless));
-  });
+/** The item entries under one entry of a pool in loot order, nested alternatives and groups flattened under their conditions. */
+function itemDrops(pool: Pool, entry: Entry, outer: Requirement, poolShare: number, unless: readonly State[] = []): PoolDrop[] {
+  const requirement = requirementOf(entry.conditions, outer);
+  if (entry.type === "minecraft:item" && entry.name !== undefined) {
+    const drop = { item: shortId(entry.name), chance: Number(requirement.chance.toFixed(6)), ...(requirement.tool !== undefined && { tool: requirement.tool }), ...(requirement.state !== undefined && { state: requirement.state }) };
+    const functions = [...entry.functions ?? [], ...pool.functions ?? []];
+    return [{ drop, most: mostNumber(pool.rolls) * mostOf(functions), unless, share: shareOf(functions), poolShare }];
+  }
+  const children = entry.children ?? [];
+  return children.flatMap((child, i) => itemDrops(pool, child, requirement, poolShare, entry.type === "minecraft:alternatives" ? [...unless, ...certainStates(children.slice(0, i))] : unless));
+}
+
+/** Every item drop of a pool, each with the share of its top entry. */
+function poolDrops(pool: Pool): PoolDrop[] {
+  const requirement = requirementOf(pool.conditions, { chance: 1 });
+  return pool.entries.flatMap((entry) => itemDrops(pool, entry, requirement, poolShareOf(pool, entry)));
 }
 
 /** The most of `item` the pools give together in one break: at most one entry of each, all in one state of the block. */
@@ -177,10 +203,10 @@ function mostTogether(pools: readonly (readonly PoolDrop[])[], item: string, sta
  * drops less often than its table's chance; `most` is unchanged.
  */
 export function tableDrops(json: string, { scaleBySetCount = false }: { readonly scaleBySetCount?: boolean } = {}): BlockDrop[] {
-  const pools = ((JSON.parse(json) as { pools?: readonly Pool[] }).pools ?? []).map((pool) => itemDrops(pool, pool.entries, requirementOf(pool.conditions, { chance: 1 })));
-  return pools.flat().map(({ drop: { item, chance, ...asks }, share }) => {
+  const pools = ((JSON.parse(json) as { pools?: readonly Pool[] }).pools ?? []).map(poolDrops);
+  return pools.flat().map(({ drop: { item, chance, ...asks }, share, poolShare }) => {
     const most = mostTogether(pools, item);
-    return { item, chance: scaleBySetCount ? Number((chance * share).toFixed(6)) : chance, ...(most > 1 && { most }), ...asks };
+    return { item, chance: Number((chance * poolShare * (scaleBySetCount ? share : 1)).toFixed(6)), ...(most > 1 && { most }), ...asks };
   });
 }
 

@@ -847,7 +847,7 @@ test("farm carrot with 3 carried plants 3 cells: one carried carrot plants one c
 
 test("farm carrot with none carried names where a first one comes from, not get_items (N1)", async () => {
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "water_bucket", count: 1 }]);
-  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.025, hostile: true }] };
+  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.008333, hostile: true }] };
   const result = await runStep({ skill: "farm", crop: "carrot", size: 5 }, contextFor(runtime));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";

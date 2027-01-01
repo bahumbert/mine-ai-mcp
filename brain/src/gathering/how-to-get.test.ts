@@ -11,7 +11,8 @@ import { breedChoice } from "../animal-uses.ts";
 import type { BotSnapshot, CraftingNeeds, DropSource, ItemCount, MobSource } from "../runtime-client.ts";
 import { planted, WHEAT_DROPS, wild } from "../test-support/drop-fixtures.ts";
 import { type FakeRecipe, FakeRuntime } from "../testing.ts";
-import { FOOD_WAY_DEPTH, type FoodWay, foodWay, unknownItem } from "./how-to-get.ts";
+import { firstOfOwnSeed, FOOD_WAY_DEPTH, type FoodWay, foodWay, newKnowledge, unknownItem } from "./how-to-get.ts";
+import { planRound } from "./plan-round.ts";
 
 const { bot } = createFakeBot({ version: "1.21.4" });
 
@@ -360,4 +361,30 @@ test("golden apples carried name the line: 4 name them, not sugar or the farm; 2
   assert.equal((await breedFoodWith(eats, { golden_apple: 4 }, {}))?.food, "golden_apple");
   assert.equal((await breedFoodWith(["wheat", "golden_apple"], { golden_apple: 2 }, {}))?.food, "golden_apple");
   assert.equal((await breedFoodWith(["wheat", "golden_apple"], { golden_apple: 1 }, {}))?.food, "wheat");
+});
+
+/** A carrot as the game gives it: its own seed, no wild block, and a zombie that drops it at `chance`. */
+function carrotGame(chance: number, needs: Game["needs"] = {}): FakeRuntime {
+  return gameRuntime({
+    needs,
+    drops: { carrot: [planted("carrot", "carrot")], gold_nugget: [wild("nether_gold_ore")] },
+    mobs: { carrot: [{ mob: "zombie", chance, hostile: true }] },
+  });
+}
+
+test("a carrot asked for says how many kills the asked count takes: 16 asked, and the 8 a craft is missing", async () => {
+  // The planner's answer for 8 golden carrots with the gold in hand: the carrots are the missing leaf.
+  const golden: Game["needs"] = { golden_carrot: { status: "missing_materials", missing: [{ item: "carrot", count: 8 }], recipes: [{ result: "golden_carrot", ingredients: [{ item: "carrot", count: 8 }, { item: "gold_nugget", count: 64 }] }] } };
+  for (const { item, count, said } of [
+    { item: "carrot", count: 16, said: /drops it 0\.8% of the time, about 1920 kills for 16 \(hunt zombie for carrot\)/u },
+    { item: "golden_carrot", count: 8, said: /drops it 0\.8% of the time, about 960 kills for 8 \(/u },
+  ]) {
+    const refusal = await planRound(carrotGame(0.008333, golden), [{ item, count }], [{ name: "crafting_table", count: 1 }], newKnowledge());
+    assert.match(typeof refusal === "string" ? refusal : "", said, item);
+  }
+});
+
+test("a first crop with no count asked says the kills for 1, and a sure drop says none", async () => {
+  assert.match((await firstOfOwnSeed(carrotGame(0.008333), "carrot")) ?? "", /drops it 0\.8% of the time, about 120 kills for 1 \(hunt zombie for carrot\)/u);
+  assert.match((await firstOfOwnSeed(carrotGame(1), "carrot")) ?? "", /drops it 100\.0% of the time \(hunt zombie for carrot\)/u);
 });

@@ -75,6 +75,12 @@ test("the ranked sources of a variant drop carry no variant mark", () => {
   assert.equal("variant" in source!, false);
 });
 
+test("the shipped data tells a drop's share of its pool, not the pool's chance", () => {
+  // Every 1.21.4 table that gives a carrot draws it from a pool of three.
+  assert.deepEqual([...new Set(mobSourcesOf("carrot", "1.21.4").map((source) => source.chance))], [0.008333]);
+  assert.equal(dropsOfMob("guardian", "1.21.4").find((drop) => drop.item === "cod")?.chance, 0.4);
+});
+
 const names = (sources: readonly { readonly mob: string }[]) => sources.map((source) => source.mob);
 const nothingLoaded = () => 0;
 
@@ -92,8 +98,10 @@ test("a loaded mob beats a likelier one; with none loaded, spawning here, then c
   assert.deepEqual(salmon((mob) => (mob === "salmon" ? 2 : 0)).slice(0, 1), ["salmon"]);
   assert.ok(salmon((mob) => (mob === "polar_bear" ? 1 : 0))[0] === "polar_bear");
   const none = rankedMobSources("salmon", "1.21.4", "overworld", nothingLoaded);
-  assert.deepEqual(names(none), ["polar_bear", "salmon"]);
+  // A polar bear gives salmon one kill in four, a salmon every time: chance decides before the name.
+  assert.deepEqual(names(none), ["salmon", "polar_bear"]);
   assert.deepEqual(none.map((source) => source.loaded), [0, 0]);
+  assert.deepEqual(names(rankedMobSources("rotten_flesh", "1.21.4", "overworld", nothingLoaded)).slice(0, 4), ["drowned", "husk", "zombie", "zombie_villager"], "equal chances go by name");
 });
 
 test("no dimension known ranks by loaded, then chance, then name", () => {

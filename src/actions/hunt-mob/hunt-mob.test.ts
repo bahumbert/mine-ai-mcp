@@ -672,7 +672,8 @@ for (const dropName of ["gray_wool", "white_wool"]) {
 
 test("the fruitless-kill limit is the kills after which getting nothing has under 1 % chance, 8 when the chance is unknown", () => {
   assert.equal(fruitlessKillLimit(0.5), 7);
-  assert.equal(fruitlessKillLimit(0.025), 182);
+  // A zombie's carrot: one of the three items of a 2.5 % pool.
+  assert.equal(fruitlessKillLimit(0.008333), 551);
   assert.equal(fruitlessKillLimit(0.1), 44);
   assert.equal(fruitlessKillLimit(1), HUNT_FRUITLESS_KILLS);
   assert.equal(fruitlessKillLimit(null), HUNT_FRUITLESS_KILLS);

@@ -332,7 +332,7 @@ class RoundTally {
   /** Counts `count` of `item` as collected from its block or hunted from its mob; the reason when neither drops it, or null. */
   async gathered(item: string, count: number): Promise<string | null> {
     const from = await gatherFrom(this.runtime, item, this.knowledge);
-    if (from === null) return notDropped(this.runtime, item, this.knowledge);
+    if (from === null) return notDropped(this.runtime, item, this.knowledge, count);
     if ("mob" in from) this.hunt.set(item, { mob: from.mob, count: (this.hunt.get(item)?.count ?? 0) + count });
     else addCollect(this.collect, from.block, item, count);
     return null;
@@ -442,7 +442,7 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
     if ((await howToGet(runtime, leaf.item, knowledge)) === "smelt") tally.smelts.set(leaf.item, Math.max(tally.smelts.get(leaf.item) ?? 0, left));
     else {
       const from = await gatherFrom(runtime, leaf.item, knowledge);
-      if (from === null) return notDropped(runtime, leaf.item, knowledge);
+      if (from === null) return notDropped(runtime, leaf.item, knowledge, left);
       if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + left });
       else {
         addCollect(tally.leaves, from.block, leaf.item, left);
