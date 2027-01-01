@@ -1,6 +1,7 @@
 // Making a zone flat at a walking level: the protection of its margin, the plan, the tools and fill, the batches.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { askerWay } from "../asker-words.ts";
+import type { ActOutcome } from "../body.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { sameDimension as areaIn } from "../land/plots.ts";
 import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
@@ -18,7 +19,7 @@ import { afterGoalOf } from "./step-outcome.ts";
 import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
 import { claimsOver, describeClaimBlocker, everyArea, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
-import { auditSuffix, onlyRefused } from "./structure-audit.ts";
+import { auditSuffix, cellsShort, onlyRefused } from "./structure-audit.ts";
 import { UnconfirmedLayers } from "./unconfirmed-layers.ts";
 
 /** Tools a leveling job replaces when they wear out before it gives up (in all, and of one class). */
@@ -151,8 +152,8 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
     const named = `${what}${part}`;
     const moves = go.plan.dug + go.plan.filled;
     if (options.budget !== undefined && moves > options.budget) return groundRefused(overBudget(named, go.plan, pitNote, moves, options.budget));
-    const levelRun: LevelRun = { context, what: named, progressName: `${progressName}${part}`, plan: go.plan, area: go.area, reserved, onGroundRefused: options.onGroundRefused, toolLosses, unconfirmed, counts: { left: 0, done: 0 }, remadeNotes };
-    const ended = await runLevelPlan(levelRun, inventory, options.fillWith);
+    const levelRun: LevelRun = { context, what: named, progressName: `${progressName}${part}`, plan: go.plan, area: go.area, reserved, namedFill: options.fillWith, onGroundRefused: options.onGroundRefused, toolLosses, unconfirmed, counts: { left: 0, done: 0 }, remadeNotes };
+    const ended = await runLevelPlan(levelRun, inventory);
     if (ended !== null) return ended;
     const { left } = levelRun.counts;
     leftInAll += left;
@@ -223,8 +224,8 @@ function floatingRefusal(what: string): SkillResult {
  * went through. Cells it may not touch (someone's crafting table, a block under water) are left and counted, as a
  * player would level around them (live 2026-10-02: one table on a treetop stopped a whole site).
  */
-async function runLevelPlan(levelRun: LevelRun, inventory: Stacks, fillWith: string | undefined): Promise<SkillResult | null> {
-  const { context, what, progressName, plan, reserved } = levelRun;
+async function runLevelPlan(levelRun: LevelRun, inventory: Stacks): Promise<SkillResult | null> {
+  const { context, progressName, plan, reserved, namedFill } = levelRun;
   const spare = spareOf(context, inventory, reserved);
   const needs = toolsMissing(context, plan, inventory, reserved);
   const first = cellCount(plan.phases.fillFirst);
@@ -240,7 +241,7 @@ async function runLevelPlan(levelRun: LevelRun, inventory: Stacks, fillWith: str
   if (dug !== null) return dug;
   const holes = cellCount(plan.phases.fillAfter);
   if (holes === 0) return null;
-  return fillHoles(context, { what, progressName }, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, fillWith), run);
+  return fillHoles(context, progressName, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, namedFill), run);
 }
 
 type LevelPlan = ReturnType<typeof levelPlan>;
@@ -264,14 +265,16 @@ function spareOf(context: SkillContext, stacks: Stacks, reserved: Reserved): (it
   return spareCounter(reserved, heldCounts(context.owed?.() ?? [], stacks))(stacks);
 }
 
+/** The fill nobody has to name: dirt is quick to dig with a shovel and everywhere, so it is the one that may be fetched. */
+const DEFAULT_FILL = "dirt";
+
 /** The block that fills `count` holes: the one the request names, else a stone when enough of it is spare, else dirt. */
 function fillBlockFor(count: number, has: (item: string) => number, fillWith: string | undefined): string {
-  // Dirt is the fill: quick to dig with a shovel and everywhere. A stone (one a stone tool's recipes take) only when
-  // more of it than of dirt is spare, enough for every hole: fetching it means mining (live 2026-10-02: a 42-block
-  // fill sent her mining for half an hour).
+  // A stone (one a stone tool's recipes take) only when more of it than of dirt is spare, enough for every hole:
+  // fetching it means mining (live 2026-10-02: a 42-block fill sent her mining for half an hour).
   // A fill the request names (owner, 2026-10-02: "tell her with what materials to fill") is always used.
-  const stone = headMaterials("pickaxe").map(({ item }) => item).reduce((best, item) => (has(item) > has(best) ? item : best), "dirt");
-  return fillWith ?? (has(stone) >= count ? stone : "dirt");
+  const stone = headMaterials("pickaxe").map(({ item }) => item).reduce((best, item) => (has(item) > has(best) ? item : best), DEFAULT_FILL);
+  return fillWith ?? (has(stone) >= count ? stone : DEFAULT_FILL);
 }
 
 function cellCount(batches: Batches): number {
@@ -300,6 +303,8 @@ interface LevelRun {
   readonly plan: LevelPlan;
   readonly area: LevelArea;
   readonly reserved: Reserved;
+  /** The block the request names for the holes; none: the bot's own choice ({@link fillBlockFor}). */
+  readonly namedFill: string | undefined;
   readonly onGroundRefused: (() => void) | undefined;
   readonly toolLosses: ToolLosses;
   /** The digs the server did not confirm, over the layers and parts. */
@@ -344,8 +349,10 @@ async function afterGoalToolLoss(levelRun: LevelRun, batches: Batches, index: nu
 }
 
 /** Sends the batches to the runtime one by one; null when all went through, else the result that ends the leveling. */
-async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<SkillResult | null> {
+async function buildLevelBatches(levelRun: LevelRun, asked: Batches): Promise<SkillResult | null> {
   const { context, what, plan, area, reserved, toolLosses, counts, remadeNotes } = levelRun;
+  const sending: Sending = { batches: [...asked], lastShort: new Map() };
+  const { batches } = sending;
   for (let index = 0; index < batches.length; index += 1) {
     const batch = batches[index]!;
     counts.done += 1;
@@ -372,6 +379,14 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
       index -= 1;
       continue;
     }
+    const short = lost.status === "none" && batch[0]!.block !== DIG_CLEAR_BLOCK ? cellsShort(outcome.result) : 0;
+    if (short > 0) {
+      const ended = await fetchShortFill(levelRun, sending, index, outcome, short);
+      if (ended !== null) return ended;
+      counts.done -= 1;
+      index -= 1;
+      continue;
+    }
     const refused = errorCode(outcome.error) === "BUILD_INCOMPLETE" ? onlyRefused(outcome.result) : 0;
     if (refused > 0) {
       counts.left += refused;
@@ -383,15 +398,58 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
     // A worn tool not replaced is no fault of the ground.
     if (why === "") levelRun.onGroundRefused?.();
-    return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${remadeClause(remadeNotes)}` };
+    return batchFailure(levelRun, outcome, why);
   }
   return null;
+}
+
+/** The failure of a batch's build: where the leveling stopped, what the build said, and `why` a lost tool was not made again. */
+function batchFailure({ counts, plan, remadeNotes }: LevelRun, outcome: ActOutcome, why: string): SkillResult {
+  return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${remadeClause(remadeNotes)}` };
+}
+
+/** The batches being sent, a copy a short fill may change, and how many cells each batch was short at its last shortage. */
+interface Sending {
+  readonly batches: (readonly TerrainCell[])[];
+  readonly lastShort: Map<number, number>;
+}
+
+/**
+ * The fill batch at `index` left `short` cells for want of their block: what it and the later batches lack is fetched, and
+ * null says to send it again; else the result that ends the leveling. A stone the bot chose itself is never mined for: this
+ * batch and the later fills turn to dirt. It goes on only while fewer cells are short than at the shortage before.
+ */
+async function fetchShortFill(levelRun: LevelRun, { batches, lastShort }: Sending, index: number, outcome: ActOutcome, short: number): Promise<SkillResult | null> {
+  const { context, progressName, reserved, namedFill, counts, plan, remadeNotes } = levelRun;
+  const stop = (words: string): SkillResult => ({ status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${words}${remadeClause(remadeNotes)}` });
+  const spareNow = async (item: string) => spareOf(context, (await context.runtime.status()).inventory, reserved)(item);
+  const chosen = batches[index]![0]!.block;
+  const toDirt = namedFill === undefined && chosen !== DEFAULT_FILL;
+  const block = toDirt ? DEFAULT_FILL : chosen;
+  if (toDirt) for (let later = index; later < batches.length; later += 1) batches[later] = filledWith(batches[later]!, block);
+  else if (short >= (lastShort.get(index) ?? Infinity)) return batchFailure(levelRun, outcome, "");
+  const need = short + cellCount(batches.slice(index + 1).map((batch) => batch.filter((cell) => cell.block !== DIG_CLEAR_BLOCK)));
+  const fetch = need - Math.max(0, await spareNow(block));
+  if (fetch > 0) {
+    context.progress?.(`short of ${fetch} ${block}: fetching them to go on with ${progressName}`);
+    const got = await getItems(context, [{ item: block, count: fetch }], { purpose: `filling the holes of ${progressName}`, means: true, walksBack: false });
+    if (context.signal.aborted || got.status === "stopped") return { status: "stopped" };
+    if (got.status === "failed") return stop(`short of ${short} ${block}; ${got.detail}`);
+  }
+  if (await spareNow(block) < short) return stop(`short of ${short} ${block} after fetching it: carry ${short} before the next try`);
+  if (!toDirt) lastShort.set(index, short);
+  return null;
+}
+
+/** A batch with its fill cells laid in `block`; a dig stays a dig. */
+function filledWith(batch: readonly TerrainCell[], block: string): TerrainCell[] {
+  return batch.map((cell) => (cell.block === DIG_CLEAR_BLOCK ? cell : { ...cell, block }));
 }
 
 /** The holes, with what the dig brought; only the rest is fetched. Null when they are filled. */
 async function fillHoles(
   context: SkillContext,
-  { what, progressName }: { readonly what: string; readonly progressName: string },
+  progressName: string,
   batches: readonly (readonly TerrainCell[])[],
   holes: number,
   spareIn: (stacks: readonly { readonly name: string; readonly count: number }[]) => (item: string) => number,
@@ -405,7 +463,7 @@ async function fillHoles(
     if (got.status !== "done") return got;
   }
   context.progress?.(`filling the ${holes} holes of ${progressName} with ${fill}`);
-  return run(batches.map((batch) => batch.map((cell) => ({ ...cell, block: fill }))));
+  return run(batches.map((batch) => filledWith(batch, fill)));
 }
 
 /** The refusal of a level that moves more blocks than its budget. Counted before the first block goes (run 12: a 25x25 level dug 1324 blocks; a cellar dug by repeated levels). */

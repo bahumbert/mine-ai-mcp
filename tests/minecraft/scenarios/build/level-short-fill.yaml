@@ -1,0 +1,59 @@
+template: ../../templates/flat-single-action.yaml
+name: level-short-fill
+tags: [acceptance]
+description: >-
+  The real Agent levels a 6 x 6 zone with 8 one-deep holes from the 8 dirt it carries, and 2 of that dirt are taken off it
+  during the first fill call (by hand: the scene proves the fetch, not what loses dirt in a game). The levelling fetches 2 dirt
+  from a dirt patch outside the zone and its margin and fills the last two holes. Before plan 2027-01-01-p5-making Task 2 the
+  step failed short of 2 dirt.
+
+geometry:
+  # A stone floor (feet level -59); its 8 holes are one deep, over the flat world's grass.
+  - fill: { block: stone, from: [-16, -60, -16], to: [16, -60, 16] }
+  - fill: { block: air, from: [1, -60, 1], to: [1, -60, 1] }
+  - fill: { block: air, from: [4, -60, 1], to: [4, -60, 1] }
+  - fill: { block: air, from: [2, -60, 2], to: [2, -60, 2] }
+  - fill: { block: air, from: [5, -60, 2], to: [5, -60, 2] }
+  - fill: { block: air, from: [0, -60, 3], to: [0, -60, 3] }
+  - fill: { block: air, from: [3, -60, 3], to: [3, -60, 3] }
+  - fill: { block: air, from: [1, -60, 4], to: [1, -60, 4] }
+  - fill: { block: air, from: [4, -60, 4], to: [4, -60, 4] }
+  # The dirt patch, 2 x 8, past the zone's 4-block margin (x -4..9).
+  - fill: { block: dirt, from: [12, -59, -1], to: [13, -59, 6] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -59, -6.5]
+    inventory:
+      # The first item is held.
+      - { item: stone_shovel, count: 1 }
+      - { item: dirt, count: 8 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/level-short-fill.ts, --without-runtime]
+
+params:
+  # The zone's corners; their y is the walking level (feet height).
+  from: { x: 0, y: -59, z: 0 }
+  to: { x: 5, y: -59, z: 5 }
+  holes:
+    - { x: 1, y: -60, z: 1 }
+    - { x: 4, y: -60, z: 1 }
+    - { x: 2, y: -60, z: 2 }
+    - { x: 5, y: -60, z: 2 }
+    - { x: 0, y: -60, z: 3 }
+    - { x: 3, y: -60, z: 3 }
+    - { x: 1, y: -60, z: 4 }
+    - { x: 4, y: -60, z: 4 }
+
+goal:
+  kind: all
+  timeout: 190
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: dirt
+      positions: [[1, -60, 1], [4, -60, 1], [2, -60, 2], [5, -60, 2], [0, -60, 3], [3, -60, 3], [1, -60, 4], [4, -60, 4]]

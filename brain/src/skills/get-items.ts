@@ -36,6 +36,11 @@ interface GetItemsOptions {
   readonly ignoreClaims?: boolean;
   /** The model's own step only: a known chest within {@link CHEST_FETCH_RANGE} holding an item is emptied into the inventory first. */
   readonly fromChests?: boolean;
+  /**
+   * False: a fetch of named items does not walk back to where it began (the food loop walks back once, after its last source;
+   * the build that a levelling sends again walks to its cells itself, and the walk would spend the fetched block).
+   */
+  readonly walksBack?: boolean;
 }
 
 /** What `get_items` asks for: that many more of each item. */
@@ -45,8 +50,6 @@ type Asked = readonly { readonly item: string; readonly count: number }[];
 interface FetchOptions extends GetItemsOptions {
   /** Only the chest stops run: nothing is gathered after them (a food source that is a chest gives what it holds). */
   readonly chestsOnly?: boolean;
-  /** False: the fetch does not walk back to where it began (the food loop walks back once, after its last source). */
-  readonly walksBack?: boolean;
   /** True for a gather that is one source of the food loop: a refused hunt names no other food near (the loop reads the sources again for its next one). */
   readonly foodLoop?: true;
 }
@@ -209,7 +212,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // A round's progress lines say what that round still lacks (T5: "getting 1 crafting_table", not all asked items).
   const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), walkKeep, ...(reserve !== undefined && { reserve }), ...(means !== undefined && { means }), ...(ignoreClaims === true && { ignoreClaims }), ...(options.foodLoop === true && { foodNearText: false as const }) }, targets, purpose ?? ((missing) => `getting ${describeMaterials(missing)}`), start, keep);
   // A source of the food loop leaves the walk note to the loop, which says it from where the whole step began.
-  if (gathered.status === "failed") return told(await wear(gathered), options.walksBack === false ? "" : await failedStartNote(context.runtime, { position: start, dimension: startDimension }, await context.runtime.status(), "fetch"));
+  if (gathered.status === "failed") return told(await wear(gathered), options.foodLoop === true ? "" : await failedStartNote(context.runtime, { position: start, dimension: startDimension }, await context.runtime.status(), "fetch"));
   if (gathered.status !== "done") return gathered;
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
   const usedOwn = gathered.usedOwn !== undefined ? { usedOwn: gathered.usedOwn } : {};
