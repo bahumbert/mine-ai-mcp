@@ -92,6 +92,8 @@ interface StepRunnerHost {
   runSignal(): AbortSignal;
   neededWork(work: Work): Work;
   observe?(snapshot: BotSnapshot): void;
+  /** A step left its hole shut with a mob at the way out. */
+  shelterKeptShut?(): void;
 }
 
 /** What a drop of work for storing is refused with (`SkillContext.burialRefusal`); undefined for any other purpose: the goal or chat tier's word, not what a step made of it. */
@@ -234,6 +236,7 @@ export class StepRunner {
     }
     await death.settled();
     sealed = true;
+    if (result.status === "done" && result.keptShut) this.host.shelterKeptShut?.();
     // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
     const stopped = options.runtime.bodyStopped();
     if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); this.endGive?.(0); throw stopped; }

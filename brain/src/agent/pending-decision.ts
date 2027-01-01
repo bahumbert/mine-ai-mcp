@@ -6,6 +6,7 @@ import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace, WorkInput } from "../mind.ts";
 import type { OwedItem } from "../relations/items.ts";
 import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import type { ShelterHole } from "../shelter/resume.ts";
 import type { SituationView } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { Work } from "./work.ts";
@@ -15,6 +16,8 @@ export interface DecisionsHost {
   readonly stack: Work[];
   places(): readonly KnownPlace[];
   farmOffered(): boolean;
+  /** The hole the memory holds for this bot, whose way out a question names (`way-out.ts`). */
+  shelter(): ShelterHole | null;
   /** Others' sign claims at the last read (a situation is raised at once, so it reads none of its own). */
   claims(): readonly SignClaimFact[];
   /** The carried kinds the small home's doorway is not shut with: the ones the shut-in step keeps back (`reservedKinds`). */

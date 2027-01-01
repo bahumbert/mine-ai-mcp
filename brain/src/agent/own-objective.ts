@@ -14,6 +14,7 @@ import type { OpportunitySource } from "./house-opportunities.ts";
 import type { SituationDecisions } from "./situation-host.ts";
 import type { StepGuards } from "./step-guards.ts";
 import type { GoalTrade } from "./trade-work.ts";
+import { wayOutLine } from "./way-out.ts";
 import { newWork, type Work } from "./work.ts";
 
 /** Chances of the likeliest activities kept in the brain log with each own objective. */
@@ -75,7 +76,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const moving = host.village?.pendingMove() ?? null;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
-    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...await host.memory.areasToShow(snapshot)], claims, lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared, ...host.relationsInput() }, host.runSignal());
+    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...await host.memory.areasToShow(snapshot)], claims, lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared, ...host.relationsInput(), wayOut: await wayOutLine(runtime, host.memory, snapshot, null) }, host.runSignal());
   } catch (error) {
     await host.situations.settled();
     if (host.runSignal().aborted || host.stack.length > 0) return true;

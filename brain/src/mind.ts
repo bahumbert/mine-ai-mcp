@@ -326,6 +326,8 @@ export interface EarlierFailure {
 
 export interface WorkInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
+  /** The mobs waiting at the way out of the hole she is in (`agent/way-out.ts`); undefined: none, or no hole. */
+  readonly wayOut?: string | undefined;
   readonly made?: MadeSoFar | null;
   /** What each animal in sight gives that the bot lacks, by animal (an own objective's only; `animal-uses.ts`); empty or absent: nothing, the animals line and the rules are today's. */
   readonly animalUses?: Readonly<Record<string, string>>;
@@ -476,6 +478,7 @@ export function sameWords(a: string, b: string): boolean {
 
 export interface GoalInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
+  readonly wayOut?: string | undefined;
   readonly combatStance?: CombatStanceView;
   readonly farmOffered?: boolean;
   readonly persona: Persona;

@@ -7,7 +7,7 @@ import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { stayPart } from "./prompt-parts-stay.ts";
+import { stayAndWayOutParts } from "./agent/way-out.ts";
 import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
@@ -510,7 +510,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input), chestPart(input), leftPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
-    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
+    ...stayAndWayOutParts(input),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
@@ -558,7 +558,7 @@ function latelyPart(lately: readonly string[]): PromptPart {
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
     ...situationParts(input.snapshot, "nothing", input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, [], input.combatStance),
-    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
+    ...stayAndWayOutParts(input),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),

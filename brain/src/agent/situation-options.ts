@@ -194,6 +194,17 @@ export function withheldMatch(view: SituationView, pick: unknown): WithheldStep 
   return view.withheld?.find(({ form }) => matchesOfferedForm(JSON.parse(form), pick));
 }
 
+/**
+ * The menu with the dig listed, for a question that carries the way-out line (`way-out.ts`): in her own hole `dig_shelter`
+ * digs nothing and waits, so no reason to hide it holds (carried bed, ground, running shelter, small home).
+ */
+export function withStay(view: SituationView): SituationView {
+  if (view.options.some(({ form }) => form === SHELTER_FORM)) return view;
+  const { noGround: _noGround, withheld, ...rest } = view;
+  const others = withheld?.filter(({ form }) => form !== SHELTER_FORM) ?? [];
+  return { ...rest, options: [...view.options, { label: SHELTER_OPTION_LABEL, form: SHELTER_FORM }], hidden: view.hidden.filter((text) => !text.startsWith(`${SHELTER_OPTION_LABEL}:`)), ...(others.length > 0 && { withheld: others }) };
+}
+
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {
   if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;

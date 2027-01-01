@@ -17,6 +17,8 @@ export interface SituationState {
   readonly order: Work | null;
   /** Whether the model was told this situation's latest decision (a decision per situation, not per poll). */
   told: boolean;
+  /** Whether the question of its chosen step held the way-out line (`agent/way-out.ts`). */
+  wayOutShown?: boolean;
   /** Bedtime's exact life/order guard, checked with the final fresh status before skill dispatch. */
   canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
