@@ -1,4 +1,5 @@
 import { installNetherVinePhysics, MineflayerBot, mineflayerBotSurface, type MineflayerBotSurface } from "./bot.js";
+import { observedPlayer } from "./observed-player.js";
 import { waterStancesHeld } from "../steering/hold-water-position.js";
 import { observeNavigationDigs, type NavigationDig } from "./dig-observer.js";
 import assert from "node:assert/strict";
@@ -470,6 +471,23 @@ test("water touching the body is a swimming stance even when its feet and head c
   entity.onGround = false;
   entity.isInWater = false;
   assert.equal(actuator.observe().stance, "airborne");
+});
+
+test("the body breathes under water only while Water Breathing or Conduit Power is on it, read by each effect's name", () => {
+  const { bot } = createFakeBot();
+  const surfaceOfBot = mineflayerBotSurface(bot);
+  assert.equal(surfaceOfBot.breathesUnderWater?.(), false, "no effect: no breath under water");
+  assert.equal(observedPlayer(surfaceOfBot).breathesUnderWater, false, "observed player: no effect");
+  for (const name of ["WaterBreathing", "ConduitPower"]) {
+    // The fake does not apply `entity_effect` to the body (fake-bot-held-use.ts sets it the same way after its packet).
+    const effectId = bot.registry.effectsByName[name]!.id;
+    bot.entity.effects[effectId] = { id: effectId, amplifier: 0, duration: 600 };
+    assert.equal(surfaceOfBot.breathesUnderWater?.(), true, `${name} on the body`);
+    assert.equal(observedPlayer(surfaceOfBot).breathesUnderWater, true, `${name} on the body, observed`);
+    delete bot.entity.effects[effectId];
+    assert.equal(surfaceOfBot.breathesUnderWater?.(), false, `${name} removed`);
+    assert.equal(observedPlayer(surfaceOfBot).breathesUnderWater, false, `${name} removed, observed`);
+  }
 });
 
 test("the Mineflayer actuator passes Vec3 positions to the runtime", async () => {

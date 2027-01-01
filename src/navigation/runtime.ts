@@ -18,7 +18,7 @@ import type { Bot } from "mineflayer";
 import { breakBlockInPlace, type BreakBlockInPlace } from "./execution/in-place-break.js";
 import { MineflayerBot, installNetherVinePhysics, mineflayerBotSurface, type MineflayerBotSurface } from "./mineflayer/bot.js";
 import { createMineflayerMovementPolicy, type MineflayerMovementPolicyOptions } from "./mineflayer/movement-policy.js";
-import { MineflayerWorldView } from "./mineflayer/world.js";
+import { liveBlockReader, MineflayerWorldView } from "./mineflayer/world.js";
 import { isWater } from "./world/block-geometry.js";
 import { openWaterSurface } from "./world/swimming.js";
 import { blockPosition, type WorldView } from "./world/world.js";
@@ -27,7 +27,7 @@ import type { MovementPolicy } from "./movements/policy.js";
 import { NavigationCancelledError, type Navigate, type NavigateOptions, type NavigationResult } from "./navigate.js";
 import { navigateAroundDragonBreath } from "./navigate-around-dragon-breath.js";
 import { createNavigator, type Navigator } from "./orchestration/navigator.js";
-import { waterStancesHeld } from "./steering/hold-water-position.js";
+import { settleInWaterForDig, waterStancesHeld } from "./steering/hold-water-position.js";
 import type { RouteAdmissionProvider } from "./route-admission.js";
 import type { StepFieldProvider } from "./step-field.js";
 import type { NavigationEvent, TelemetrySink } from "./telemetry/index.js";
@@ -144,8 +144,13 @@ async function breakInPlaceWithinDive(
   const evaluation = options.movements.evaluateBreak(block, options.position, world);
   const ticks = options.movements.digTimeEstimator.estimate(block, evaluation.tool, {
     submergedAtEyes: botEyesInWater(bot), onGround: bot.entity.onGround,
+    // The estimate never reads the eyes; the break itself applies the breath limit (`prepareExcavation`).
+    eyesWetStanding: false,
     ...navigationBot.observe().player,
   });
+  // A body that arrived afloat lands on its floor first, as a route's own dig does (a step up can end above its ledge).
+  if (diving.owned && !bot.entity.onGround && botEyesInWater(bot))
+    await settleInWaterForDig(bot, liveBlockReader(bot), bot.entity.position.floored(), true, options.signal);
   const refused = diving.beforeWork(ticks);
   if (refused !== null) {
     options.signal?.throwIfAborted();

@@ -23,6 +23,7 @@ import { liveBlockReader } from "../../mineflayer/world.js";
 import { cellKey } from "../../../utils/index.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../../world/placement.js";
 import { AGE_HEARD_MS } from "../../../test-support/body-cell-pigs.js";
+import { WELL_FED, observation, planningStart } from "../../../test-support/navigation.js";
 import { installNativeDigClock } from "../../mineflayer/native-dig-clock.js";
 
 const goalTestWorld = new GoalTestWorld();
@@ -1386,6 +1387,64 @@ test("a collected item disappearing from a route does not blacklist its remainin
 });
 
 const DRAIN_REFUSAL = "in water: no dry ground beside it to drain it from";
+
+/** What one leg of a scripted route does: the stances its search meets, by their eyes, and whether it then fails. */
+interface ScriptedLeg {
+  readonly eyes: readonly ("wet" | "dry")[];
+  readonly fails: boolean;
+}
+
+/** A route that asks a block's excavation goal of each leg's stances; by hand the dig outlasts a breath under water. */
+function routeByStances(scene: MineScene, movements: MineRequest["movements"], legs: readonly ScriptedLeg[]): MineRequest["route"] {
+  let leg = 0;
+  return async (options) => {
+    const { eyes, fails } = legs[leg++]!;
+    const snapshot = options.goal.resolve(observation(1, 64, 0));
+    if (snapshot.kind !== "active") throw new Error("the block is still a target");
+    const world = { blockAt: liveBlockReader(scene.bot), revision: 0, subscribe: () => () => {} };
+    for (const eye of eyes) {
+      const wet = eye === "wet";
+      const digContext = { submergedAtEyes: wet, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: wet };
+      snapshot.finish?.(planningStart({ x: 1, y: 64, z: 0 }), { world, policy: movements, player: WELL_FED }, digContext);
+    }
+    if (!fails) return { status: "stopped", reason: "the leg ends before the block", elapsedMs: 0 };
+    await options.onCalculationFailure?.(noPath(scene, { x: 1, y: 64, z: 0 }, 1));
+    return { status: "completed", elapsedMs: 0 };
+  };
+}
+
+const BREATH_CAUSE = /A stance the search met was refused: The dig at 2,64,0 takes about 38 s with your head under water/;
+
+for (const { name, legs, told } of [
+  { name: "a stance under water, too long for a breath, is given as a cause", legs: [{ eyes: ["wet"], fails: true }], told: true },
+  { name: "a dry stance met after a wet one leaves no breath cause", legs: [{ eyes: ["wet", "dry"], fails: true }], told: false },
+  { name: "a dry stance met before a wet one leaves no breath cause", legs: [{ eyes: ["dry", "wet"], fails: true }], told: false },
+] satisfies readonly { name: string; legs: readonly ScriptedLeg[]; told: boolean }[]) {
+  test(`a block given up after no path: ${name}`, async () => {
+    using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(1, 63, 0)] });
+    const movements = createMovementPolicy({ digTimeEstimator: { estimate: () => 750 } });
+    const result = await runMine(scene, { movements, route: routeByStances(scene, movements, legs) });
+    assert.equal(result.status, "unreachable");
+    assert.match(result.reason ?? "", /no path found/);
+    assert.equal((told ? BREATH_CAUSE : /head under water/).test(result.reason ?? ""), told, result.reason ?? "");
+  });
+}
+
+test("a wet stance of an earlier route leg leaves no breath cause on the next leg's failure", async () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(1, 63, 0)] });
+  const movements = createMovementPolicy({ digTimeEstimator: { estimate: () => 750 } });
+  const script = routeByStances(scene, movements, [{ eyes: ["wet"], fails: false }, { eyes: [], fails: true }]);
+  let legs = 0;
+  const route: MineRequest["route"] = async (options) => {
+    legs += 1;
+    // A second block turns up during the first leg, so its stop gives up no target.
+    if (legs === 1) scene.world.setCell(new Vec3(6, 64, 0), "stone");
+    return script(options);
+  };
+  const result = await runMine(scene, { movements, route, isSatisfied: () => legs === 2 });
+  assert.match(result.reason ?? "", /no path found/);
+  assert.doesNotMatch(result.reason ?? "", /head under water/);
+});
 
 /**
  * A pool of 7x7 water, two layers deep over a dirt floor, with a dirt bank to the west; the oak logs in `logs` float in

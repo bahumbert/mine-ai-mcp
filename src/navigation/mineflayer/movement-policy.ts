@@ -18,8 +18,9 @@ import type { Bot } from "mineflayer";
 import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
 import { farmlandStateIds } from "../../world/farmland.js";
-import { selectHarvestTool } from "./harvest-tool.js";
+import { quickestToolTicks, selectHarvestTool } from "./harvest-tool.js";
 export { selectHarvestTool };
+import { blockClass } from "./world.js";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
 import { BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy } from "../movements/policy.js";
@@ -150,6 +151,8 @@ export function createMineflayerMovementPolicy(
     priceBreak,
     confirmBreak,
     evaluateBreak,
+    quickestToolTicks: (observation) => observation.kind === "unloaded"
+      ? Number.POSITIVE_INFINITY : quickestToolTicks(bot, blockClass(bot).fromStateId(observation.stateId, 0)),
     decidePlace: (x, y, z) => {
       const inRegion = regionRefusal(x, y, z) ?? keptCellRefusal(options.scaffoldRefusedCells, x, y, z);
       if (inRegion !== null) return inRegion;

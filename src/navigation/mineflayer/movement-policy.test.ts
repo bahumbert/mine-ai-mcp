@@ -583,7 +583,7 @@ test("a drop onto farmland is refused by the production policy, and offered by t
       .generate(
         planningStart({ x: 0, y: 63, z: 0 }, 0),
         { world: drop, policy, player: WELL_FED, protectedFeet: undefined, stepField: null, refusedDrop: undefined },
-        { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+        { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false },
         undefined,
       )
       .toArray()

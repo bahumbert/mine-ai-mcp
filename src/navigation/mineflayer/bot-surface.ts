@@ -33,6 +33,8 @@ export interface MineflayerBotSurface {
   readonly food?: number;
   /** The world age the client last heard, null before the first time packet. Optional so fakes need no change. */
   worldAge?(): number | null;
+  /** Water Breathing or Conduit Power is active: read from the registry's effect ids. Optional so fakes need no change. */
+  breathesUnderWater?(): boolean;
   setControlState(control: "forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak", state: boolean): void;
   /** `holdDigStance` on the connected bot: a water stance is counted on it, the bot `runtime.steering` asks (review 2026-10-19 #2). */
   holdDigStance(

@@ -3,7 +3,7 @@
  * share. Moved out of `catalogue.test.ts` unchanged (plan 2026-12-24-door-first-a2 Task 10).
  */
 import { type GeneratedMovement, type GenerationContext, createMovementCatalogue } from "../navigation/movements/catalogue.js";
-import { createMovementPolicy } from "../navigation/movements/policy.js";
+import { type DigContext, createMovementPolicy } from "../navigation/movements/policy.js";
 import type { StepField } from "../navigation/step-field.js";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
 import { WELL_FED, planningStart } from "./navigation.js";
@@ -20,6 +20,8 @@ export interface GenerateOptions {
   readonly routeFeet?: ReadonlySet<number>;
   readonly refusedDrop?: GenerationContext["refusedDrop"];
   readonly hurtDrops?: 0 | 1;
+  /** Overrides the dig context of the cell (the standing body's eyes, its breath); the default is a body on dry land. */
+  readonly digContext?: Partial<DigContext>;
 }
 
 /** Everything the catalogue offers from `feet`, under the default policy unless the test says otherwise. */
@@ -30,12 +32,20 @@ export function generateFrom(world: MemoryWorld, feet: Cell, options: GenerateOp
       {
         world,
         policy: createMovementPolicy(options.policy),
-        player: options.player ?? WELL_FED,
+        player: { ...WELL_FED, ...options.player },
         protectedFeet: options.protectedFeet,
         stepField: options.stepField ?? null,
         refusedDrop: options.refusedDrop,
       },
-      { submergedAtEyes: false, onGround: options.onGround ?? true, aquaAffinity: false, effects: {} },
+      {
+        submergedAtEyes: false,
+        onGround: options.onGround ?? true,
+        aquaAffinity: false,
+        effects: {},
+        breathesUnderWater: false,
+        eyesWetStanding: false,
+        ...options.digContext,
+      },
       options.routeFeet,
     )
     .toArray();

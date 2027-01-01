@@ -110,7 +110,7 @@ export function snap(fields: Partial<MovementSnapshot> & { position: Position3 }
 
 /** A player with no reason to be slower: full food, no effects. */
 
-export const WELL_FED = { food: 20, effects: {}, aquaAffinity: false };
+export const WELL_FED = { food: 20, effects: {}, aquaAffinity: false, breathesUnderWater: false };
 
 export async function executeBotMovement(actuator: MineflayerBot, step: PlannedStep, execution: MovementExecution) {
   const signal = new AbortController().signal;

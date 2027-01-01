@@ -30,6 +30,15 @@ export function selectHarvestTool(bot: Bot, block: WorldBlock): InventoryItem | 
   return best;
 }
 
+/** The ticks of a dry, grounded dig of this block with the quickest item the game data gives its material, carried or not. */
+export function quickestToolTicks(bot: Bot, block: WorldBlock): number {
+  const effects = Object.values(bot.entity.effects ?? {});
+  const tools = Object.keys(bot.registry.materials[block.material ?? ""] ?? {}).map(Number);
+  const creative = bot.game.gameMode === "creative";
+  const quickest = Math.min(...[null, ...tools].map((id) => block.digTime(id, creative, false, false, [], effects)));
+  return Math.max(1, quickest / 50);
+}
+
 /** The break of this block with this tool as a route prices it: the item held and the ticks of a dry, grounded dig. */
 export function toolSelection(bot: Bot, block: WorldBlock, tool: InventoryItem | null): ToolSelection {
   return {

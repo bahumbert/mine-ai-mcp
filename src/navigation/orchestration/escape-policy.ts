@@ -46,6 +46,8 @@ export function relaxedForEscape(policy: MovementPolicy): MovementPolicy {
     ...unpriced,
     allowDownward: true,
     decideStep: pricedLavaSpread(policy),
+    // A cell under flowing water only (a roof, or a floor): the side break's test, asked where the cell above is wet.
+    opensUnderLiquid: flowingOnly,
     confirmBreak: (block: BlockObservation, position: BlockPosition, world: WorldView): PolicyDecision => {
       const decision = policy.confirmBreak(block, position, world);
       return isLiquidRefusal(decision) && flowingOnly(position.x, position.y, position.z, world) ? ALLOWED : decision;

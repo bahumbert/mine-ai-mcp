@@ -65,6 +65,7 @@ import { clearFallingColumn } from "./falling-column.js";
 import { startDigStance } from "./dig-stance.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
 import type { MineflayerBotSurface } from "./bot-surface.js";
+import { breathesUnderWater, observedPlayer } from "./observed-player.js";
 export type { MineflayerBotSurface } from "./bot-surface.js";
 
 export { installNetherVinePhysics } from "./nether-vine-physics.js";
@@ -115,6 +116,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
       return bot.food;
     },
     worldAge: () => bot.time?.age ?? null,
+    breathesUnderWater: () => breathesUnderWater(bot),
     setControlState: (control, state) => bot.setControlState(control, state),
     holdDigStance: (signal, setControl, stance) => holdDigStance(bot, signal, setControl, liveBlockReader(bot), stance),
     landOnStanceFloor: (stance, signal) => landOnStanceFloor(bot, { stance, read: liveBlockReader(bot) }, signal),
@@ -221,15 +223,7 @@ export class MineflayerBot implements NavigationBot {
           },
         ]),
       ),
-      player: {
-        food: this.bot.food ?? 20,
-        effects: Object.fromEntries(
-          Object.values(entity.effects ?? {}).flatMap((effect) =>
-            typeof effect?.id === "number" ? [[String(effect.id), (effect.amplifier ?? 0) + 1] as const] : [],
-          ),
-        ),
-        aquaAffinity: false,
-      },
+      player: observedPlayer(this.bot),
     };
   }
   #sampledPosition: Position3 | null = null;
@@ -407,11 +401,10 @@ export class MineflayerBot implements NavigationBot {
       const completed = await this.bot.bucketDrop?.(step.to, signal);
       return completed ? { kind: "completed", arrival: step.to } : { kind: "failed", observation: "The planned bucket drop did not confirm landing and water recovery." };
     }
-    if (this.ownsDive() && isSwimWater(this.bot.blockAt({ ...step.to, y: step.to.y + 1 }) as MineflayerBlock | null)) {
-      const support = this.bot.blockAt({ ...step.to, y: step.to.y - 1 }) as MineflayerBlock | null;
-      execution = { ...execution, swimDepth: step.to.y + (support?.boundingBox === "block" ? 0 : 0.2),
-        swimGrounded: support?.boundingBox === "block" };
-    }
+    const floored = (this.bot.blockAt({ ...step.to, y: step.to.y - 1 }) as MineflayerBlock | null)?.boundingBox === "block";
+    // No depth hold on a step up onto a floor: that depth is the ledge's height, the body hangs just under it (2026-12-29).
+    if (!(floored && step.kind === "step_up") && this.ownsDive() && isSwimWater(this.bot.blockAt({ ...step.to, y: step.to.y + 1 }) as MineflayerBlock | null))
+      execution = { ...execution, swimDepth: step.to.y + (floored ? 0 : 0.2), swimGrounded: floored };
     const targetCell = step.to;
     const initialCell = navigationFeet(this.bot.entity.position, this.bot.entity.onGround);
     if (

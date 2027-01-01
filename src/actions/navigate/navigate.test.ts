@@ -1430,7 +1430,7 @@ test("escape text names only confirmed digs and never invents a landing without 
   for (const [rules, expected, absent] of [
     [["dig_straight_down", "dig_next_to_flowing_water"], /Dug down out of a pocket: your rule against digging straight down was set aside once and a dig next to flowing water was allowed/, /Dropped/],
     [["dig_straight_down"], /Dug down out of a pocket: your rule against digging straight down was set aside once\./, /flowing water/],
-    [["dig_next_to_flowing_water"], /Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./, /Dug down|digging straight down/],
+    [["dig_next_to_flowing_water"], /Dug out of a pocket: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./, /Dug down|digging straight down/],
     [undefined, null, /out of a pocket/],
     [["fall_damage"], null, /Dropped|Dug/],
   ] as const) {

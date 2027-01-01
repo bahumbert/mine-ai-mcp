@@ -73,7 +73,7 @@ function generateInto(darkPrice: DarkStepPrice | null): GeneratedMovement[] {
     .generate(
       planningStart({ x: 0, y: 63, z: 0 }),
       { world: flatWorld(), policy: createMovementPolicy(), player: WELL_FED, ...(darkPrice ? { darkPrice } : {}) },
-      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false },
     )
     .toArray();
 }

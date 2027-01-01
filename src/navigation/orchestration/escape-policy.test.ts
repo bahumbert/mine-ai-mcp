@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type FakeBot, createFakeBot } from "../../test-support/fake-bot/index.js";
-import { loadLavaAtDiagonals } from "../../test-support/layered-world.js";
-import { FAILURE_A_START, failureAScene, flatWorld } from "../../test-support/navigation.js";
+import { loadLavaAtDiagonals, loadNamedBlock } from "../../test-support/layered-world.js";
+import { FAILURE_A_START, WELL_FED, failureAScene, flatWorld, planningStart } from "../../test-support/navigation.js";
+import { type GeneratedMovement, createMovementCatalogue } from "../movements/catalogue.js";
 import type { MovementKind, PlannedStep } from "../movements/movement.js";
 import { BREAK_OPENS_INTO_LIQUID, createMovementPolicy, type MovementPolicy } from "../movements/policy.js";
 import { createMovements } from "../runtime.js";
-import type { MemoryWorld } from "../world/memory-world.js";
+import { digContextAt } from "../search/dig-context.js";
+import { startWaterRegion } from "../search/start-water.js";
+import { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition } from "../world/world.js";
 import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
 import type { NavigationCalculationFailure } from "./process-events.js";
@@ -121,3 +124,88 @@ test("no lava near the start: nothing to relax, so no escape search is started",
   const { bot } = createFakeBot();
   assert.equal(isShutInByEscapableRefusals(NEVER_LEFT_START, flatWorld(), createMovements(bot), FEET), false);
 });
+
+// ── A flooded hole under a dirt roof (plan 2026-12-28-fix-water-body Task 2; Task 1's geometry as a fake world) ───────
+// The bot's feet are in falling water at (0,-60,0), its head in flowing water at (0,-59,0), the roof is dirt at
+// (0,-58,0) with falling water over it. Stone walls the rest; `cells` replaces named cells ("x,y,z" -> block name).
+const HOLE_FEET: BlockPosition = { x: 0, y: -60, z: 0 };
+const FALLING = "water[level=8]";
+const FLOWING = "water[level=1]";
+const HOLE_DIVE = { origin: HOLE_FEET, airTicks: 300 };
+
+function floodedHole(bot: FakeBot, cells: Readonly<Record<string, string>> = {}): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -2; x <= 2; x += 1) for (let z = -2; z <= 2; z += 1) {
+    for (let y = -62; y <= -56; y += 1) loadNamedBlock(world, bot, { x, y, z }, "stone");
+    for (let y = -55; y <= -50; y += 1) loadNamedBlock(world, bot, { x, y, z }, "air");
+  }
+  const named: Record<string, string> = {
+    "0,-60,0": FALLING, "0,-59,0": FLOWING, "0,-58,0": "dirt", "0,-57,0": FALLING, "0,-56,0": FALLING, "0,-55,0": "water",
+    "1,-60,0": "dirt", "1,-59,0": FALLING, "1,-58,0": FALLING, "1,-57,0": FALLING, "1,-56,0": FALLING, "1,-55,0": "water",
+    "0,-59,1": "dirt", ...cells,
+  };
+  for (const [key, name] of Object.entries(named)) {
+    const [x, y, z] = key.split(",").map(Number) as [number, number, number];
+    loadNamedBlock(world, bot, { x, y, z }, name);
+  }
+  return world;
+}
+
+/** The bot's own policy as production builds it, with the dive it would hold in this hole. */
+function ownHolePolicy(bot: FakeBot): MovementPolicy {
+  return { ...createMovements(bot), dive: HOLE_DIVE } as MovementPolicy;
+}
+
+/** Every movement offered from the hole's feet, the head under water as the bot's own eyes are. */
+function holeMoves(world: MemoryWorld, policy: MovementPolicy): GeneratedMovement[] {
+  const context = { world, policy, player: WELL_FED, startWater: startWaterRegion(world, policy, HOLE_FEET) };
+  const state = planningStart(HOLE_FEET);
+  return createMovementCatalogue().generate(state, context, digContextAt(context, state)).toArray();
+}
+
+const HOLE_ROOF: BlockPosition = { x: 0, y: -58, z: 0 };
+
+const breaks = ({ x, y, z }: BlockPosition) => (movement: GeneratedMovement) =>
+  movement.step.operations.some((operation) => operation.kind === "break" && operation.position.x === x && operation.position.y === y && operation.position.z === z);
+
+test("the flooded hole's roof is dug by no move of the bot's own policy", () => {
+  const { bot } = createFakeBot();
+  assert.equal(holeMoves(floodedHole(bot), ownHolePolicy(bot)).filter(breaks(HOLE_ROOF)).length, 0);
+});
+
+test("the escape digs the flooded hole's roof, and every such move ends at y -59 or above", () => {
+  const { bot } = createFakeBot();
+  const digs = holeMoves(floodedHole(bot), relaxedForEscape(ownHolePolicy(bot))).filter(breaks(HOLE_ROOF));
+  assert.ok(digs.length > 0, "the escape offers a move that digs the roof");
+  assert.ok(digs.every((movement) => movement.step.to.y >= -59), "the move ends at y -59 or above");
+});
+
+// The same mark reaches a floor: a bot standing in flowing water may dig the block under its feet (spec D1, "the cell").
+test("the escape digs a floor under flowing water", () => {
+  const { bot } = createFakeBot();
+  const world = new MemoryWorld();
+  for (let x = -2; x <= 2; x += 1) for (let z = -2; z <= 2; z += 1) {
+    for (let y = -63; y <= -61; y += 1) loadNamedBlock(world, bot, { x, y, z }, "dirt");
+    for (let y = -60; y <= -55; y += 1) loadNamedBlock(world, bot, { x, y, z }, "air");
+  }
+  loadNamedBlock(world, bot, HOLE_FEET, FLOWING);
+  assert.ok(holeMoves(world, relaxedForEscape(ownHolePolicy(bot))).some((movement) => movement.step.kind === "downward"));
+});
+
+/** Digs the escape must leave alone: the cells each row sets in the hole, and the cell it must not break. */
+const REFUSED_DIGS: ReadonlyArray<readonly [string, Readonly<Record<string, string>>, BlockPosition]> = [
+  ["the escape digs no roof with a water source above it", { "0,-57,0": "water", "0,-56,0": "water" }, HOLE_ROOF],
+  ["the escape digs no roof with lava above it", { "0,-57,0": "lava", "0,-56,0": "lava" }, HOLE_ROOF],
+  ["the escape digs no roof that falls: gravel as the roof under water", { "0,-58,0": "gravel" }, HOLE_ROOF],
+  ["the escape digs no roof under a waterlogged block, even beside flowing water", { "0,-57,0": "oak_leaves[waterlogged=true]", "-1,-58,0": FLOWING }, HOLE_ROOF],
+  // No roof here: a dirt cell in the wall east of the head, with gravel and water over it, in sight of the bot's eyes. A
+  // gravel cell straight over the roof would be refused by the dig's line of sight, whatever the liquid rule says.
+  ["the escape digs no falling column under water: the wall's dirt with gravel between it and the water",
+    { "0,-58,0": FALLING, "1,-59,0": "dirt", "1,-58,0": "gravel", "1,-59,1": FLOWING }, { x: 1, y: -59, z: 0 }],
+];
+for (const [title, cells, kept] of REFUSED_DIGS) {
+  test(title, () => {
+    const { bot } = createFakeBot();
+    assert.equal(holeMoves(floodedHole(bot, cells), relaxedForEscape(ownHolePolicy(bot))).filter(breaks(kept)).length, 0);
+  });
+}

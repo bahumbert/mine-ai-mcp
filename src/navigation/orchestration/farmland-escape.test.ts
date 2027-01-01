@@ -88,7 +88,7 @@ function generated(world: MemoryWorld, policy: Parameters<typeof createMovementP
   let told = 0;
   const moves = createMovementCatalogue().generate(planningStart({ x: 0, y: 63, z: 0 }, 0),
     { world, policy: createMovementPolicy(policy), player: WELL_FED, stepField: null, refusedFarmland: () => { told++; } },
-    { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+    { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }).toArray();
   return { moves: moves.map(({ step }) => `${step.kind} ${step.to.x},${step.to.y},${step.to.z}`), told };
 }
 

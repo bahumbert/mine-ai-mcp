@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeNavigationBot, flatWorld } from "../../test-support/navigation.js";
+import { loadNamedBlock } from "../../test-support/layered-world.js";
 import type { PlannedOperation } from "../movements/movement.js";
 import { createMovementPolicy } from "../movements/policy.js";
 import { breakBlockInPlace } from "./in-place-break.js";
@@ -68,6 +69,36 @@ test("an in-place break of an air target still answers broken", async () => {
   };
   assert.deepEqual(await breakBlockInPlace({ world, bot }, { position: target, movements: createMovementPolicy() }), { status: "broken" });
   assert.equal(effects, 0);
+});
+
+test("an in-place break from a stance with the eyes under water, of a block that takes longer than a breath, is refused for that stance", async () => {
+  const position = { x: 1, y: 64, z: 0 };
+  const movements = createMovementPolicy({ digTimeEstimator: { estimate: () => 750 } });
+  const cases = [
+    { name: "flowing head, level 1", head: "water[level=1]", breathes: false, status: "failed" },
+    { name: "flowing head, level 3: dry eyes", head: "water[level=3]", breathes: false, status: "broken" },
+    { name: "Water Breathing", head: "water[level=1]", breathes: true, status: "broken" },
+  ] as const;
+  for (const { name, head, breathes, status } of cases) {
+    const world = flatWorld();
+    world.load(position, { stateId: 1 });
+    loadNamedBlock(world, createFakeBot().bot, { x: 0, y: 65, z: 0 }, head);
+    const bot = new FakeNavigationBot();
+    bot.current = { ...bot.current, position: { x: 0.5, y: 64, z: 0.5 }, player: { ...bot.current.player, breathesUnderWater: breathes } };
+    let effects = 0;
+    bot.startEffect = () => {
+      effects += 1;
+      world.load(position, { stateId: 0 });
+      return { issued: true, cancel() {}, completion: Promise.resolve({ kind: "accepted" }) };
+    };
+    const result = await breakBlockInPlace({ world, bot }, { position, movements });
+    assert.equal(result.status, status, name);
+    assert.equal(effects, status === "broken" ? 1 : 0, name);
+    if (result.status === "failed") {
+      assert.equal(result.cause, "stance", name);
+      assert.match(result.reason, /longer than one breath lasts/, name);
+    }
+  }
 });
 
 test("in-place support refusal keeps its cause and support flag on every column dig; the next bank break succeeds", async () => {

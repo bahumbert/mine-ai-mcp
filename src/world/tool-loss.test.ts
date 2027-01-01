@@ -105,7 +105,7 @@ test("a tool considered only by speculative search is not relevant", async () =>
     policy: createMovementPolicy({ priceBreak: () => ({ decision: { kind: "allowed" }, tool: { itemType: axe, expectedTicks: 1 } }) }),
     player: WELL_FED,
     stepField: null,
-  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }).toArray();
   assert.equal(candidates.some((candidate) => candidate.step.operations.some(
     (operation) => operation.kind === "break" && operation.toolType === axe,
   )), true, "candidate generation must really consider the unused axe dig");

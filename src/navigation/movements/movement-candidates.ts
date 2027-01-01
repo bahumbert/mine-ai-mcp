@@ -24,7 +24,7 @@ import { SWIM_DOWN_TICKS, SWIM_UP_TICKS, SWIM_HORIZONTAL_TICKS } from "../world/
 import { type BlockPosition, blockLabel } from "../world/world.js";
 import { arrivals } from "./arrival-cells.js";
 import type { GeneratedMovement, MovementGenerationContext, PlanningState } from "./catalogue.js";
-import { type Dig, confirmDigs, prepareExcavationDigs, releasesLava } from "./excavation.js";
+import { type Dig, confirmDigs, prepareExcavationDigs, releasesLava, wetDigOverBreath } from "./excavation.js";
 import {
   type MovementKind,
   type PlacementPlan,
@@ -315,7 +315,7 @@ export class MovementCandidates implements GeneratedMovements {
     const context = this.#context;
     const row = this.length;
     let hazard = this.#landsInWater ? 0 : stepHazard(context, this.toX[row]!, this.toY[row]!, this.toZ[row]!);
-    if (hazard === null) return;
+    if (hazard === null || wetDigOverBreath(context.digContext, context.cells, this.#cells, row * CELLS_PER_MOVEMENT, this.#cellCount[row]!)) return;
     if (context.policy.decideMovement) {
       const decision = context.policy.decideMovement(this.#kind[row]!, context.state.node.feet,
         { x: this.toX[row]!, y: this.toY[row]!, z: this.toZ[row]! });

@@ -9,7 +9,7 @@ export function describeEscape(relaxed: readonly string[], drops: NavigationResu
   if (relaxed.includes(RELAXED_DIG_STRAIGHT_DOWN))
     lines.push(`- Dug down out of a pocket: your rule against digging straight down was set aside once${flowing ? " and a dig next to flowing water was allowed" : ""}.`);
   else if (flowing)
-    lines.push("- Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once (a water source and lava still refuse).");
+    lines.push("- Dug out of a pocket: a dig that lets in flowing water was allowed once (a water source and lava still refuse).");
   for (const { x, y, z } of landings) lines.push(`- No other route was found, so it came down on farmland at ${x} ${y} ${z}: a crop there may be lost.`);
   return lines.join("\n");
 }

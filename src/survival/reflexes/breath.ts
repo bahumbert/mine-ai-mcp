@@ -12,7 +12,8 @@ import {
   needsBreathResponse,
   type UnburyResponse,
 } from "../policy/environment.js";
-import { swimmingRoof } from "../positioning/swim-escape.js";
+import { breathesByRising, swimmingRoof } from "../positioning/swim-escape.js";
+import { DIVE_RESERVE_TICKS } from "../../navigation/world/swimming.js";
 import { surface, type RoofDig } from "../responses/breath.js";
 import { suffocatingCell, unbury, unburyDigTicks, unburyPlan, type UnburyOutcome } from "../responses/unbury.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
@@ -113,11 +114,17 @@ function senseSubmerged(bot: Bot, diveBackstop: () => number | null): DangerObse
   const air = airSupplyPoints(bot);
   if (air === null) return { kind: "unknown", missing: "own_air_metadata" };
   if (!isInWater(bot)) return null;
-  const roof = swimmingRoof(bot)?.name ?? null;
   const floor = diveBackstop();
   // Full air on the server's meter is a bot that breathes (water breathing, respiration, eyes the server puts out of
   // the water): the dive's own model of the cells never rescues it (run 15: 20 cancels at air 20).
   if (floor !== null && airSupplyTicks(bot) === FULL_AIR_TICKS) return null;
+  // Where rising gives air the body keeps its reserve for the dig and the landing: neither the roof nor the dive's floor
+  // is read for the decision, only the air; the roof stays in the evidence.
+  if (breathesByRising(bot)) {
+    if ((airSupplyTicks(bot) ?? 0) > DIVE_RESERVE_TICKS) return null;
+    return { kind: "observed", danger: { kind: "submerged", air, ownedDive: floor !== null }, evidence: { air, roof: swimmingRoof(bot)?.name ?? null } };
+  }
+  const roof = swimmingRoof(bot)?.name ?? null;
   if (floor === null ? !needsBreathResponse(air, roof) : (airSupplyTicks(bot) ?? 0) > floor) return null;
   return { kind: "observed", danger: { kind: "submerged", air, ownedDive: floor !== null }, evidence: { air, roof } };
 }
@@ -210,7 +217,10 @@ export function attachBreathReflex(bot: Bot, driver: ReflexDriver, diveBackstop:
         firings.push({ x, z, at });
         if (firings.length < REPEAT_FIRINGS) return { kind: "resume" };
         firings = [];
-        return { kind: "return", reason: "[BREATH] Out of air three times here: the target is too deep under water to reach holding breath." };
+        return {
+          kind: "return",
+          reason: "[BREATH] The air ran short three times at this spot: the head goes under water here for longer than one breath lasts.",
+        };
       }
       return {
         kind: "return",

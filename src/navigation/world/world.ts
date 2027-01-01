@@ -283,6 +283,8 @@ export interface PlayerState {
   readonly food: number;
   readonly effects: Readonly<Record<string, number>>;
   readonly aquaAffinity: boolean;
+  /** Water Breathing or Conduit Power is active on the body (read from the registry's effect names, `mineflayer/observed-player.ts`). */
+  readonly breathesUnderWater: boolean;
 }
 
 /** Minecraft stops sprinting at or below this food level. */

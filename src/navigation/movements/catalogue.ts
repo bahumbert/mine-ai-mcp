@@ -256,20 +256,20 @@ function settleClearance(
     cells.refuseClearance(slot);
     return;
   }
-  // What removing this cell releases from above. A fluid pours in and is not
-  // modelled, so it still refuses. A falling column is different: Baritone
-  // charges its mining time into the target's own cost —
-  // `getMiningDurationTicks` with `includeFalling` recurses upward — and mines
-  // through it. Refusing instead makes every cell of a sand column unreachable,
-  // and a mining goal that names one can never be satisfied.
+  // What removing this cell releases from above. A fluid pours in and is not modelled, so it refuses, except the one dig
+  // of a non-falling block that `opensUnderLiquid` allows. A falling column is different: Baritone charges its mining
+  // time into the target's own cost (`getMiningDurationTicks` with `includeFalling` recurses upward) and mines through
+  // it. Refusing instead makes every cell of a sand column unreachable, and a mining goal that names one can never be
+  // satisfied.
   let top = y;
   for (;;) {
-    const block = look(context, x, top + 1, z);
-    if (!isDry(block)) {
+    const above = look(context, x, top + 1, z);
+    if (!isDry(above)) {
+      if (top === y && isLiquid(above) && !isFalling(block) && policy.opensUnderLiquid?.(x, y, z, context.view) === true) break;
       cells.refuseClearance(slot);
       return;
     }
-    if (!isFalling(block)) break;
+    if (!isFalling(above)) break;
     top += 1;
   }
   if (top === y) {
