@@ -165,8 +165,8 @@ test("dig navigation goes on when its best pickaxe tier is lost and reports it; 
   assert.equal(stopped, false);
   assert.equal(output.result.status, "succeeded");
   assert.ok("navigation" in output.result);
-  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe" }]);
-  assert.match(formatNavigateResult(output.result), /Tool lost on the way: diamond_pickaxe \(pickaxe; stone_pickaxe remains\)/);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe", cause: "it had 1 of 1561 uses left when last seen" }]);
+  assert.match(formatNavigateResult(output.result), /Tool lost on the way: diamond_pickaxe \(pickaxe; stone_pickaxe remains; it had 1 of 1561 uses left when last seen\)/);
   assert.doesNotThrow(() => action.outputSchema.parse(output));
   assert.equal(botAdded("heldItemChanged"), 0);
   assert.equal(inventoryAdded("updateSlot"), 0);
@@ -195,10 +195,10 @@ test("two losses in one walk report both with what remains at settlement", async
   assert.equal(output.result.status, "succeeded");
   assert.ok("navigation" in output.result);
   assert.deepEqual(output.result.navigation.toolsLost, [
-    { item: "diamond_pickaxe", class: "pickaxe", remaining: null },
-    { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+    { item: "diamond_pickaxe", class: "pickaxe", remaining: null, cause: "it had 1561 of 1561 uses left when last seen" },
+    { item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "it had 131 of 131 uses left when last seen" },
   ]);
-  assert.match(formatNavigateResult(output.result), /stone_pickaxe \(pickaxe; no pickaxe remains\)/);
+  assert.match(formatNavigateResult(output.result), /stone_pickaxe \(pickaxe; no pickaxe remains; it had 131 of 131 uses left when last seen\)/);
   assert.doesNotThrow(() => action.outputSchema.parse(output));
 });
 
@@ -220,7 +220,7 @@ test("the last pickaxe gone, a crawl ends as NAVIGATION_SLOW with the loss", asy
   assert.match("error" in output.result ? output.result.error : "", /^\[NAVIGATION_SLOW\]/);
   assert.ok("navigation" in output.result);
   assert.ok(output.result.navigation.digs);
-  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null, cause: "it had 1561 of 1561 uses left when last seen" }]);
 });
 
 test("a near target reached after the last pickaxe loss succeeds by hand", async () => {
@@ -237,7 +237,7 @@ test("a near target reached after the last pickaxe loss succeeds by hand", async
   const output = await clock.settle(new ActionRunner().run(action, { x: 1, y: 64, z: 0, range: 0 }), 100);
   assert.equal(output.result.status, "succeeded");
   assert.ok("navigation" in output.result);
-  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null, cause: "it had 1561 of 1561 uses left when last seen" }]);
 });
 
 test("a loss in a climb leg that fails is still reported with the original route failure", async () => {
@@ -259,7 +259,7 @@ test("a loss in a climb leg that fails is still reported with the original route
   assert.equal(output.result.status, "failed");
   assert.match("error" in output.result ? output.result.error : "", /original route stalled/);
   assert.ok("navigation" in output.result);
-  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null, cause: "it had 1561 of 1561 uses left when last seen" }]);
 });
 
 test("the swim to land records a selected tool loss before the onward walk", async () => {
@@ -281,7 +281,7 @@ test("the swim to land records a selected tool loss before the onward walk", asy
   assert.equal(output.result.status, "succeeded");
   assert.equal(calls, 2);
   assert.ok("navigation" in output.result);
-  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null, cause: "it had 1561 of 1561 uses left when last seen" }]);
 });
 
 for (const cancel of ["caller", "active", "request"] as const) {

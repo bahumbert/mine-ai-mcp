@@ -40,8 +40,8 @@ for (const secondLoss of [false, true]) test(secondLoss ? "two legs, two losses"
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.snapshot.position, { x: 128, y: 58, z: 0 });
   const detail = "detail" in result ? result.detail : "";
-  assert.match(detail, /iron_pickaxe broke on the way; wooden_pickaxe remains;/u);
-  if (secondLoss) assert.match(detail, /wooden_pickaxe broke on the way; no pickaxe remains; unseen land/u);
+  assert.match(detail, /iron_pickaxe was lost on the way; wooden_pickaxe remains;/u);
+  if (secondLoss) assert.match(detail, /wooden_pickaxe was lost on the way; no pickaxe remains; unseen land/u);
   else assert.match(detail, /wooden_pickaxe remains; unseen land/u);
 });
 

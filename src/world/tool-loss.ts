@@ -1,4 +1,4 @@
-import type { Bot } from "mineflayer";
+import type { Bot, BotEvents } from "mineflayer";
 import { harvestToolsOf } from "./block-kind.js";
 import { familyIndexOf, type ItemFamily } from "./item-families.js";
 import { equipmentClass, rankedItem, snapshotTools, type EquipmentClass, type ToolSnapshotEntry } from "./tool-tiers.js";
@@ -14,7 +14,17 @@ export interface ToolTierLoss {
   readonly now: ToolSnapshotEntry;
   /** The best item of the class carried at this loss (`now.item`), null when empty then; later breaks do not change it. */
   readonly remaining: string | null;
+  /** Why it was lost, as far as the bot knows: `you died` (dead since the last respawn), else the uses it had when last
+   * seen, else `""`. */
+  readonly cause: string;
   readonly reason: string;
+}
+
+/** The cause of a loss in words: the death when the bot died and has not respawned, else the durability last seen. */
+function lossCause(before: ToolSnapshotEntry, diedSinceRespawn: boolean): string {
+  if (diedSinceRespawn) return "you died";
+  if (before.durabilityLeft === null || before.maximumDurability === null) return "";
+  return `it had ${before.durabilityLeft} of ${before.maximumDurability} uses left when last seen`;
 }
 
 /**
@@ -44,6 +54,9 @@ export function observeToolTierLoss(bot: Bot, options: {
   const losses: ToolTierLoss[] = [];
   let inspectionScheduled = false;
   let closed = false;
+  let diedSinceRespawn = false;
+  const onDead: BotEvents["entityDead"] = (entity) => { if (entity === bot.entity) diedSinceRespawn = true; };
+  const onRespawn = () => { diedSinceRespawn = false; };
   const inspect = () => {
     if (closed || controller.signal.aborted) return;
     const current = new Map(snapshotTools(bot).tools.map((entry) => [entry.class, entry]));
@@ -52,11 +65,14 @@ export function observeToolTierLoss(bot: Bot, options: {
       const before = initial.get(kind)!;
       const now = current.get(kind)!;
       if (!before.item) continue;
+      // The same item, its durability changed: this is the last entry seen, which a later loss names.
+      if (now.item === before.item) { initial.set(kind, now); continue; }
       if (now.item && index.compareRank(rankedItem(now), rankedItem(before), kind) <= 0) continue;
       const position = bot.entity?.position?.floored?.() ?? bot.entity?.position ?? { x: 0, y: 0, z: 0 };
       const remaining = now.item ? `${now.item} remains` : `no ${kind} remains`;
-      const reason = `[TOOL_TIER_LOST] ${before.item} was lost at ${position.x},${position.y},${position.z}; family: ${kind}; ${remaining}.`;
-      const loss: ToolTierLoss = { class: kind, before, now, remaining: now.item, reason };
+      const cause = lossCause(before, diedSinceRespawn);
+      const reason = `[TOOL_TIER_LOST] ${before.item} was lost at ${position.x},${position.y},${position.z}; family: ${kind}; ${remaining}${cause ? `; ${cause}` : ""}.`;
+      const loss: ToolTierLoss = { class: kind, before, now, remaining: now.item, cause, reason };
       losses.push(loss);
       initial.set(kind, now);
       if (!options.continuing && !(options.passes?.(loss) ?? false)) {
@@ -81,6 +97,8 @@ export function observeToolTierLoss(bot: Bot, options: {
   };
   bot.inventory.on?.("updateSlot", scheduleInspect);
   bot.on?.("heldItemChanged", scheduleInspect);
+  bot.on?.("entityDead", onDead);
+  bot.on?.("respawn", onRespawn);
   return {
     signal: controller.signal,
     loss: () => losses[0] ?? null,
@@ -90,6 +108,8 @@ export function observeToolTierLoss(bot: Bot, options: {
       closed = true;
       bot.inventory.off?.("updateSlot", scheduleInspect);
       bot.off?.("heldItemChanged", scheduleInspect);
+      bot.off?.("entityDead", onDead);
+      bot.off?.("respawn", onRespawn);
     },
   };
 }

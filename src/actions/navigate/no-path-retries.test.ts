@@ -247,7 +247,7 @@ test("a pickaxe lost while leg B digs out is reported with what remains, as on t
   const result = await run();
   assert.equal(calls.length, 3);
   assert.equal(result.status, "failed", "the leg's own outcome stands");
-  assert.deepEqual(result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe" }]);
+  assert.deepEqual(result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe", cause: "it had 1 of 1561 uses left when last seen" }]);
 });
 
 test("once per call: a second no-path after the legs out returns the asked failure", async () => {

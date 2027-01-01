@@ -203,7 +203,7 @@ function shovelLossReceipt(error: string): Record<string, unknown> {
   return collectBlockResultSchema.parse({ status: "partial", error, collected: {
     requested: 2, gained: 1, gainedByItem: { gravel: 1 }, blocksBroken: 1, lostDrops: 0,
     brokenAt: [{ x: 0, y: 64, z: 1, distanceFromStart: 1.6 }],
-    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null },
+    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null, cause: "" },
   } });
 }
 

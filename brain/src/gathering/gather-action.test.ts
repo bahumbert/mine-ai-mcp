@@ -5,13 +5,14 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { collectRefusal, contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
-import { act, stalledRequest, wornOutTool } from "./gather-action.ts";
+import { act, lostToolDetail, lostTools, stalledRequest, wornOutTool } from "./gather-action.ts";
+import { lostToolClass } from "../building/tool-loss.ts";
 import { gatherMaterials } from "./gather-materials.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
 import { newKnowledge, type Knowledge } from "./how-to-get.ts";
 import { walkToStation } from "./stations.ts";
 
-const PICKAXE_LOST = { item: "wooden_pickaxe", class: "pickaxe", remaining: null };
+const PICKAXE_LOST = { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "" };
 
 /** Carried stock for replacing a pickaxe, with real-game recipe and harvest answers supplied by FakeRuntime. */
 function gatheringRuntime(): FakeRuntime {
@@ -64,8 +65,8 @@ for (const lossCount of [1, 3]) test(lossCount === 1 ? "a pickaxe tier lost on t
   }
   runtime.succeedNext.navigate = {
     result: { status: "succeeded", navigation: { toolsLost: lossCount === 1 ? [PICKAXE_LOST] : [
-      { item: "iron_pickaxe", class: "pickaxe", remaining: null },
-      { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+      { item: "iron_pickaxe", class: "pickaxe", remaining: null, cause: "" },
+      { item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "" },
       PICKAXE_LOST,
     ] } },
     effect: () => {
@@ -111,8 +112,8 @@ for (const lossCount of [1, 3]) test(lossCount === 1 ? "a far walk that lost the
   runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] none near" };
   runtime.succeedNext.navigate = {
     result: { status: "succeeded", navigation: { toolsLost: lossCount === 1 ? [PICKAXE_LOST] : [
-      { item: "iron_pickaxe", class: "pickaxe", remaining: null },
-      { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+      { item: "iron_pickaxe", class: "pickaxe", remaining: null, cause: "" },
+      { item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "" },
       PICKAXE_LOST,
     ] } },
     effect: () => {
@@ -163,7 +164,7 @@ for (const route of ["home", "station", "dry ground"] as const) test(`a third lo
     runtime.failNext.craft_item = { error: "[WORKSTATION_PLACEMENT_FAILED] crafting_table: no_cell" };
     runtime.water = { "1,0": 0 };
   }
-  const loss = (item: string, remaining: string) => ({ collected: { requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [], toolLost: { item, class: "pickaxe", remaining } } });
+  const loss = (item: string, remaining: string) => ({ collected: { requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [], toolLost: { item, class: "pickaxe", remaining, cause: "" } } });
   runtime.failNext.collect_block = {
     error: "[TOOL_TIER_LOST] iron lost", result: loss("iron_pickaxe", "stone_pickaxe"),
     effect: () => {
@@ -197,7 +198,7 @@ test("a walk to a placed station records all losses through the gathering contex
   runtime.world.set("6,64,0", "crafting_table");
   const wear = newKnowledge();
   runtime.succeedNext.navigate = {
-    result: { status: "succeeded", navigation: { toolsLost: [PICKAXE_LOST, { item: "wooden_axe", class: "axe", remaining: null }] } },
+    result: { status: "succeeded", navigation: { toolsLost: [PICKAXE_LOST, { item: "wooden_axe", class: "axe", remaining: null, cause: "" }] } },
     effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 6, y: 64, z: 0 } }; },
   };
   assert.deepEqual(await walkToStation({ ...contextFor(runtime), wear }, "crafting_table"), { x: 6, y: 64, z: 0 });
@@ -214,7 +215,7 @@ function collectError(lost?: { readonly item: string; readonly class: string }):
 
 function collectReceipt(broken: number, drop: string, lost?: { readonly item: string; readonly class: string }) {
   const brokenAt = Array.from({ length: broken }, (_, index) => ({ x: 0, y: 64, z: index, distanceFromStart: index + 1 }));
-  const collected = { requested: broken + 1, gained: broken, gainedByItem: broken > 0 ? { [drop]: broken } : {}, blocksBroken: broken, lostDrops: 0, brokenAt, ...(lost !== undefined && { toolLost: { ...lost, remaining: null } }) };
+  const collected = { requested: broken + 1, gained: broken, gainedByItem: broken > 0 ? { [drop]: broken } : {}, blocksBroken: broken, lostDrops: 0, brokenAt, ...(lost !== undefined && { toolLost: { ...lost, remaining: null, cause: "" } }) };
   return collectBlockResultSchema.parse({ status: broken > 0 ? "partial" : "failed", error: collectError(lost), collected });
 }
 
@@ -310,5 +311,24 @@ test("stalledRequest is true for a spent hold with the threat still near, false 
   assert.equal(stalledRequest("[HOSTILE_CONTACT] the hold ran out at health 4; required 18; the threat still prevents leaving cover"), true);
   assert.equal(stalledRequest("[HOSTILE_CONTACT] hide ended with hidden at health 3: Hidden, but health is still 3: nothing carried can restore it"), false);
   assert.equal(stalledRequest(undefined), false);
+});
+
+test("a lost tool's words say it was lost on the way, and why when the evidence names a cause", () => {
+  assert.equal(lostToolDetail({ item: "stone_axe", class: "axe", remaining: null, cause: "" }), "stone_axe was lost on the way; no axe remains");
+  assert.equal(lostToolDetail({ item: "stone_axe", class: "axe", remaining: null, cause: "you died" }), "stone_axe was lost on the way (you died); no axe remains");
+  assert.equal(lostToolDetail({ item: "stone_axe", class: "axe", remaining: "wooden_axe", cause: "it had 1 of 131 uses left when last seen" }),
+    "stone_axe was lost on the way (it had 1 of 131 uses left when last seen); wooden_axe remains");
+});
+
+test("the runtime's loss evidence carries its cause, and an older runtime's evidence reads as no cause", () => {
+  const withCause = { navigation: { toolsLost: [{ item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "you died" }] } };
+  assert.deepEqual(lostTools(withCause), [{ item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "you died" }]);
+  const older = { navigation: { toolsLost: [{ item: "stone_pickaxe", class: "pickaxe", remaining: null }] } };
+  assert.deepEqual(lostTools(older), [{ item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "" }]);
+});
+
+test("a loss reason with a cause still names its family for the brain's tool-loss class", () => {
+  assert.equal(lostToolClass("[TOOL_TIER_LOST] stone_pickaxe was lost at 1,64,2; family: pickaxe; no pickaxe remains; it had 1 of 131 uses left when last seen."), "pickaxe");
+  assert.equal(lostToolClass("[TOOL_TIER_LOST] stone_pickaxe was lost at 1,64,2; family: pickaxe; no pickaxe remains; you died."), "pickaxe");
 });
 

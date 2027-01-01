@@ -422,7 +422,7 @@ function mineRequest(
 /** `result`, with the tool that broke during the run (if one did) as a field, so a caller need not read the stop reason. */
 export function reportToolLoss(result: CollectBlockResult, loss: ToolTierLoss | null): CollectBlockResult {
   if (loss === null || loss.before.item === null) return result;
-  return { ...result, collected: { ...result.collected, toolLost: { item: loss.before.item, class: loss.class, remaining: loss.remaining } } };
+  return { ...result, collected: { ...result.collected, toolLost: { item: loss.before.item, class: loss.class, remaining: loss.remaining, cause: loss.cause } } };
 }
 
 /** Whether a cell is within the request's `max_distance` of where the run started, horizontally; always when unbounded. */
@@ -551,9 +551,9 @@ export function settle(
 }
 
 /** The tool that broke during the run, with what of its class is left (a spare, or none). */
-function toolLostLine(lost: { readonly item: string; readonly class: string; readonly remaining: string | null }): string {
+function toolLostLine(lost: { readonly item: string; readonly class: string; readonly remaining: string | null; readonly cause: string }): string {
   const left = lost.remaining ? `${lost.remaining} remained at the loss` : `no ${lost.class} remained at the loss`;
-  return `- Tool lost: ${lost.item} (${lost.class}; ${left})`;
+  return `- Tool lost: ${lost.item} (${lost.class}; ${left}${lost.cause ? `; ${lost.cause}` : ""})`;
 }
 
 export function formatCollectBlockResult(result: CollectBlockResult, registry?: Bot["registry"]): string {

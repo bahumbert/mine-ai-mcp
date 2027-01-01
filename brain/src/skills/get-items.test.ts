@@ -69,7 +69,7 @@ for (const { d2, lost } of [{ d2: false, lost: false }, { d2: true, lost: false 
   test(lost ? "a lost pickaxe and a seal make one pickaxe" : `a sealed refusal makes the pickaxe and collects (${d2 ? "D2" : "D1"})`, async () => {
     const runtime = sealRuntime();
     const sealed = sealedGravel(d2);
-    const receipt = lost ? collectReceipt({ ...sealed, collected: { ...sealed.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } }) : sealed;
+    const receipt = lost ? collectReceipt({ ...sealed, collected: { ...sealed.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "" } } }) : sealed;
     assert.ok(receipt.status === "failed");
     if (lost) runtime.addItem("wooden_pickaxe", 1);
     runtime.failNext.collect_block = { error: receipt.error, result: receipt, effect: () => {
@@ -106,7 +106,7 @@ for (const d2 of [false, true]) {
 test("the seal retry is spent even if its pickaxe breaks before another seal", async () => {
   const runtime = sealRuntime();
   const receipt = sealedGravel();
-  const lost = collectReceipt({ ...receipt, collected: { ...receipt.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } });
+  const lost = collectReceipt({ ...receipt, collected: { ...receipt.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "" } } });
   assert.ok(lost.status === "failed");
   runtime.failNext.collect_block = { error: receipt.error!, result: receipt, effect: () => {
     runtime.failNext.collect_block = { error: lost.error!, result: lost, effect: () => runtime.addItem("wooden_pickaxe", -1) };
@@ -568,7 +568,7 @@ test("a hostile interrupting replacement-tool crafting counts before the gather 
 
 const shovelLost = (runtime: FakeRuntime, dirt: number) => ({
   error: "[TOOL_TIER_LOST] wooden_shovel was lost at 1,64,2; no shovel remains. Broke 6 matching blocks; inventory gained 6/16 requested items.",
-  result: { collected: { requested: 16, gained: dirt, gainedByItem: { dirt }, blocksBroken: dirt, brokenAt: [], toolLost: { item: "wooden_shovel", class: "shovel" } } },
+  result: { collected: { requested: 16, gained: dirt, gainedByItem: { dirt }, blocksBroken: dirt, brokenAt: [], toolLost: { item: "wooden_shovel", class: "shovel", cause: "" } } },
   effect: () => {
     runtime.addItem("dirt", dirt);
     runtime.addItem("wooden_shovel", -1);
@@ -1063,7 +1063,7 @@ function pickaxeLost(runtime: FakeRuntime, stone: number, then?: () => void) {
   const brokenAt = Array.from({ length: stone }, (_, index) => ({ x: 0, y: 64, z: index, distanceFromStart: index + 1 }));
   const error = `[TOOL_TIER_LOST] wooden_pickaxe was lost; no pickaxe remains. Broke ${stone} matching blocks.`;
   const status: "partial" | "failed" = stone > 0 ? "partial" : "failed";
-  const receipt = collectReceipt({ status, error, collected: { requested: 16, gained: stone, gainedByItem: { cobblestone: stone }, blocksBroken: stone, lostDrops: 0, brokenAt, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } });
+  const receipt = collectReceipt({ status, error, collected: { requested: 16, gained: stone, gainedByItem: { cobblestone: stone }, blocksBroken: stone, lostDrops: 0, brokenAt, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "" } } });
   return {
     status,
     error,
@@ -1251,7 +1251,7 @@ test("a failed replacement shovel craft is returned as-is, without another hand 
   const brokenAt = Array.from({ length: 6 }, (_, index) => ({ x: index + 1, y: 64, z: 2, distanceFromStart: Number(Math.hypot(index + 1.5, 0.5, 2.5).toFixed(1)) }));
   runtime.failNext.collect_block = { ...loss, status: "partial", result: collectBlockResultSchema.parse({ status: "partial", error: loss.error, collected: {
     requested: 16, gained: 6, gainedByItem: { dirt: 6 }, blocksBroken: brokenAt.length, brokenAt, lostDrops: 0,
-    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null },
+    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null, cause: "" },
   } }) };
   const toolsLost = new Set<string>();
   const context = contextFor(runtime, { toolsLost });
@@ -1270,7 +1270,7 @@ test("a pickaxe that breaks with stone still to dig is made again from the struc
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: "wooden_pickaxe", count: 1 }] };
   runtime.failNext.collect_block = {
     error: "[SOMETHING_ODD] stopped after 15 matching blocks",
-    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: "wooden_pickaxe", class: "pickaxe" } } },
+    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: "wooden_pickaxe", class: "pickaxe", cause: "" } } },
     effect: () => {
       runtime.addItem("cobblestone", 15);
       runtime.addItem("wooden_pickaxe", -1);
@@ -2104,7 +2104,7 @@ test("a required modded harvest tool that cannot be replaced ends the fetch once
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: tool, count: 1, families: ["pickaxe"] }] };
   runtime.failNext.collect_block = {
     error: `[TOOL_TIER_LOST] ${tool} was lost; no pickaxe remains.`,
-    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe" } } },
+    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe", cause: "" } } },
     effect: () => {
       runtime.addItem("cobblestone", 15);
       runtime.addItem(tool, -1);
