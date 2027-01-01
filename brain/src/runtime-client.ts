@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { z } from "zod";
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
@@ -167,6 +168,8 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
    * nearest first. A chest it only opened elsewhere (a village's, another bot's) is not listed; unreadable areas count as no village. `areas`: the caller's one read of the protected areas, shared with its filter.
    */
   knownContainers(owner: string, near: Position, within: number, dimension: string, areas?: BotRuntime["readProtectedRegions"]): Promise<readonly KnownContainer[]>;
+  /** The hostiles that block sleeping in the bed at `bed`; null when the read failed or did not answer. */
+  bedBlockers(bed: Position): Promise<readonly { readonly name: string; readonly distance: number }[] | null>;
   readKnownContainers(owner: string, near: Position, within: number, dimension: string): Promise<KnowledgeRead<KnownContainer>>;
   /** One read-only SQL statement over the bot's data (`query_bot_data`), as rows of cells in column order. */
   queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]>;
@@ -196,6 +199,9 @@ export const BOX_HALF_HEIGHT = 3;
 
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
+
+/** The part of a `view_status` reply asked with `bed`. */
+const bedBlockersReply = z.object({ result: z.object({ situation: z.object({ nearby: z.object({ bedBlockers: z.array(z.object({ name: z.string(), distance: z.number() })) }) }) }) });
 
 /** {@link BotRuntime} over one mine-ai-mcp host's Streamable HTTP endpoint (ADR-002: one MCP connection per bot). */
 /** The part of the MCP client the runtime client uses; tests give a fake. */
@@ -450,6 +456,11 @@ export class McpBotRuntime extends NeighbourMarking implements BotRuntime {
 
   async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
     return this.markedRead(readProtectedRegions((sql) => this.readQueryBotData(sql), this.username));
+  }
+
+  async bedBlockers(bed: Position) {
+    const reply = await this.call("view_status", { bed: { x: bed.x, y: bed.y, z: bed.z } }, "See who blocks my bed.").catch(() => null);
+    return bedBlockersReply.safeParse(reply).data?.result.situation.nearby.bedBlockers ?? null;
   }
 
   async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {

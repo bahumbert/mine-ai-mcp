@@ -19,11 +19,13 @@ import {
   sleepEvidence,
   TAKEN,
   takeBack,
+  ZOMBIE,
 } from "./bed-shelter-fixtures.test.ts";
 
 for (const unreadable of [false, true]) {
   test(`pushed out after a refused sleep${unreadable ? ", the cells now unreadable" : ""}: the placed bed is not dug`, async () => {
     const r = rig();
+    r.runtime.blockingBed = ZOMBIE;
     r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", () => {
       r.placeBed();
       if (unreadable) r.runtime.cellsAt = async () => { throw new Error("[MCP_CALL_FAILED] view_blocks: no answer"); };
@@ -91,7 +93,7 @@ test("a cooperative exit asked during the step to the shaft floor: no sleep call
 
 test("a plain shelter reached by a new search keeps the resumes and the time already spent", async () => {
   const r = rig({ timeOfDay: 12_100 });
-  for (let x = 20; x <= 40; x += 1) for (let z = -9; z <= 9; z += 1) r.runtime.world.set(`${x},60,${z}`, "oak_slab");
+  for (let x = 8; x <= 52; x += 1) for (let z = -22; z <= 22; z += 1) r.runtime.world.set(`${x},60,${z}`, "oak_slab");
   let slices = 0;
   let now = 0;
   const result = await run({ ...r.context, now: () => now, alive: () => {
@@ -148,7 +150,7 @@ const CANCELLED: ActOutcome = { status: "cancelled", error: "cancelled by caller
 const UNREACHABLE: ActOutcome = { status: "failed", error: "[BED_UNREACHABLE] no way", code: "BED_UNREACHABLE", preempted: false };
 const sleepsAsked = (r: Rig) => r.asked.filter((tool) => tool === "sleep").length;
 /** A refused night sleep that left its bed in the pocket. */
-const refusedBed = (r: Rig) => r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", r.placeBed);
+const refusedBed = (r: Rig) => { r.runtime.blockingBed = ZOMBIE; r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", r.placeBed); };
 const unreadableCells = (r: Rig) => { r.runtime.cellsAt = async () => { throw new Error("[MCP_CALL_FAILED] view_blocks: no answer"); }; };
 
 /** Runs `then` on the third wait after the night's sleep call. */
@@ -175,6 +177,7 @@ for (const [name, status, words, takenBack] of [
   test(`a refused sleep waits for day, calls sleep once by day, then climbs out: ${name}`, async () => {
     const r = rig();
     const sleep = sleepEvidence({ morning: false, observation: words, ...(takenBack && { bedTakeBack: takeBack("taken") }) });
+    r.runtime.blockingBed = ZOMBIE;
     r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", () => {
       r.placeBed();
       if (status === "failed") r.runtime.failNext.sleep = { error: words };
@@ -295,6 +298,7 @@ for (const when of ["while she waits", "during the day call"] as const) {
   test(`a stop ${when} after the bed was placed answers stopped: no climb, no further sleep`, async () => {
     const r = rig();
     const atDay = when === "during the day call";
+    r.runtime.blockingBed = ZOMBIE;
     r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", () => {
       r.placeBed();
       if (atDay) r.runtime.failNext.sleep = { error: "cancelled by caller", effect: () => r.controller.abort() };
@@ -358,3 +362,133 @@ for (const morning of [false, true]) {
     if (!morning) assert.equal(detailOf(result), `the shelter time ended; resumes: 1 (left the hole at 3 64 0)${STAYS}`);
   });
 }
+
+const MOB = "[BED_HOSTILES_NEARBY] a zombie";
+/** The next `times` sleep calls are refused for the mob, the bed standing after the first. */
+function refuseForMob(r: Rig, times = 1) {
+  r.refuseSleep(MOB, () => { r.placeBed(); if (times > 1) refuseForMob(r, times - 1); });
+}
+/** Runs `then` with the number of waits since the first sleep call, each wait one slice of the clock. */
+function afterRefusal(r: Rig, then: (waits: number) => void) {
+  let waits = 0;
+  return () => { if (r.calls("sleep").length > 0) then(++waits); };
+}
+
+for (const tps of [20, 10]) {
+  test(`zombie leaves at ${tps} ticks a second: a second sleep, the night slept, the words say second try`, async () => {
+    const r = rig();
+    r.runtime.blockingBed = ZOMBIE;
+    r.answerSleep();
+    refuseForMob(r);
+    let calls = 0;
+    const result = await run({ ...r.context, alive: afterRefusal(r, (waits) => {
+      r.setTime(BEDTIME + waits * 15 * tps);
+      if (waits === 4) { calls = r.calls("sleep").length; r.runtime.blockingBed = []; }
+    }) });
+    assert.equal(calls, 1, "no second sleep while the zombie stands");
+    assert.equal(r.calls("sleep").length, 2);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.ok(detailOf(result).startsWith(`slept in my bed at a second try in a shelter at 0 61 0: ${TAKEN}; `), detailOf(result));
+  });
+}
+
+for (const [name, blocking, refusals, expected] of [
+  ["zombie stays: one call, waits for day", ZOMBIE, 1, 1],
+  ["refused again with no blocker: two calls", [], 2, 2],
+  ["the bed read is not answered: one call", null, 1, 1],
+] as const) {
+  test(name, async () => {
+    const r = rig();
+    r.runtime.blockingBed = blocking;
+    r.answerDayUse();
+    refuseForMob(r, refusals);
+    let atDay = 0;
+    const result = await run({ ...r.context, alive: afterRefusal(r, (waits) => {
+      if (waits === 20) { atDay = r.calls("sleep").length; r.night.over = true; }
+    }) });
+    assert.equal(atDay, expected);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.ok(detailOf(result).startsWith(`sheltered at 0 61 0; the bed: ${MOB}; by day: `), detailOf(result));
+  });
+}
+
+test("the 4th retry is sent, the 5th not", async () => {
+  const r = rig();
+  r.answerDayUse();
+  refuseForMob(r, 10);
+  let atDay = 0;
+  await run({ ...r.context, alive: afterRefusal(r, (waits) => {
+    r.runtime.blockingBed = waits % 2 === 0 ? [] : ZOMBIE;
+    if (waits === 40) { atDay = r.calls("sleep").length; r.night.over = true; }
+  }) });
+  assert.equal(atDay, 5);
+});
+
+test("a push between the refusal and the retry: no early call, then the second sleep from the hole", async () => {
+  const r = rig();
+  r.runtime.blockingBed = ZOMBIE;
+  r.answerSleep();
+  refuseForMob(r);
+  let calls = 0;
+  const result = await run({ ...r.context, alive: afterRefusal(r, (waits) => {
+    if (waits === 1) r.moveTo(0.5, 64, 3.5);
+    if (waits === 6) { calls = r.calls("sleep").length; r.runtime.blockingBed = []; }
+  }) });
+  assert.equal(calls, 1);
+  assert.equal(r.calls("sleep").length, 2);
+  assert.match(detailOf(result), /^slept in my bed at a second try .*resumes: 1/u);
+});
+
+for (const [name, ends, status, calls] of [
+  ["a stop", "stop", "stopped", 1],
+  ["the day", "day", "done", 2],
+  ["an asked end", "finish", "done", 1],
+] as const) {
+  test(`${name} while a retry is due: no night call`, async () => {
+    const r = rig();
+    let finish = false;
+    r.answerDayUse();
+    refuseForMob(r);
+    r.runtime.bedBlockers = async () => {
+      if (ends === "stop") r.controller.abort();
+      else if (ends === "day") r.night.over = true;
+      else finish = true;
+      return [];
+    };
+    const result = await run(r.context, () => finish);
+    assert.equal(result.status, status, detailOf(result));
+    // The day's one call is the take-back by day, not a second try.
+    assert.equal(r.calls("sleep").length, calls);
+    if (ends === "day") assert.match(detailOf(result), /by day: /u);
+  });
+}
+
+test("a second try that is due but not sent (the walk back to the floor failed) is sent after the return", async () => {
+  const r = rig();
+  r.answerSleep();
+  refuseForMob(r);
+  const asked: unknown[] = [];
+  r.runtime.bedBlockers = async (bed) => {
+    asked.push(bed);
+    if (asked.length === 1) { r.moveTo(0.5, 62, 0.5); r.runtime.failNext.navigate = { error: "[NO_PATH] no route" }; }
+    return [];
+  };
+  const result = await run({ ...r.context, alive: afterRefusal(r, (waits) => { if (waits === 20) r.night.over = true; }) });
+  assert.match(detailOf(result), /^slept in my bed at a second try /u, detailOf(result));
+  assert.deepEqual(asked[0], { x: 1, y: 61, z: 0 }, "the refused bed is the one asked about");
+});
+
+test("a second try that is cut after the bed was taken back: the bed it placed is named", async () => {
+  const r = rig();
+  const taken = sleepEvidence({ morning: false, bedTakeBack: takeBack("taken") });
+  r.runtime.failNext.sleep = { error: MOB, result: { status: "failed", error: MOB, sleep: taken } };
+  let sleeps = 0;
+  intercept(r, (tool) => {
+    if (tool !== "sleep" || ++sleeps !== 2) return null;
+    r.placeBed(); r.night.over = true;
+    return CANCELLED;
+  });
+  r.answerDayUse();
+  const result = await run(r.context);
+  assert.match(detailOf(result), /; the bed stays at 1 61 0$/u, detailOf(result));
+});

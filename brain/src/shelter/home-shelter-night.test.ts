@@ -7,7 +7,7 @@ import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { cellOf, MAX_RESUMES } from "./flow-basics.ts";
 import { homeShelterFlow } from "./home-shelter.ts";
 import { centre, cut, DOOR, FAST, HOME, homeRig, INNER, intercept, LOWER, LOWER_KEY, mocked, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, WALLS, type HomeRig } from "./home-shelter-fixtures.test.ts";
-import { sleepEvidence } from "./bed-shelter-fixtures.test.ts";
+import { sleepEvidence, ZOMBIE } from "./bed-shelter-fixtures.test.ts";
 import type { Position } from "../runtime-client.ts";
 import type { ShelterContext } from "./resume.ts";
 
@@ -133,7 +133,8 @@ test("the server stopped at night, in bed or not: she stays shut in, alive, and 
   }
 });
 
-// A `sleep` answered with no morning: refused, woken at night, or a success that is no morning. None is sent again, and the words say why.
+// A `sleep` answered with no morning: refused for a mob that stays, woken at night, or a success that is no morning. None is
+// sent again, and the words say why.
 const NO_MORNING = [
   ["refused", refused("monsters are near the bed", "BED_HOSTILES_NEARBY"), "monsters are near the bed"],
   ["woken at night", { status: "partial" as const, error: "woke at night", code: null, preempted: false, result: { status: "partial" as const, sleep: sleepEvidence({ morning: false, observation: "woke at night" }) } }, "woke at night"],
@@ -146,6 +147,7 @@ for (const [name, answer, words] of NO_MORNING) {
     const r = homeRig();
     r.bedInRoom();
     intercept(r, (tool) => (tool === "sleep" ? answer : null));
+    r.runtime.blockingBed = ZOMBIE;
     let calls = 0;
     const act = r.context.body.act;
     r.context.body.act = (tool, input, reason, options) => { if (tool === "sleep") calls += 1; return act(tool, input, reason, options); };
@@ -383,5 +385,101 @@ for (const row of holdRows) {
     assert.deepEqual(r.digs(), row.digs);
     assert.equal(carriedOf(r, "cobblestone"), row.back);
     if (row.status === "stopped") closed(r);
+  });
+}
+
+const MOB_REFUSAL = "[BED_HOSTILES_NEARBY] a zombie";
+
+for (const tps of [20, 10]) {
+  for (const leaves of [true, false]) {
+    test(`a bed refused for a mob at ${tps} ticks a second, the zombie ${leaves ? "leaves: a second sleep, slept" : "stays: one call"}`, async () => {
+      const { clock, installed } = mocked(); using _installed = installed;
+      const r = homeRig();
+      r.bedInRoom();
+      r.runtime.blockingBed = ZOMBIE;
+      const night = serverNight(clock, r, { tps, from: 13_000 });
+      let calls = 0;
+      const act = night.context.body.act;
+      night.context.body.act = (tool, input, reason, options) => {
+        if (tool !== "sleep" || ++calls > 1) return act.call(night.context.body, tool, input, reason, options);
+        return Promise.resolve(refused(MOB_REFUSAL, "BED_HOSTILES_NEARBY"));
+      };
+      let atLeaving = 0;
+      if (leaves) clock.after(60_000, () => { atLeaving = calls; r.runtime.blockingBed = []; });
+      const result = await run(clock, r, homeShelterFlow(night.context, HOME), NIGHT_MS, STEP_MS);
+      night.stop();
+      assert.equal(result.status, "done");
+      assert.equal(calls, leaves ? 2 : 1);
+      if (leaves) {
+        assert.equal(atLeaving, 1, "no second sleep while the zombie stands");
+        assert.match(said(result), /; I slept till morning in my bed at a second try; resumes: 0$/u);
+      } else assert.ok(said(result).includes(`I did not sleep till morning: ${MOB_REFUSAL}`), said(result));
+      assert.equal(clock.pendingGlobalTimers(), 0);
+    });
+  }
+}
+
+test("the home asks about the bed the refusal names", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = homeRig();
+  r.bedInRoom();
+  const named = { x: INNER.x, y: INNER.y, z: INNER.z + 7 };
+  const refusal = { ...refused(MOB_REFUSAL, "BED_HOSTILES_NEARBY"), result: { status: "failed", error: MOB_REFUSAL, sleep: sleepEvidence({ morning: false, bedPosition: named }) } };
+  intercept(r, (tool) => (tool === "sleep" ? refusal : null));
+  const asked: Position[] = [];
+  r.runtime.bedBlockers = async (bed) => { asked.push(bed); return ZOMBIE; };
+  r.dayAt(300);
+  await run(clock, r, homeShelterFlow(r.context, HOME));
+  assert.deepEqual(asked[0], named);
+});
+
+test("a push out of the home between the refusal and the second try: no early call", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  // The doorway's blocks come back from the dig that lets her in again.
+  const r = homeRig({ inventory: [{ name: "cobblestone", count: 2 }, { name: "iron_pickaxe", count: 1 }], drops: "game" });
+  r.bedInRoom();
+  r.runtime.blockingBed = ZOMBIE;
+  let calls = 0;
+  const act = r.context.body.act;
+  r.context.body.act = (tool, input, reason, options) => {
+    if (tool !== "sleep") return act.call(r.context.body, tool, input, reason, options);
+    calls += 1;
+    if (calls > 1) return Promise.resolve(MORNING);
+    // Pushed out just after the refusal; the zombie leaves long after the home is shut again.
+    clock.after(1, () => r.moveOutside());
+    clock.after(400, () => { early = calls; r.runtime.blockingBed = []; });
+    return Promise.resolve(refused(MOB_REFUSAL, "BED_HOSTILES_NEARBY"));
+  };
+  let early = 0;
+  r.dayAt(900);
+  const result = await run(clock, r, homeShelterFlow(r.context, HOME));
+  assert.equal(early, 1, said(result));
+  assert.equal(calls, 2);
+  assert.match(said(result), /at a second try; resumes: 1/u);
+});
+
+for (const ends of ["stop", "day", "finish"] as const) {
+  test(`${ends} while a second try is due at home: no second call`, async () => {
+    const { clock, installed } = mocked(); using _installed = installed;
+    const r = homeRig();
+    r.bedInRoom();
+    let calls = 0;
+    const act = r.context.body.act;
+    r.context.body.act = (tool, input, reason, options) => {
+      if (tool !== "sleep") return act.call(r.context.body, tool, input, reason, options);
+      calls += 1;
+      return Promise.resolve(refused(MOB_REFUSAL, "BED_HOSTILES_NEARBY"));
+    };
+    let finish = false;
+    let day = false;
+    r.runtime.bedBlockers = async () => {
+      if (ends === "stop") r.controller.abort();
+      else if (ends === "day") day = true;
+      else finish = true;
+      return [];
+    };
+    const result = await run(clock, r, homeShelterFlow({ ...r.context, dayCame: async () => day }, HOME, {}, () => finish));
+    assert.equal(calls, 1);
+    assert.equal(result.status, ends === "stop" ? "stopped" : "done");
   });
 }

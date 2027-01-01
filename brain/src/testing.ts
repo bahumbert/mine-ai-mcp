@@ -804,6 +804,14 @@ export class FakeRuntime extends NeighbourMarking implements BotRuntime {
    * filters on (proved in `runtime-client.test.ts`), the nearest first is not simulated.
    */
   containers: (KnownContainer & { readonly dimension?: string; readonly placedBy?: string })[] = [];
+  /** What `bedBlockers` answers: the hostiles by the bed; null is a read not answered. */
+  blockingBed: readonly { readonly name: string; readonly distance: number }[] | null = [];
+
+  async bedBlockers(_bed: Position): Promise<FakeRuntime["blockingBed"]> {
+    this.answer();
+    return this.blockingBed;
+  }
+
   /** Every `knownContainers` question, in order. */
   readonly containerQueries: { readonly owner: string; readonly dimension: string }[] = [];
 

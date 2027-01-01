@@ -7,7 +7,7 @@ export const DEPTH = 3;
 /** How far around her (blocks) a column fit for the hole is looked for: 13 x 13 = 169 columns. */
 export const SEARCH_RADIUS = 6;
 /** The best spots returned, cheapest first: the flow tries them in turn. */
-const MAX_CANDIDATES = 3;
+export const MAX_CANDIDATES = 3;
 /** A column whose estimated dig is longer than this is skipped: obsidian by hand is 3 x 250 s. */
 const MAX_DIG_SECONDS = 60;
 // Game knowledge, unmeasured here: the walking speed in blocks a second, and the bare-hand breaking rule (seconds =
@@ -40,6 +40,8 @@ export interface SpotOptions {
   readonly bed?: boolean;
   /** The column under the bot comes first when a hole fits it (a bot in a walled cell: the one spot that takes no walk out). */
   readonly ownColumnFirst?: boolean;
+  /** Where the walk to a spot is counted from, when the search is centred elsewhere: the bot's place. */
+  readonly walkFrom?: Position;
 }
 
 export interface ShelterSpot extends Position {
@@ -271,6 +273,7 @@ function failedRule(column: Column, input: SearchInput, bed?: BedDirection): Spo
 interface SearchInput {
   readonly area: BlockArea;
   readonly from: Position;
+  readonly walkFrom: Position;
   readonly areas: readonly ProtectedArea[];
   readonly occupants: readonly Position[];
 }
@@ -302,7 +305,7 @@ function spotOrReason(input: SearchInput, x: number, z: number, bed: boolean): S
   const feet = bestFeetHeight(area, x, z, Math.floor(from.y));
   if (feet === null) return standingCellUnknown(area, x, z, Math.floor(from.y)) ? "unknown_cells" : "no_room";
   const column: Column = { area, x, z, feet };
-  const walk = Math.hypot(x - Math.floor(from.x), z - Math.floor(from.z)) / WALK_BLOCKS_PER_SECOND;
+  const walk = Math.hypot(x - Math.floor(input.walkFrom.x), z - Math.floor(input.walkFrom.z)) / WALK_BLOCKS_PER_SECOND;
   const reasons: SpotReason[] = [];
   for (const direction of bed ? BED_DIRECTIONS : [undefined]) {
     const reason = failedRule(column, input, direction);
@@ -326,7 +329,7 @@ export function shelterSpots(
   occupants: readonly Position[] = [],
   options: SpotOptions = {},
 ): SpotSearch {
-  const input: SearchInput = { area, from, areas, occupants };
+  const input: SearchInput = { area, from, walkFrom: options.walkFrom ?? from, areas, occupants };
   const reasons: Record<SpotReason, number> = { open_walls: 0, open_floor: 0, too_hard: 0, unknown_cells: 0, protected: 0, occupied: 0, no_support: 0, no_room: 0, no_bed_room: 0 };
   const spots: ShelterSpot[] = [];
   const [fx, fz] = [Math.floor(from.x), Math.floor(from.z)];
