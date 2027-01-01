@@ -1121,8 +1121,8 @@ test("improving without a temporary house, or a role that is not temporary, is r
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   const none = await runStep({ skill: "improve_house" }, contextFor(runtime, { style: "medieval", ownHouse: () => null }));
   assert.deepEqual(none, { status: "failed", detail: "you have no temporary house of your own to improve" });
-  const trim = await runStep({ skill: "improve_house", roles: ["trim", "wall"] }, contextFor(runtime, { style: "medieval", ownHouse: () => TEMPORARY_HOUSE }));
-  assert.deepEqual(trim, { status: "failed", detail: "your house is not temporary in trim: its temporary parts are wall, roof" });
+  const trim = await runStep({ skill: "improve_house", roles: ["pillar", "trim"] }, contextFor(runtime, { style: "medieval", ownHouse: () => TEMPORARY_HOUSE }));
+  assert.deepEqual(trim, { status: "failed", detail: "your house is not temporary in pillar, trim: its temporary parts are wall, roof" });
   assert.equal(runtime.submitted.length, 0);
 });
 

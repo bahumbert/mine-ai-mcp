@@ -28,7 +28,8 @@ import { sameCell } from "./structure-audit.ts";
 /**
  * Swaps the temporary parts of its own house for the template's blocks, in place (spec D3): only the cells whose world block
  * is not the target are sent, and `build_structure` digs the wrong block of a cell and places the right one. A small home
- * sends one cell per call, its door only when asked, and is checked by a box read once the swap ends.
+ * sends one cell per call, its door only when asked, and is checked by a box read once the swap ends. Of the parts named,
+ * those not temporary are left and said (spec D4b: bots named all ten).
  */
 export async function improveHouse(context: SkillContext, step: Extract<Step, { skill: "improve_house" }>): Promise<SkillResult> {
   const place = context.ownHouse?.() ?? null;
@@ -39,12 +40,20 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   // Temporary parts: other blocks than the template's, and full-block parts the template would shape (a house from a list of blocks).
   const temporary = temporaryRoles(house.materials, template, house.plainRoles);
   if (temporary.length === 0) return { status: "failed", detail: "you have no temporary house of your own to improve" };
-  const roles = step.roles ?? defaultSwapRoles(house, temporary);
-  const notTemporary = roles.filter((role) => !temporary.includes(role));
-  if (notTemporary.length > 0) return { status: "failed", detail: `your house is not temporary in ${notTemporary.join(", ")}: its temporary parts are ${temporary.join(", ")}` };
+  const asked = step.roles ?? defaultSwapRoles(house, temporary);
+  const roles = asked.filter((role) => temporary.includes(role));
+  const notTemporary = asked.filter((role) => !temporary.includes(role));
+  if (roles.length === 0 && notTemporary.length > 0) return { status: "failed", detail: `your house is not temporary in ${notTemporary.join(", ")}: its temporary parts are ${temporary.join(", ")}` };
+  if (roles.length === 0) return { status: "failed", detail: `the only temporary part of your ${template.kind} is its door: improve it with roles ["door"]` };
+  const result = await swapParts(context, { place, house, template, roles });
+  if (notTemporary.length === 0 || !("detail" in result)) return result;
+  return { ...result, detail: `${result.detail}; ${notTemporary.join(", ")} are not temporary: left as they are` };
+}
+
+/** {@link improveHouse} for `roles`, all of them temporary: from where the bot is to the parts swapped. */
+async function swapParts(context: SkillContext, { place, house, template, roles }: Pick<ImprovePlan, "place" | "house" | "template" | "roles">): Promise<SkillResult> {
   const kind = template.kind;
   const what = `your ${kind}`;
-  if (roles.length === 0) return { status: "failed", detail: `the only temporary part of ${what} is its door: improve it with roles ["door"]` };
   // Where the bot is decides the world the swap reads and sends to: a house is improved in its own dimension only.
   const snapshot = await context.runtime.status();
   if (house.dimension !== undefined && !sameDimension(snapshot.dimension, house.dimension)) return { status: "failed", detail: `${what} is in the ${house.dimension}: go there first, then improve again` };
