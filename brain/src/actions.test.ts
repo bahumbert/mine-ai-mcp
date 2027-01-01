@@ -806,6 +806,13 @@ test("a build \"as\" warehouse or free takes beside and side, and no own, for or
   assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "free" })), "build a small house as a free house");
 });
 
+test("describeStep says over others' sign claims for any step that takes ignore_claims (plan 2027-01-01-interview-haiku-texts Task 1)", () => {
+  assert.equal(describeStep(stepSchema.parse({ skill: "level_area", markers: "red_wool", ignore_claims: true })), "level the zone between the red_wool markers, over others' sign claims");
+  assert.equal(describeStep(stepSchema.parse({ skill: "level_area", markers: "red_wool" })), "level the zone between the red_wool markers");
+  assert.equal(describeStep(stepSchema.parse({ skill: "collect_block", block: "dirt", count: 1, ignore_claims: true })), "collect 1 dirt, over others' sign claims");
+  assert.equal(describeStep(stepSchema.parse({ skill: "collect_block", block: "dirt", count: 1, ignore_claims: false })), "collect 1 dirt");
+});
+
 test("the wall usage line names the stretch with its block and says what a gate takes (plan 2026-12-23-collab-s5-walls Task 16)", () => {
   assert.equal(skillUsage("wall", "europe"), 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".');
 });

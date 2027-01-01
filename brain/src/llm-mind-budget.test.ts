@@ -1148,7 +1148,10 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 2, to 10655 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10654, green from 10655).
 // The third join of origin/main (level 7) into the collaboration track (2026-12-31): main's 49 tokens less (10704 -> 10655) on the track's
 // 11040: the edge is 10990 (a scan in steps of 1 from 10000 to 13000: red up to 10989, green from 10990); the budget stays.
-const DEATH_TRIP_FACTS_EDGE = 10990;
+// The dig_shelter usage line's new step-2 text (plan 2027-01-01-interview-haiku-texts Task 1: "unless night is under 0.4 min
+// away or here; ... add \"home\":true to shut yourself in there") moved the edge up 28 tokens, from 10990 to 11018 (a scan in
+// steps of 1 from 10900 to 11300, 2027-01-01); the budget stays 11042, which keeps the facts line.
+const DEATH_TRIP_FACTS_EDGE = 11018;
 
 /** The village parts of the longest work call: an agreed move's room line with every place, and the longest wall list. */
 function moveAndWallWorst() {
@@ -1184,7 +1187,10 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // The get_items usage line's "or animals" and "knowing none" wording (plan 2026-12-27-fix-meat-hunts Task 2) moved it down 1, to 10677 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10676, green from 10677).
 // The area labels printed quoted and cut, and the owners bare or quoted (plan 2026-12-27-fix-steering-text Task 2a) moved it up 1, to 10678 (a scan in steps of 1 from 10000 to 11000, 2026-12-27: red up to 10677, green from 10678).
 // Joined with the collaboration track's village parts (`moveAndWallWorst`, 2026-12-31): 11014 (a scan in steps of 1 from 10000 to 13000: red up to 11013, green from 11014).
-const ASKED_AGAIN_WHOLE_EDGE = 11014;
+// The dig_shelter usage line's new step-2 text (plan 2027-01-01-interview-haiku-texts Task 1) moved the asked-again edge up 28 tokens,
+// from 11014 to 11042 (a scan in steps of 1 from 10900 to 11300, 2027-01-01: the tried form whole from 11005; the asked-again
+// form shrinks its trip deaths at 11041 and keeps them at 11042); the budget stays 11042.
+const ASKED_AGAIN_WHOLE_EDGE = 11042;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();
