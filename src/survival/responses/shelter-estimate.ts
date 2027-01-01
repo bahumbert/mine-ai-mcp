@@ -7,7 +7,7 @@ import { selectHarvestTool, toolSelection } from "../../navigation/mineflayer/ha
 import { expectedDropOfBreak } from "../../navigation/processes/mining/expected-drop.js";
 import { likeliestOrdinaryDrop } from "../../world/block-drops.js";
 import { fullProtectionBlock } from "../positioning/combat/build-protection.js";
-import { countCapBlocks, HIDE_CAP_BLOCKS } from "../positioning/combat/hide-blocks.js";
+import { capBlockNames, countCapBlocks, isCapCube } from "../positioning/combat/hide-blocks.js";
 import { diggable, enclosedInPlace, othersShaftNextStep, shaftCellRefusal, shelterFeet, shelterShell, SIDES, solid } from "./shelter-cells.js";
 import { HIDE_DEPTH, WALL_IN_BLOCKS } from "./shelter-construction.js";
 
@@ -54,10 +54,13 @@ function ringEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks: 
   return { path: "ring", capBlocks, shaftCells: 0, closes, digTicks: null, why };
 }
 
-/** Whether breaking `cell` with the tool the hide would pick leaves an item the cap is built from (O2). */
-function dropCapsHide(bot: Bot, cell: MinecraftBlock, capNames: readonly string[]): boolean {
+/**
+ * Whether breaking `cell` with the tool the hide would pick leaves an item the cap is built from (O2): `counts` says which
+ * items count (the default list's full cubes, or the caller's own names).
+ */
+function dropCapsHide(bot: Bot, cell: MinecraftBlock, counts: (item: string) => boolean): boolean {
   const item = likeliestOrdinaryDrop(cell.name, bot.version);
-  return item !== null && capNames.includes(item) && expectedDropOfBreak(bot, cell) === "drops";
+  return item !== null && counts(item) && expectedDropOfBreak(bot, cell) === "drops";
 }
 
 /** A cap at `cap` rests on a solid side or a solid top (the shaft's own cells are air, and never beside a cap cell). */
@@ -80,7 +83,7 @@ function shaftWhy(cells: readonly MinecraftBlock[], terrain: ShelterTerrain, cap
  * The shaft: closes when the cap is tried (two cells or more, `capAttempted`), rests on a solid face, and a block is carried
  * or a dug cell drops one. `digTicks` is evidence only (O1): each cell's dig, one tool pick and ticks per cell.
  */
-function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks: number, capNames: readonly string[], shaft: ShaftCells): ShelterEstimate {
+function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks: number, counts: (item: string) => boolean, shaft: ShaftCells): ShelterEstimate {
   const { cells, foreign } = shaft;
   const digTicks = cells.reduce(
     (total, cell) => total + Math.ceil(toolSelection(bot, cell, selectHarvestTool(bot, cell)).expectedTicks),
@@ -93,7 +96,7 @@ function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks:
   }
   const cap = feet.offset(0, 2 - cells.length, 0);
   const capRest = cells.length >= 2 && capRests(bot, cap);
-  const capOpen = capBlocks > 0 || cells.some((cell) => dropCapsHide(bot, cell, capNames));
+  const capOpen = capBlocks > 0 || cells.some((cell) => dropCapsHide(bot, cell, counts));
   const closes = terrain.place && capRest && capOpen;
   return { path: "shaft", capBlocks, shaftCells: cells.length, closes, digTicks, why: closes ? null : shaftWhy(cells, terrain, capRest, capOpen) };
 }
@@ -101,14 +104,16 @@ function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks:
 /**
  * The shell the hide would close here, read with no change to the world or the inventory. The path mirrors the
  * construction's order: enclosed, then the shaft (`digShelterShaft` digs only with few blocks and terrain.dig), else the
- * ring. `blockNames` is the hide's own block list; the default is `HIDE_CAP_BLOCKS`.
+ * ring. `blockNames` is the hide's own block list; the default is `capBlockNames(bot)`: the carried full cubes, and a dug
+ * cell's drop counts when it is one (`isCapCube`).
  */
 export function estimateShelter(bot: Bot, terrain: ShelterTerrain, blockNames?: readonly string[]): ShelterEstimate {
-  const capNames = blockNames ?? HIDE_CAP_BLOCKS;
+  const capNames = blockNames ?? capBlockNames(bot);
+  const counts = (item: string) => (blockNames === undefined ? isCapCube(bot, item) : blockNames.includes(item));
   const capBlocks = countCapBlocks(bot, capNames);
   const feet = shelterFeet(bot);
   if (enclosedInPlace(bot, blockNames)) return { path: "enclosed", capBlocks, shaftCells: 0, closes: true, digTicks: null, why: null };
   const shaft = terrain.dig && capBlocks < WALL_IN_BLOCKS ? shaftCellsOf(bot, feet) : { cells: [], foreign: null };
   if (shaft.cells.length === 0 && shaft.foreign === null) return ringEstimate(bot, feet, terrain, capBlocks);
-  return shaftEstimate(bot, feet, terrain, capBlocks, capNames, shaft);
+  return shaftEstimate(bot, feet, terrain, capBlocks, counts, shaft);
 }

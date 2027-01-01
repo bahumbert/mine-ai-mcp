@@ -208,3 +208,18 @@ test("the estimate's cost: p95 of 1000 calls on the four-layer stone shaft, prin
   console.log(`shelter estimate p95 ${p95.toFixed(3)} ms over ${samples.length} calls`);
   assert.ok(Number.isFinite(p95));
 });
+
+// The shaft's column and its cap ring: the cap rests on the ring's stone, the three dug cells are the column.
+const RING_OF_STONE = Object.fromEntries([[-1, 0], [0, -1], [1, 0], [0, 1]].map(([x, z]) => [`${x},63,${z}`, "stone" as FakeCell]));
+
+test("andesite under the feet, a pickaxe and no blocks: the dug andesite drops are the cap, the shaft closes", () => {
+  const column = { "0,63,0": "andesite" as FakeCell, "0,62,0": "andesite" as FakeCell, "0,61,0": "andesite" as FakeCell, "0,60,0": "andesite" as FakeCell };
+  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...column }, carried: { wooden_pickaxe: 1 } }), ON);
+  assert.deepEqual(summary(estimate), { path: "shaft", capBlocks: 0, shaftCells: 3, closes: true, why: null });
+});
+
+test("a caller's own list: a dug full block outside it does not cap the shaft", () => {
+  const column = { "0,63,0": "andesite" as FakeCell, "0,62,0": "andesite" as FakeCell, "0,61,0": "andesite" as FakeCell, "0,60,0": "andesite" as FakeCell };
+  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...column }, carried: { wooden_pickaxe: 1 } }), ON, ["cobblestone"]);
+  assert.equal(estimate.closes, false);
+});
