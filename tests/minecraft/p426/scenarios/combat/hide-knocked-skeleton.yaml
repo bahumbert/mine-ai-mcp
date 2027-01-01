@@ -37,10 +37,11 @@ players:
     pos: [1.8, -49, 0.5]
     health: 6
     op: true
-    # Too few to wall in, a three-cell shaft's drops included: the hide digs a shaft, an owned phase wherever the body
-    # stops, and the knock pends in the shaft dig (30 of 30 trials, 2026-12-06). Walling in has an owned phase only for
-    # a body off its cell's middle, which the takeover's timing decides.
-    inventory: [{ item: dirt, count: 6 }]
+    # One block, the lid: the cover step (`shelter-cover.ts`) has no block to spend beyond the lid and the shaft's fill,
+    # so no side is placed before the shaft, and the knock pends in the shaft dig (**unverified**: not measured with one
+    # block). Six blocks would wall the skeleton off before the dig; the owned phase then depends on the takeover's timing
+    # (30 of 30 trials at six, 2026-12-06).
+    inventory: [{ item: dirt, count: 1 }]
 params:
   # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
   drain_food: 4

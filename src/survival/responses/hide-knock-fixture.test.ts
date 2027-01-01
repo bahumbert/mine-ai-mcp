@@ -7,6 +7,7 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { combatTestContext, engagingCombat, unexpectedEngage } from "../../test-support/combat.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { useNativeDigging } from "../../test-support/fake-bot/native-digging.js";
+import { onBodyTick } from "../../runtime/body-ticks.js";
 import { createFootingClaim } from "../control/combat/context.js";
 import type { SurvivalTransition } from "../control/contract.js";
 import { ReflexDriver } from "../control/driver.js";
@@ -34,6 +35,10 @@ export function knockedHide({ rate = 20, ...options }: KnockOptions = {}) {
   const timers = clock.install();
   useNativeDigging(harness);
   installNativeDigClock(bot);
+  // The shared body-tick pacer is one physicsTick listener per bot, made by its first subscriber; it stops when the last
+  // listener is removed (`runtime/body-ticks.ts`). The leak check counts what a hide adds, so the fixture subscribes once
+  // before the snapshot and never removes that listener: a hide's own subscriber then adds no physicsTick listener.
+  onBodyTick(bot, () => undefined);
   const navigation = createNavigationRuntime(bot);
   const footingRecovery = new FootingRecovery(bot, navigation.world);
   const footingClaim = createFootingClaim();
@@ -61,12 +66,19 @@ export function knockedHide({ rate = 20, ...options }: KnockOptions = {}) {
   const hideOptions = (overrides: Partial<HideOptions> = {}): HideOptions => ({ navigation,
     signal: new AbortController().signal, threatContext: context, recoverTo: 7, maximumMs: 90_000, ...overrides });
   const run = (overrides: Partial<HideOptions> = {}) => clock.settle(hideInPlace(bot, hideOptions(overrides)), HIDE_SETTLE_MS);
-  /** Taken now, checked after the hide: every listener it added is gone and the claim is free. */
+  /**
+   * Taken now, checked after the hide: every listener it added is gone and the claim is free. The simulation is stopped
+   * first, so the advance past the hide's deadline runs only what the hide left scheduled: simulating those 150 s of
+   * ticks took 320 ms of real time a case. The bot is not usable for another action afterwards.
+   */
   const leavesNothing = () => {
     const added = listenersAddedSince(bot);
     return async () => {
+      bot.physicsEnabled = false;
+      harness.server.stop();
       await clock.advance(HIDE_SETTLE_MS);
       for (const event of ["physicsTick", "entityGone", "death"]) assert.equal(added(event), 0, event);
+      assert.equal(clock.pendingGlobalTimers(), 0, "a timer is left");
       assert.equal(footingClaim.owned(), false);
       assert.equal(Object.values(bot.controlState).some(Boolean), false);
       assert.equal(bot.usingHeldItem, false);
@@ -96,6 +108,33 @@ export const HORIZONTAL = ["forward", "back", "left", "right"] as const;
 
 /** Whether any horizontal control is held: the centring steer. */
 export const steering = (f: KnockedHide) => HORIZONTAL.some((control) => f.bot.controlState[control]);
+
+/** The block_place face vectors, in the order the packet's `direction` indexes them (`fake-bot-look.ts`). */
+export const FACES = [new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1), new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0)];
+
+/**
+ * The first `refusals` placements on `cell` are refused: Adventure answers them unchanged, and Survival is back at the
+ * acknowledgement, so the lid and every other placement go through. `Infinity` refuses every retry.
+ * The server's mode change is delivered as the measured contract does (`tests/minecraft/contract/checks/refused-shaft-cap-a3.ts`):
+ * the field, then the packet.
+ */
+export function refusePlacements(f: KnockedHide, cell: Vec3, refusals: number) {
+  const seen = { refused: 0 };
+  const changeMode = (mode: "adventure" | "survival") => {
+    f.bot.game.gameMode = mode;
+    f.bot._client.emit("game_state_change", { reason: "change_game_mode", gameMode: mode === "adventure" ? 2 : 0 });
+  };
+  f.server.onPacket("block_place", (data) => {
+    const { location, direction } = data as { location: Vec3; direction: number };
+    if (seen.refused < refusals && location.plus(FACES[direction]!).equals(cell)) changeMode("adventure");
+  });
+  f.bot._client.on("acknowledge_player_digging", () => {
+    if (f.bot.game.gameMode !== "adventure" || f.bot.blockAt(cell)?.name !== "air") return;
+    seen.refused++;
+    changeMode("survival");
+  });
+  return seen;
+}
 
 /** Knock once, on the first physics tick that `when` holds. */
 export function knockWhen(f: KnockedHide, when: () => boolean): void {

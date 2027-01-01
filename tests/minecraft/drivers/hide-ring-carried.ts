@@ -4,38 +4,13 @@ import { z } from "zod";
 import { arenaCell, arenaPoint } from "../arena/params.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ScenarioContext } from "../scenario.ts";
+import { armHidePolicy, findHideResult, outcomeOf } from "./hide-scene-shared.ts";
 import { acknowledgedCommand, waitServerTicksOrStall } from "./server-commands.ts";
 
 type Cell = { readonly x: number; readonly y: number; readonly z: number };
 
-/** The hide's own result, wherever the outcome receipt keeps it (the receipt's evidence is a tree of facts). */
-function findHideResult(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  if ("enclosed" in value && "capped" in value && "dug" in value) return value as Record<string, unknown>;
-  for (const child of Object.values(value)) {
-    const found = findHideResult(child);
-    if (found) return found;
-  }
-  return undefined;
-}
-
 /** A block position as the `execute if block` / `unless block` argument text. */
 const serverCell = (cell: Cell) => `${cell.x} ${cell.y} ${cell.z}`;
-
-/** The hostile-reflex outcome, the first that ends the hide. */
-function outcomeOf(events: readonly SurvivalReceipt[]): SurvivalReceipt | undefined {
-  return events.find(event => event.source === "hostile_reflex" && event.kind === "outcome");
-}
-
-/** The hide policy is set to `when_exposed` and read back from the server's stored state. */
-async function armHidePolicy(context: ScenarioContext, reason: string): Promise<void> {
-  const before = await context.call("view_status", {});
-  assert.ok(before.survivalPolicy?.revision, "policy revision unavailable");
-  const policy = await context.call("set_survival_policy", { operation: "set", expected_revision: before.survivalPolicy.revision,
-    changes: { combat: { hide: "when_exposed" } }, lifetime: { kind: "session" }, reason });
-  assert.equal(policy.result.status, "succeeded", policy.summary);
-  assert.equal((await context.call("view_status", {})).survivalPolicy?.effective.combat.hide, "when_exposed", "hide policy not stored");
-}
 
 /** The tagged NoAI bow skeleton: a ranged shooter the hide has to answer, confirmed by the server. */
 async function summonShooter(context: ScenarioContext, shooter: readonly number[], tag: string): Promise<void> {

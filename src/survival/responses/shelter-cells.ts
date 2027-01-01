@@ -10,7 +10,7 @@ import type { WorldBlock } from "../../world/index.js";
 import { foreignRegionAt, regionRefusalText } from "../../world/protected-regions.js";
 import type { ResponseContext } from "../control/combat/context.js";
 import { isThreat } from "../perception/combat/threats.js";
-import { fullProtectionBlock } from "../positioning/combat/build-protection.js";
+import { fullProtectionBlock, protects } from "../positioning/combat/build-protection.js";
 import { PROJECTILE_HIT_MARGIN } from "../positioning/combat/exposure.js";
 import { PROTECTION_SIDES, protectionShell } from "../positioning/combat/planner.js";
 
@@ -21,16 +21,20 @@ export const SIDES = PROTECTION_SIDES;
 const SHAFT_REACH = 2;
 
 /**
- * Why the shaft may not dig a cell of another owner's: a foreign protected region, or a container, sign or door another
- * owner guards (`guardedBreak`, spec 2026-12-23-collab-s2a-chests D2). Null when the bot may dig it. The estimate and the
- * construction both ask this one question, so they refuse the same cells.
+ * Why the hide may not dig or fill a cell of another owner's: a foreign protected region, or a container, sign or door
+ * another owner guards (`guardedBreak`, spec 2026-12-23-collab-s2a-chests D2). Null when the bot may. `what` names the
+ * cell's place in the shelter. The estimate and the construction both ask this one question, so they refuse the same cells.
  */
-export function shaftCellRefusal(bot: Bot, block: { readonly name: string; readonly position: Vec3 }): string | null {
+export function shaftCellRefusal(
+  bot: Bot,
+  block: { readonly name: string; readonly position: Vec3 },
+  what: "shaft cell" | "pit side cell" = "shaft cell",
+): string | null {
   const region = foreignRegionAt(bot, block.position);
   const reason = region !== null ? `it is ${regionRefusalText(region)}` : guardedBreak(bot, block.position);
   if (reason === null) return null;
   const { x, y, z } = block.position;
-  return `shaft cell ${block.name} at (${x}, ${y}, ${z}): ${reason}`;
+  return `${what} ${block.name} at (${x}, ${y}, ${z}): ${reason}`;
 }
 
 /**
@@ -108,10 +112,7 @@ export function shelterShell(feet: Vec3): readonly Vec3[] {
 }
 
 export function enclosedInPlace(bot: Bot, blockNames?: readonly string[]): boolean {
-  return shelterShell(shelterFeet(bot)).every((cell) => {
-    const block = bot.blockAt(cell);
-    return fullProtectionBlock(block) && (!blockNames || blockNames.includes(block!.name));
-  });
+  return shelterShell(shelterFeet(bot)).every((cell) => protects(bot.blockAt(cell), blockNames));
 }
 
 /** An authorized threat occupying the body or shelter shell; never chase beyond construction space. */

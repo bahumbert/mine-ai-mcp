@@ -5,7 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { SEALED_BOX } from "../../test-support/shelter-shell.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
-import { holdRoomClaim } from "../../test-support/sign-claim-room.js";
+import { holdClaim, holdRoomClaim } from "../../test-support/sign-claim-room.js";
 import { type ProtectedRegion, regionRefusalText, setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { shelterShell } from "./shelter-cells.js";
 import { WALL_IN_BLOCKS } from "./shelter-construction.js";
@@ -81,12 +81,25 @@ test("stone three layers over air: two shaft cells, no solid side at the cap, th
   });
 });
 
-test("stone four layers over air: three shaft cells, the cap rests on the stone beside it, the hide closes", () => {
-  // A stone top at y 63 around the column (the cap's sides), the shaft column under it down to y 60.
-  const top = Object.fromEntries([[-1, 0], [0, -1], [0, 0], [0, 1], [1, 0]].map(([x, z]) => [`${x},63,${z}`, "stone" as FakeCell]));
-  const column = Object.fromEntries([62, 61, 60].map((y) => [`0,${y},0`, "stone" as FakeCell]));
-  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...top, ...column }, carried: { cobblestone: 5 } }), ON);
-  assert.deepEqual(summary(estimate), { path: "shaft", capBlocks: 5, shaftCells: 3, closes: true, why: null });
+// A stone top at y 63 around the column (the cap's sides), the shaft column under it down to y 60.
+const STONE_TOP = Object.fromEntries([[-1, 0], [0, -1], [0, 0], [0, 1], [1, 0]].map(([x, z]) => [`${x},63,${z}`, "stone" as FakeCell]));
+const STONE_COLUMN = Object.fromEntries([62, 61, 60].map((y) => [`0,${y},0`, "stone" as FakeCell]));
+// The eight cells of the pit's two open levels beside the column: solid when a case says the sides are closed.
+const SIDES_SOLID: Record<string, FakeCell> = Object.fromEntries(
+  [[-1, 0], [1, 0], [0, -1], [0, 1]].flatMap(([x, z]) => [61, 62].map((y) => [`${x},${y},${z}`, "stone" as FakeCell])),
+);
+
+test("stone four layers over air, the pit's sides open: three shaft cells, the lid rests, the eight side cells need nine blocks", () => {
+  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...STONE_TOP, ...STONE_COLUMN }, carried: { cobblestone: 5 } }), ON);
+  assert.deepEqual(summary(estimate), {
+    path: "shaft", capBlocks: 5, shaftCells: 3, closes: false, why: "too few blocks to close the sides of the pit here (5 of 9)",
+  });
+});
+
+test("stone four layers over air, the pit's sides solid: the lid rests and five blocks close it", () => {
+  const cells = { ...STONE_TOP, ...STONE_COLUMN, ...SIDES_SOLID };
+  assert.deepEqual(summary(estimateShelter(botWith({ groundY: null, cells, carried: { cobblestone: 5 } }), ON)),
+    { path: "shaft", capBlocks: 5, shaftCells: 3, closes: true, why: null });
 });
 
 test("bedrock under the bot: no shaft cell, the ring with five blocks is too few for its ten cells", () => {
@@ -212,14 +225,117 @@ test("the estimate's cost: p95 of 1000 calls on the four-layer stone shaft, prin
 // The shaft's column and its cap ring: the cap rests on the ring's stone, the three dug cells are the column.
 const RING_OF_STONE = Object.fromEntries([[-1, 0], [0, -1], [1, 0], [0, 1]].map(([x, z]) => [`${x},63,${z}`, "stone" as FakeCell]));
 
-test("andesite under the feet, a pickaxe and no blocks: the dug andesite drops are the cap, the shaft closes", () => {
-  const column = { "0,63,0": "andesite" as FakeCell, "0,62,0": "andesite" as FakeCell, "0,61,0": "andesite" as FakeCell, "0,60,0": "andesite" as FakeCell };
-  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...column }, carried: { wooden_pickaxe: 1 } }), ON);
+const ANDESITE_COLUMN = { "0,63,0": "andesite" as FakeCell, "0,62,0": "andesite" as FakeCell, "0,61,0": "andesite" as FakeCell, "0,60,0": "andesite" as FakeCell };
+
+test("andesite under the feet, a pickaxe and no blocks, the pit's sides open: the dug drops do not close the sides", () => {
+  // The sides take carried blocks only: eight cells to fill and the lid, nine blocks, none carried.
+  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...ANDESITE_COLUMN }, carried: { wooden_pickaxe: 1 } }), ON);
+  assert.deepEqual(summary(estimate), {
+    path: "shaft", capBlocks: 0, shaftCells: 3, closes: false, why: "too few blocks to close the sides of the pit here (0 of 9)",
+  });
+});
+
+test("andesite under the feet, a pickaxe and no blocks, the pit's sides solid: the dug andesite drops are the cap, the shaft closes", () => {
+  const cells = { ...RING_OF_STONE, ...ANDESITE_COLUMN, ...SIDES_SOLID };
+  const estimate = estimateShelter(botWith({ groundY: null, cells, carried: { wooden_pickaxe: 1 } }), ON);
   assert.deepEqual(summary(estimate), { path: "shaft", capBlocks: 0, shaftCells: 3, closes: true, why: null });
 });
 
 test("a caller's own list: a dug full block outside it does not cap the shaft", () => {
-  const column = { "0,63,0": "andesite" as FakeCell, "0,62,0": "andesite" as FakeCell, "0,61,0": "andesite" as FakeCell, "0,60,0": "andesite" as FakeCell };
-  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...column }, carried: { wooden_pickaxe: 1 } }), ON, ["cobblestone"]);
+  const estimate = estimateShelter(botWith({ groundY: null, cells: { ...RING_OF_STONE, ...ANDESITE_COLUMN }, carried: { wooden_pickaxe: 1 } }), ON, ["cobblestone"]);
   assert.equal(estimate.closes, false);
 });
+
+// The pit of the default stone floor: the bot's column is 63, 62, 61; the open side is the cell west of the column.
+const OPEN_WEST_LOWER = { "-1,61,0": "air" as FakeCell };
+
+for (const [carried, closes] of [[0, false], [1, false], [2, true]] as const) {
+  test(`a lower cell open on one side, ${carried} cobblestone: ${closes ? "the shaft closes on two blocks" : "too few blocks for the side"}`, () => {
+    const estimate = estimateShelter(botWith({ cells: OPEN_WEST_LOWER, carried: { cobblestone: carried } }), ON);
+    assert.deepEqual(summary(estimate), {
+      path: "shaft", capBlocks: carried, shaftCells: 3, closes,
+      why: closes ? null : `too few blocks to close the sides of the pit here (${carried} of 2)`,
+    });
+  });
+}
+
+test("two open cells on the west side: two blocks are short of three, three close it", () => {
+  const cells = { "-1,61,0": "air" as FakeCell, "-1,62,0": "air" as FakeCell };
+  assert.deepEqual(summary(estimateShelter(botWith({ cells, carried: { cobblestone: 2 } }), ON)),
+    { path: "shaft", capBlocks: 2, shaftCells: 3, closes: false, why: "too few blocks to close the sides of the pit here (2 of 3)" });
+  assert.equal(estimateShelter(botWith({ cells, carried: { cobblestone: 3 } }), ON).closes, true);
+});
+
+test("dirt under the feet and one open side, no item: the dirt drops do not close the sides, two cobblestone do", () => {
+  const cells = { "0,63,0": "dirt" as FakeCell, "0,62,0": "dirt" as FakeCell, "0,61,0": "dirt" as FakeCell, "-1,61,0": "air" as FakeCell };
+  assert.deepEqual(summary(estimateShelter(botWith({ cells }), ON)),
+    { path: "shaft", capBlocks: 0, shaftCells: 3, closes: false, why: "too few blocks to close the sides of the pit here (0 of 2)" });
+  assert.equal(estimateShelter(botWith({ cells, carried: { cobblestone: 2 } }), ON).closes, true);
+});
+
+// The cells of each pit: head first (only the upper west cell has a face), extension first (neither west cell has one).
+// The order is asserted in shelter-shaft.test.ts; here each pit's count is asserted: short by one, then closing.
+const PIT_COUNTS = [
+  {
+    name: "head first",
+    cells: ["-1,60,0", "-1,61,0", "-1,62,0", "-2,61,0", "-1,61,1", "-1,61,-1"],
+    need: 3,
+  },
+  {
+    name: "extension first",
+    cells: ["-1,60,0", "-1,61,0", "-1,62,0", "-1,63,0", "-2,61,0", "-2,62,0", "-1,61,1", "-1,61,-1", "-1,62,1", "-1,62,-1"],
+    need: 4,
+  },
+] as const;
+
+for (const pit of PIT_COUNTS) {
+  test(`${pit.name}: the pit needs ${pit.need} blocks, short by one it is not closed, with them it closes`, () => {
+    const cells = Object.fromEntries(pit.cells.map((cell) => [cell, "air" as FakeCell]));
+    const short = pit.need - 1;
+    assert.deepEqual(summary(estimateShelter(botWith({ cells, carried: { cobblestone: short } }), ON)),
+      { path: "shaft", capBlocks: short, shaftCells: 3, closes: false, why: `too few blocks to close the sides of the pit here (${short} of ${pit.need})` });
+    assert.equal(estimateShelter(botWith({ cells, carried: { cobblestone: pit.need } }), ON).closes, true);
+  });
+}
+
+test("water or lava beside a shaft cell: beside the second cell one shaft cell and no close; beside the first, no shaft, the ring", () => {
+  for (const liquid of ["water", "lava"] as const) {
+    const second = estimateShelter(botWith({ cells: { "-1,62,0": liquid }, carried: { cobblestone: 5 } }), ON);
+    assert.deepEqual(summary(second), {
+      path: "shaft", capBlocks: 5, shaftCells: 1, closes: false, why: "the ground under the bot cannot be dug deep enough",
+    }, `${liquid} beside the second cell`);
+    const first = estimateShelter(botWith({ cells: { "-1,63,0": liquid }, carried: { cobblestone: 5 } }), ON);
+    assert.equal(first.path, "ring", `${liquid} beside the first cell`);
+    assert.equal(first.shaftCells, 0, `${liquid} beside the first cell`);
+  }
+});
+
+// A pit side cell is filled by the carried blocks; another owner's (their region, their chest) is refused as a shaft
+// cell of theirs is. The refusal names the side cell, its reason and the next step.
+const PIT_SIDE_NEXT = `Another spot or ${WALL_IN_BLOCKS} blocks to wall in with would let the hide finish.`;
+const TOM_CELLAR: ProtectedRegion = {
+  regionId: 6, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
+  min: { x: -1, y: 61, z: 0 }, max: { x: -1, y: 61, z: 0 },
+};
+const PIT_SIDE_OWNERS = [
+  { name: "a region of another owner over an open side: not closed, with the region's words", lower: "air", region: TOM_CELLAR,
+    why: `pit side cell air at (-1, 61, 0): it is ${regionRefusalText(TOM_CELLAR)}. ${PIT_SIDE_NEXT}` },
+  { name: "another owner's chest on a side: not closed, with the guard's words", lower: "chest", holder: "Theo",
+    why: `pit side cell chest at (-1, 61, 0): it is "Theo"'s chest: leave it. ${PIT_SIDE_NEXT}` },
+  { name: "the bot's own chest on a side: counted as a cell to fill, the estimate closes", lower: "chest", holder: "bot", why: null },
+] as const;
+
+for (const row of PIT_SIDE_OWNERS) {
+  test(row.name, async () => {
+    using data = temporaryBotData();
+    const bot = botWith({ cells: { "-1,61,0": row.lower, "-1,62,0": "air" }, carried: { cobblestone: 5 } });
+    if ("region" in row) setProtectedRegionsProvider(bot, () => [row.region]);
+    if ("holder" in row) {
+      await holdClaim(data, bot, row.holder === "bot" ? bot.username : row.holder, {
+        sign: { x: 3, y: 63, z: 0 }, signBlock: "oak_wall_sign", door: null, min: { x: -2, y: 60, z: -1 }, max: { x: 2, y: 66, z: 1 },
+      });
+    }
+    assert.deepEqual(summary(estimateShelter(bot, ON)),
+      { path: "shaft", capBlocks: 5, shaftCells: 3, closes: row.why === null, why: row.why });
+  });
+}

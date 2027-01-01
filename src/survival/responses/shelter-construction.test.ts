@@ -16,7 +16,8 @@ import { recoverCombatHealth } from "../control/combat/recovery.js";
 import { CombatItemUse } from "../weapons/item-use.js";
 import { hideInPlace, enclosedInPlace } from "./hide.js";
 import { centerShelterCell, type ShelterBuild } from "./shelter-build.js";
-import { constructShelterPass, sealMarginCells } from "./shelter-construction.js";
+import { constructShelterPass } from "./shelter-construction.js";
+import { sealMarginCells } from "./shelter-margin.js";
 
 /** A construction attempt shared by centering and pass-bound tests. */
 function createTestShelterBuild(bot: FakeBot, clock: FakeClock): ShelterBuild {

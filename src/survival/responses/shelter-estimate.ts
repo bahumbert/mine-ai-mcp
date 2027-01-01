@@ -8,8 +8,9 @@ import { expectedDropOfBreak } from "../../navigation/processes/mining/expected-
 import { likeliestOrdinaryDrop } from "../../world/block-drops.js";
 import { fullProtectionBlock } from "../positioning/combat/build-protection.js";
 import { capBlockNames, countCapBlocks, isCapCube } from "../positioning/combat/hide-blocks.js";
-import { diggable, enclosedInPlace, othersShaftNextStep, shaftCellRefusal, shelterFeet, shelterShell, SIDES, solid } from "./shelter-cells.js";
+import { enclosedInPlace, othersShaftNextStep, shelterFeet, shelterShell, SIDES, solid } from "./shelter-cells.js";
 import { HIDE_DEPTH, WALL_IN_BLOCKS } from "./shelter-construction.js";
+import { type MinecraftBlock, pitSideRefusal, type ShaftCells, shaftCells, shaftFill } from "./shelter-shaft.js";
 
 export interface ShelterEstimate {
   readonly path: "enclosed" | "ring" | "shaft";
@@ -21,27 +22,6 @@ export interface ShelterEstimate {
 }
 
 type ShelterTerrain = { dig: boolean; place: boolean };
-type MinecraftBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
-
-type ShaftCells = { cells: MinecraftBlock[]; foreign: string | null };
-
-/**
- * The cells the shaft would dig from the feet down, at most `HIDE_DEPTH`: each needs a diggable cell under the body and a
- * solid one under that (`digShelterShaftCell`). A cell another owner's (`shaftCellRefusal`) fails the whole hide
- * (`othersShaftCellFailure`): `foreign` is its refusal, and the cells above it are kept for the reason.
- */
-function shaftCellsOf(bot: Bot, feet: Vec3): ShaftCells {
-  const cells: MinecraftBlock[] = [];
-  for (let depth = 1; depth <= HIDE_DEPTH; depth += 1) {
-    const below = bot.blockAt(feet.offset(0, -depth, 0));
-    const under = bot.blockAt(feet.offset(0, -depth - 1, 0));
-    if (!diggable(below) || !solid(under)) break;
-    const refusal = shaftCellRefusal(bot, below);
-    if (refusal !== null) return { cells, foreign: refusal };
-    cells.push(below);
-  }
-  return { cells, foreign: null };
-}
 
 /** The ring: closes when the carried blocks fill every open cell of the shell, and the placement is allowed. */
 function ringEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks: number): ShelterEstimate {
@@ -80,8 +60,9 @@ function shaftWhy(cells: readonly MinecraftBlock[], terrain: ShelterTerrain, cap
 }
 
 /**
- * The shaft: closes when the cap is tried (two cells or more, `capAttempted`), rests on a solid face, and a block is carried
- * or a dug cell drops one. `digTicks` is evidence only (O1): each cell's dig, one tool pick and ticks per cell.
+ * The shaft: closes when the cap is tried (two cells or more, `capAttempted`), rests on a solid face, and the pit's open
+ * sides (`shaftFill`) are covered by the carried blocks: a block carried for the cap and each side, or, with no side open,
+ * a dug cell that drops one. `digTicks` is evidence only (O1): each cell's dig, one tool pick and ticks per cell.
  */
 function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks: number, counts: (item: string) => boolean, shaft: ShaftCells): ShelterEstimate {
   const { cells, foreign } = shaft;
@@ -96,9 +77,34 @@ function shaftEstimate(bot: Bot, feet: Vec3, terrain: ShelterTerrain, capBlocks:
   }
   const cap = feet.offset(0, 2 - cells.length, 0);
   const capRest = cells.length >= 2 && capRests(bot, cap);
+  const fill = shaftFill(bot, feet.offset(0, -cells.length, 0));
+  if (fill.length > 0) return pitEstimate(bot, terrain, capBlocks, cells, digTicks, capRest, fill);
   const capOpen = capBlocks > 0 || cells.some((cell) => dropCapsHide(bot, cell, counts));
   const closes = terrain.place && capRest && capOpen;
   return { path: "shaft", capBlocks, shaftCells: cells.length, closes, digTicks, why: closes ? null : shaftWhy(cells, terrain, capRest, capOpen) };
+}
+
+/**
+ * The shaft with open pit sides (`shaftFill`): the lid's support and the placement must hold, no cell to fill may be
+ * another owner's (`pitSideRefusal`), and the carried blocks must cover every cell to fill plus the lid. A dug drop does
+ * not count here: the sides take the carried blocks only.
+ */
+function pitEstimate(
+  bot: Bot,
+  terrain: ShelterTerrain,
+  capBlocks: number,
+  cells: readonly MinecraftBlock[],
+  digTicks: number,
+  capRest: boolean,
+  fill: readonly Vec3[],
+): ShelterEstimate {
+  const base = { path: "shaft" as const, capBlocks, shaftCells: cells.length, digTicks };
+  if (!terrain.place || !capRest) return { ...base, closes: false, why: shaftWhy(cells, terrain, capRest, false) };
+  const refusal = fill.map((cell) => pitSideRefusal(bot, cell)).find((reason) => reason !== null);
+  if (refusal) return { ...base, closes: false, why: `${refusal}. ${othersShaftNextStep(terrain, WALL_IN_BLOCKS)}` };
+  const need = fill.length + 1;
+  if (capBlocks < need) return { ...base, closes: false, why: `too few blocks to close the sides of the pit here (${capBlocks} of ${need})` };
+  return { ...base, closes: true, why: null };
 }
 
 /**
@@ -113,7 +119,7 @@ export function estimateShelter(bot: Bot, terrain: ShelterTerrain, blockNames?: 
   const capBlocks = countCapBlocks(bot, capNames);
   const feet = shelterFeet(bot);
   if (enclosedInPlace(bot, blockNames)) return { path: "enclosed", capBlocks, shaftCells: 0, closes: true, digTicks: null, why: null };
-  const shaft = terrain.dig && capBlocks < WALL_IN_BLOCKS ? shaftCellsOf(bot, feet) : { cells: [], foreign: null };
+  const shaft: ShaftCells = terrain.dig && capBlocks < WALL_IN_BLOCKS ? shaftCells(bot, feet, HIDE_DEPTH) : { cells: [], foreign: null };
   if (shaft.cells.length === 0 && shaft.foreign === null) return ringEstimate(bot, feet, terrain, capBlocks);
   return shaftEstimate(bot, feet, terrain, capBlocks, counts, shaft);
 }

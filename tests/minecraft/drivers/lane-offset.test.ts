@@ -118,6 +118,7 @@ const OWN_TEST = new Set([
   "requested-fight-ranged-a3.ts", // requested-fight-ranged-a3.test.ts runs the framed old-code fixture commands.
   "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "hide-ring-carried.ts", // hide-ring-carried.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
+  "hide-shaft.ts", // hide-shaft.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "spent-ranged-flight-a3.ts", // spent-ranged-flight-a3.test.ts runs the driver with a receipt observer and checks the framed shooter and both walks (the census gives no survival receipt).
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "pen-gate-shut.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its home is arenaCell params, its gate the pen note's world cell; its lane proof is the scene at --lanes 3 (plan 2026-12-14-animal-farm-pen a11) and pen-witness.test.ts holds the pure witnesses.
