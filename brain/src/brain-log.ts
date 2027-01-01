@@ -114,7 +114,7 @@ export type BrainEvent =
     readonly hint?: string;
     /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
     readonly partly?: true;
-    /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
+    /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named kept places without walking, or stopped on its way for an animal. */
     readonly told?: true;
     /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
     readonly goesOn?: string;

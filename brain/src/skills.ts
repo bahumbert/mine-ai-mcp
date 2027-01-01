@@ -225,7 +225,7 @@ export interface SkillContext {
   readonly animalUseNotes?: () => readonly AnimalUse[];
   /** The agent's hostile-interruption memory, retained across objectives and gatherings. */
   readonly hostileInterruptions?: HostileInterruptions;
-  /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
+  /** The creatures whose kept places an explore already told in this objective (by name), kept for its life by the agent: once all of an explore's creatures are in it, that explore walks. Absent: no explore tells one. */
   readonly toldPlaces?: Set<string>;
   /** The items a told get_items answer named in this objective (`get_items:<item>`), kept with the explore keys: each is told once. Absent once a step of the objective failed, so a refused fetch walks. */
   readonly toldItems?: Set<string>;

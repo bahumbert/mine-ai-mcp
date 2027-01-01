@@ -5,7 +5,7 @@ import { carried } from "../gathering/stacks.ts";
 import type { BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 
-/** The key an item's told answer is kept under in `toldItems` (an explore's keys are `<mob>:<x>:<z>`, so they cannot meet). */
+/** The key an item's told answer is kept under in `toldItems` (an explore's keys are creature names, `sheep`, so they cannot meet). */
 const toldKey = (item: string): string => `get_items:${item}`;
 
 /** The counts of one item listed twice added up, in the order the items were first asked for. */

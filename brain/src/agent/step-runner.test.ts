@@ -1019,6 +1019,27 @@ test("the step runner gives the skill the objective's told places: the first exp
   assert.equal(other.result.status === "done" ? other.result.told : null, true, "a new objective keeps no told place");
 });
 
+test("after a several-place answer, the go_to the first named place runs and walks there", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const sighting = (x: number, z: number, distance: number, minutesAgo: number) => ({ x, y: 64, z, distance, minutesAgo, count: 1 });
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [sighting(400, 40, 180, 9), sighting(1158, -2335, 128, 3)] } };
+  const { runner } = stepRunnerFor(runtime);
+  const play = async (work: Work, step: Step) => clock.settle(runner.runChosenStep(work, decision(step), await runtime.status()), 1_000);
+  const navigations = () => runtime.submitted.filter((call) => call.tool === "navigate");
+
+  const work = ownWork();
+  const answer = await play(work, { skill: "explore", toward: "east", chunks: 2, for: "sheep" });
+  assert.equal(answer.result.status === "done" ? answer.result.told : null, true);
+  assert.equal(answer.result.status === "done" ? answer.result.detail : "", "not walked: go_to 1158 -2335 first, or this explore sent again walks its own way; known places: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 400 40, 180 blocks from you");
+  assert.equal(navigations().length, 0, "the answer names the places and walks nowhere");
+  await play(work, { skill: "go_to", x: 1158, z: -2335 });
+  assert.equal(navigations().at(-1)?.input.x, 1158, "the go_to the first named place walks there");
+  assert.equal(navigations().at(-1)?.input.z, -2335);
+});
+
 test("the step runner gives an own objective's explore the animals' uses: it stops once for sheep that give food, a new objective stops again, an order's and a situation's explore never does", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
