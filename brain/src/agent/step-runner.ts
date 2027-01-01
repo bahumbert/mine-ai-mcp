@@ -17,7 +17,8 @@ import { FULL_INVENTORY, junkHint, storeHintFor } from "../inventory-room.ts";
 import { noFreeCellOf } from "./home-view.ts";
 import { forgetFarmNotice } from "../land/plot-step-notice.ts";
 import { stepDetailWithHint, type StepRecord } from "../mind.ts";
-import { monotonicNow } from "../monotonic-clock.ts";
+import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
+import { dangerHold, type ToldDanger } from "./danger-hold.ts";
 import { isMemberBot, isStockRefusal, NOT_TRUSTED } from "../order-consent.ts";
 import { same } from "../conversation/state.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
@@ -123,6 +124,8 @@ export class StepRunner {
   private readonly starts = new WeakMap<StepRun, { readonly life: number; readonly stockMark: number; readonly kinds: readonly string[] }>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
+  /** The dangerous areas this bot was already warned about (`danger-hold.ts`). */
+  private readonly toldDangers: ToldDanger[] = [];
   private readonly gates = new PenGateWatch();
   /** What the land's places are worth in flattening work, judged once per land (one per bot: its counts are its own). */
   readonly landSurvey = new LandSurvey((line) => this.host.options.log(line));
@@ -202,7 +205,7 @@ export class StepRunner {
     try {
       const canStart = work.situation?.canStart;
       if (work.situation !== null) delete work.situation.canStart;
-      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await this.answerOrRun(work, decision.step, context, snapshot);
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await this.answerOrRun(work, decision.step, context, snapshot, fresh ?? snapshot);
       after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       // A step that sent no action (a wait) has no cancelled action to betray a death: only its last read can.
       if (after !== null && actions.length === 0) death.sample(after);
@@ -243,9 +246,14 @@ export class StepRunner {
     return run;
   }
 
-  /** Runs the step (with its trade hint, `runWithHint`), unless the help offer answers it instead (`village/help-notice.ts`): then nothing runs. */
-  private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot): Promise<SkillResult> {
+  /**
+   * Runs the step (with its trade hint, `runWithHint`), unless a danger warning (`danger-hold.ts`, on the status `now`) or the
+   * help offer (`village/help-notice.ts`) answers it instead: then nothing runs. An emergency's step is never warned.
+   */
+  private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot, now: BotSnapshot): Promise<SkillResult> {
     this.endGive = step.skill === "give_item" && work.objective.handoff === undefined ? this.host.relations?.stepGive(step.player, step.item) : undefined;
+    const warning = work.situation === null ? dangerHold(step, now, this.host.memory.home, this.toldDangers, wallTimeOf(monotonicNow())) : null;
+    if (warning !== null) return { status: "done", detail: warning, told: true, held: true };
     // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
     const notice = await helpNotice(this.host, work, step, snapshot, context);
     if (notice !== null) return { status: "done", detail: notice, told: true };
@@ -478,7 +486,10 @@ export class StepRunner {
     // order's: its own); a build or improve that is done releases it (plan 2026-12-22-house-climb-and-bill Task 1).
     const billed = this.host.neededWork(work).billed;
     if (result.status === "failed" && result.bill !== undefined) for (const { item } of result.bill) billed.add(item);
-    if (result.status === "done" && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
+    // A told answer ran nothing: a build it answered is not built. The release below still runs for one: a fetch told
+    // "already carried" releases its count, and a step the danger warning holds has no target item to release.
+    const answered = result.status === "done" && result.told === true;
+    if (result.status === "done" && !answered && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
     if (result.status === "done" && !this.tradeHintWords.has(result)) releaseWanted(work, decision.step, result);
     if (result.status === "done" && result.built === true) work.built = true;
     record = this.withBagNotes(record, { work, step: decision.step, snapshot, room, position, billed });
@@ -492,8 +503,8 @@ export class StepRunner {
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
     if ((result.status === "done" || result.status === "failed") && result.noFreeCell === true) memory.keepNoFreeCell();
     // A step that only told (`told`: a place, or items already carried) is an answer: it is no step done, no step tried at this stay, no search and no miss.
-    const told = record.outcome === "done" && result.status === "done" && result.told === true;
-    if (told) record = { ...record, told: true };
+    const told = record.outcome === "done" && answered;
+    if (told) record = { ...record, told: true, ...(result.status === "done" && result.held === true && { held: true as const }) };
     if (record.outcome === "done") learnFromStep(memory, result, endedAt, options.log);
     work.steps.push(record);
     // A farm step not done forgets its "asks for a new farm" notice, so the next new farm asked is told again.

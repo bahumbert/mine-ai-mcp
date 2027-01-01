@@ -334,7 +334,7 @@ export type SkillResult =
     readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
     /** `noFreeCell` (as on `failed`): a `store_items` whose chest found no free cell at the home, done by its bed. */
     readonly noFreeCell?: true;
-    readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
+    readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly held?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
     /** For a small home told as lacking its sign: its door, and the detail's words that ask for the sign (false once one hangs). */

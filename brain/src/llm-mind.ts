@@ -221,7 +221,7 @@ export class LlmMind implements Mind {
     return sent;
   }
   private finishDone(input: WorkInput, summary: string): WorkDecision {
-    const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
+    const back = doneAfterPartSendBack(input.steps.findLast((step) => step.held !== true), this.resent(input));
     if (back !== null) throw new SendBack(back, "done-after-part");
     this.sendBackOnce(input, input.errandOwes === undefined ? null : new SendBack(input.errandOwes, "errand-owed"));
     const left = doneWithPartLeftSendBack(input.objective.text, input.partLeft, this.resent(input));

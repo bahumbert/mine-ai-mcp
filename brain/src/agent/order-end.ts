@@ -42,9 +42,9 @@ export function orderCheckDue(host: OrderEndHost, work: Work): boolean {
  * send-back (`doneAfterPartSendBack`): the order may have asked for just that part.
  */
 export function partLeft(work: Work): boolean {
-  if (work.objective.requester === null || work.situation !== null || work.steps.at(-1)?.goesOn !== undefined) return false;
+  if (work.objective.requester === null || work.situation !== null || work.steps.findLast((step) => step.held !== true)?.goesOn !== undefined) return false;
   const asked = work.saidLeft === null ? -1 : work.steps.indexOf(work.saidLeft);
-  return (asked >= 0 && work.steps.slice(asked + 1).every((step) => step.outcome !== "done")) || workGoesOn(work.steps);
+  return (asked >= 0 && work.steps.slice(asked + 1).every((step) => step.outcome !== "done" || step.held === true)) || workGoesOn(work.steps);
 }
 
 /**

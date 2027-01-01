@@ -1688,6 +1688,12 @@ test("a done right after a part that goes on is sent back once, then taken, in e
     assert.equal(action.requests.length, 2);
     assert.match(action.requests[1]?.at(-1)?.content ?? "", /said it goes on \(tile 16,-76\): answer done only if the order asked for just that part/u);
   }
+  // A step held by the danger warning after it ran nothing: the part still goes on.
+  const { action, mind } = scriptedMind();
+  action.reply(forms[0], forms[0]);
+  const held = { step: "go to 100 100", outcome: "done", detail: "not started: at 100 100", told: true, held: true } as const;
+  await mind.next(workInput("level the yard", { steps: [part, held] }), signal);
+  assert.equal(action.requests.length, 2);
 });
 
 // Plan 2026-12-20-goal-met-reads-done Task 5b (b): a step done part way is no step that "just succeeded": sending it again is the way to finish it.

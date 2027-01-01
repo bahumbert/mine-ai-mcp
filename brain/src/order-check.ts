@@ -15,6 +15,6 @@ export const ORDER_CHECK_DETAIL_CHARS = 160;
  * step yet, a step that failed or was interrupted, and one that goes on: there it would invite `done` on a part.
  */
 export function orderCheckLine(objective: Objective, last: StepRecord | undefined, isEvent: boolean): string {
-  if (objective.requester === null || isEvent || last?.outcome !== "done" || last.goesOn !== undefined) return "";
+  if (objective.requester === null || isEvent || last?.outcome !== "done" || last.held === true || last.goesOn !== undefined) return "";
   return `The last step ended done: ${last.step}: ${cut(last.detail, ORDER_CHECK_DETAIL_CHARS)}. The order was: ${JSON.stringify(cut(objective.text, ORDER_CHECK_ORDER_CHARS))}. ${ORDER_CHECK_ASK}`;
 }

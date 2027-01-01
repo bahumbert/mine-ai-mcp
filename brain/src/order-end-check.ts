@@ -40,7 +40,7 @@ const orderCheckSchema = z.object({ finished: z.boolean() });
  * either but is no goal of its own: the goods given end it (`errandOwes`), never the check.
  */
 export function orderCheckRuns(objective: Objective, isEvent: boolean, last: StepRecord | undefined): boolean {
-  if (isEvent || last?.outcome !== "done" || last.goesOn !== undefined || last.unconfirmed === true) return false;
+  if (isEvent || last?.outcome !== "done" || last.held === true || last.goesOn !== undefined || last.unconfirmed === true) return false;
   if (objective.needErrand !== undefined) return false;
   return objective.requester !== null || (last.whole === true && last.partly !== true);
 }
@@ -54,7 +54,7 @@ function stepsShown(steps: readonly StepRecord[]): readonly StepRecord[] {
   return steps.slice(-ORDER_CHECK_STEPS);
 }
 
-const endedDone = (step: StepRecord): boolean => step.outcome === "done" && step.goesOn === undefined;
+const endedDone = (step: StepRecord): boolean => step.outcome === "done" && step.held !== true && step.goesOn === undefined;
 
 /** A later step that ended done without `goesOn` closes an earlier one that went on when both ran the same skill; with no skill on either, the same label does. */
 const closes = (later: StepRecord, earlier: StepRecord): boolean => endedDone(later) && (later.skill !== undefined && earlier.skill !== undefined ? later.skill === earlier.skill : later.step === earlier.step);

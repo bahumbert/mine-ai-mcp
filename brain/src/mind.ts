@@ -263,6 +263,8 @@ export interface StepRecord {
   readonly detail: string;
   /** The step answered instead of acting (`SkillResult` `told`): no rule counts it as done. */
   readonly told?: true;
+  /** The danger warning held the step (`danger-hold.ts`): nothing ran, so an order's end reads past it. */
+  readonly held?: true;
   /** The step is done part way (`SkillResult` `partly`: the action answered `partial`): done, shown as part done, and a stalled repeat of it fails. */
   readonly partly?: true;
   /** The whole bill of a refused build or improve (and its sign): a build is called ready only when all of it is carried. */
