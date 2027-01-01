@@ -19,13 +19,18 @@ export const BURN_AFTER_FIRE_BLOCK_TICKS = 175;
  * the measured 20. A soul fire block is taken the same (its 40-tick contact lit, shorter ones were not run).
  */
 export const FIRE_BLOCK_LIGHTS_AFTER_TICKS = 20;
+/** Health one server tick in lava costs the body, before its burn: contract check `lava-touch-damage`, measured on the real 1.21.4 server (2027-01-01): 4 (`burn.ts` `LAVA_HIT_DAMAGE`). */
+export const LAVA_HIT_DAMAGE = 4;
 
 /** Mirror the source-cell transitions measured by water-extinguishes-burning and the contacts measured by fire-block-burn. */
-export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn): void {
+export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn, hurtLava: (amount: number) => void): void {
   let ticksInFireBlock = 0;
+  let inLavaSource = false;
   server.onTick(() => {
     const block = bot.blockAt(bot.entity.position);
     if (!block) return;
+    const wasInLavaSource = inLavaSource;
+    inLavaSource = false;
     const inFireBlock = tagsOf(block.name, bot.version).includes(FIRE_TAG);
     ticksInFireBlock = inFireBlock ? ticksInFireBlock + 1 : 0;
     if (inFireBlock) {
@@ -33,7 +38,12 @@ export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn)
       return;
     }
     if (!["lava", "water"].includes(block.name) || Number(block.getProperties().level ?? 0) !== 0) return;
-    if (block.name === "lava") burn.igniteFor(BURN_AFTER_LAVA_TICKS);
+    if (block.name === "lava") {
+      inLavaSource = true;
+      // One hit on entry: the measured contact is one tick in lava (`lava-touch-damage`). Repeat hits on a longer stay are not measured.
+      if (!wasInLavaSource) hurtLava(LAVA_HIT_DAMAGE);
+      burn.igniteFor(BURN_AFTER_LAVA_TICKS);
+    }
     else burn.extinguish();
   });
 }

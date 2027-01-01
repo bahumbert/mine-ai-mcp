@@ -12,6 +12,11 @@ export const BURN_AFTER_LAVA_TICKS = 300;
  */
 export const BURN_AFTER_FIRE_TICKS = 177;
 export const BURN_TICKS_PER_HP = 20;
+/**
+ * Health one lava touch costs a body at rest, before its burn: contract check `lava-touch-damage` (Mine Labs 1.21.4, run 2027-01-01,
+ * one lava tick then out: the loss less the `on_fire` hurts, 1 health each, equals 4; the check passed on the real server).
+ */
+export const LAVA_HIT_DAMAGE = 4;
 
 /** What each contact kind owes: the burning ticks after its last contact (a soul fire block is read as fire, `body.ts`). */
 const BURN_AFTER_CONTACT: Readonly<Record<"lava" | "fire", number>> = { lava: BURN_AFTER_LAVA_TICKS, fire: BURN_AFTER_FIRE_TICKS };

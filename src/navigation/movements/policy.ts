@@ -211,6 +211,11 @@ export interface MovementPolicy {
   decideStep(x: number, y: number, z: number, world: WorldView): PolicyDecision;
   /** Optional hazard check for the actual transition, such as a jump through an overhead cloud. */
   decideMovement?(kind: MovementKind, from: BlockPosition, to: BlockPosition): PolicyDecision;
+  /**
+   * Whether a body standing with its feet at (x, y, z) touches lava at rest (`lavaTouchesBody`: lava beside the feet or head cell,
+   * or under a side cell the body can slide into). The search prices the first step into such a stretch (`step-harm.ts`). Absent: nothing is priced.
+   */
+  touchesLava?(x: number, y: number, z: number, world: WorldView): boolean;
   /** Whether the route may place a scaffold in this cell, and at what penalty. */
   decidePlace(x: number, y: number, z: number, world: WorldView): PolicyDecision;
 }

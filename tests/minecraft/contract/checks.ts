@@ -72,6 +72,7 @@ import { findBlocksMatching } from "./checks/find-blocks-matching.ts";
 import { playerHitsSeen, playerHitsSeenPvpOff } from "./checks/player-hits-seen.ts";
 import { lavaBesideHead } from "./checks/lava-beside-head.ts";
 import { lavaOverHole } from "./checks/lava-over-hole.ts";
+import { lavaTouchDamage } from "./checks/lava-touch-damage.ts";
 import { lavaOverPassable } from "./checks/lava-over-passable.ts";
 import { itemPickupAfterDelay } from "./checks/item-pickup-after-delay.ts";
 import { itemTakenByMob } from "./checks/item-taken-by-mob.ts";
@@ -296,6 +297,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   lavaBesideHead,
   lavaOverHole,
   lavaOverPassable,
+  lavaTouchDamage,
   farPlayerPosition,
   whisperEcho,
   heldShooter,

@@ -15,7 +15,7 @@ import { createDarkStepPrice } from "./dark-step-price.js";
  * to save a corner.
  */
 import type { Bot } from "mineflayer";
-import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
+import { lavaSpreadsIntoBody, lavaTouchesBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
 import { farmlandStateIds } from "../../world/farmland.js";
 import { quickestToolTicks, selectHarvestTool } from "./harvest-tool.js";
@@ -180,6 +180,7 @@ export function createMineflayerMovementPolicy(
     hurtingDropNow: () => hurtingDropSnapshot(bot), darkStepPrice: createDarkStepPrice(bot),
     ...(ownRegionEscape !== undefined && { ownRegionEscape }),
     opensOnlyIntoFlowingWater: (x: number, y: number, z: number, world: WorldView) => opensOnlyIntoFlowingWater(world, x, y, z),
+    touchesLava: (x: number, y: number, z: number, world: WorldView) => lavaTouchesBody(world, x, y, z),
     get allowDownward() {
       return readNavigationPolicy(bot).dig_straight_down;
     },

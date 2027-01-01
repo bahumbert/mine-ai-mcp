@@ -454,7 +454,7 @@ test("the step field's fingerprint is part of a search's identity", async () => 
   assert.equal(outcome.failure.reason, "repeated_search");
   // A field that has moved is a different question, not the run going in
   // circles, so the fingerprint has to be in the identity that says so.
-  assert.match(outcome.failure.observation, /\|field:zombie@2,63,0$/);
+  assert.match(outcome.failure.observation, /\|field:zombie@2,63,0\|harm:none$/);
 });
 
 // ── The dark price (plan 2026-12-11-l5-death-trips-a2 Task 2) ────────────────
@@ -573,7 +573,25 @@ test("the dark price's fingerprint is part of a search's identity", async () => 
   assert.equal(outcome.kind, "failed");
   if (outcome.kind !== "failed" || outcome.failure.kind !== "no_progress") throw new Error(`the run ended ${outcome.kind}`);
   assert.equal(outcome.failure.reason, "repeated_search");
-  assert.match(outcome.failure.observation, /\|dark:dark:night\|field:none$/, "the same question at another hour is a new search, not a repeat");
+  assert.match(outcome.failure.observation, /\|dark:dark:night\|field:none\|harm:none$/,"the same question at another hour is a new search, not a repeat");
+});
+
+test("the body's harm margin is part of a search's identity: health above the critical line sets the key", async () => {
+  const policy = createMovementPolicy({
+    allowSprinting: false,
+    hurtingDropNow: () => ({ health: 14, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } }),
+    darkStepPrice: () => ({ costAt: () => 0, fingerprint: "dark:test", heuristicScale: 1, progressScale: 1 }),
+  });
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "harm-identity" });
+  const outcome = await settle(navigator, {
+    goal: exactBlockGoal({ x: 20, y: 63, z: 0 }),
+    policy,
+    onCalculationFailure: () => ({ kind: "continue" }),
+  });
+  assert.equal(outcome.kind, "failed");
+  if (outcome.kind !== "failed" || outcome.failure.kind !== "no_progress") throw new Error(`the run ended ${outcome.kind}`);
+  assert.equal(outcome.failure.reason, "repeated_search");
+  assert.match(outcome.failure.observation, /\|harm:6,0$/, "health 14 over the critical 8 is a margin of 6");
 });
 
 test("each search slice runs as an open section the freeze file names, closed between slices and after the run", async () => {

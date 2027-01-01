@@ -295,7 +295,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities, seatInBed: (entity, cell) => seatOtherPlayer(bot, world, server, entity, cell) });
   const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing, players: otherPlayers });
   attachFakeLavaFlow({ server, world });
-  attachFakeFire(bot, server, combat.burn);
+  attachFakeFire(bot, server, combat.burn, combat.hurtLava);
   attachFakeFindBlocks(bot);
   const breath = attachFakeBreath(bot, { server });
   attachFakeSleep(bot, { server, world, combat });

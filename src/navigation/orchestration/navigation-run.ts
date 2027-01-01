@@ -17,8 +17,9 @@ import {
   type RoutePlan,
 } from "../movements/movement.js";
 import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
+import { bodyHarmOf, lavaStepPriceOf, searchDecideMovement } from "./search-policy.js";
 
-import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
+import type { MovementPolicy } from "../movements/policy.js";
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
@@ -79,9 +80,6 @@ export type { NavigationRunDependencies, RunContext } from "./navigation-run-con
 
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
 const PIN_RELEASE_LIMIT = 3;
-
-const FAILED_EDGE_STEP: PolicyDecision = { kind: "prohibited", reason: "this move failed twice at this place a short while ago" };
-const ALLOWED_MOVEMENT: PolicyDecision = { kind: "allowed" };
 
 export class NavigationRun {
   readonly context: RunContext;
@@ -597,9 +595,10 @@ export class NavigationRun {
   }
   /** Key the resolved goal and root the search uses, including support changes within one feet cell. */
   #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
+    const harm = this.#bodyHarm(this.#policy);
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#drops.fingerprint}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#drops.fingerprint}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}|harm:${harm ? `${harm.margin},${harm.accepted}` : "none"}`;
   }
   /**
    * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
@@ -1063,18 +1062,18 @@ export class NavigationRun {
     const failedEdges = this.context.failedEdges;
     const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
     const guarded = this.request.supportedWalkGuard !== undefined;
+    const priceLava = lavaStepPriceOf(policy, this.#bodyHarm(policy), this.context.world);
     const snapshot = Object.freeze<MovementPolicy>({
       ...base,
       ...(this.#farmland.open && { noLandingOn: new Set<number>() }),
       hurtingDrop: this.#drops.forSearch(),
       ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
-      ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
-        if (guarded && kind !== "walk") return { kind: "prohibited", reason: "The guarded route requires a supported walk." };
-        return failedEdges?.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT);
-      } }),
+      ...((guarded || failedEdges || priceLava) && { decideMovement: searchDecideMovement(policy, guarded, failedEdges, priceLava) }),
     });
     return this.#stepOut.policy(snapshot);
   }
+  /** The body's harm this search weighs (see `bodyHarmOf`); health is read live, so the search identity keys on its margin. */
+  #bodyHarm(policy: MovementPolicy) { return bodyHarmOf(policy, this.request.darkCost !== false && !this.request.escape && this.#relaxedRules.length === 0); }
   /** Set the escape's rules aside for the rest of this run, saying so. */
   #relaxStyleRules(): void {
     this.#relaxedRules = ESCAPE_RELAXED_RULES.filter((rule) => rule !== RELAXED_FALL_DAMAGE);
