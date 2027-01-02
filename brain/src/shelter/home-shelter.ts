@@ -14,7 +14,7 @@ import type { SkillResult } from "../skills.ts";
 import { sameCell } from "../skills/structure-audit.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { isAnswer, nightOf } from "./bed-shelter.ts";
-import { clockOf, endCauseWords } from "./dig-in.ts";
+import { watchEnd } from "./dig-in.ts";
 import { bedRetry, MOB_REFUSAL_CODE, SECOND_TRY, type MobRefusal, type RetryTally } from "./bed-retry.ts";
 import { cellOf, MAX_RESUMES, stopped, timingsOf } from "./flow-basics.ts";
 import { doorwayNeeds, digDoorwayCells, failed, inRoom, NEXT_WALK_OPENS, openDoorway, plainDig, plainStep, resumed, taken, walkTo, breachSteps, type ShutContext } from "./home-doorway.ts";
@@ -118,21 +118,10 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
   onBegun?.(startedByDay && options.minutes !== undefined);
   const now = context.now ?? (() => performance.now());
   const deadline = startedByDay && options.minutes !== undefined ? now() + options.minutes * timingsOf(context).minuteMs : Infinity;
-  const startClock = startedByDay ? undefined : await clockOf(context.runtime);
   // Whether the last end came from the day (not from the request or the minutes): the exit's words say which.
   const exit = { byDay: false };
-  // What ended the shut-in first: the request, or the day or the minutes (the end words say which). A request taken back
-  // no longer counts, so each check that does not end the stay resets it.
-  let endedBy: "request" | "other" | undefined;
-  const originalDayCame = context.dayCame;
-  const shut: ShutContext = { ...context, startedByDay, dayCame: async () => {
-    if (shouldFinish?.() === true) { endedBy ??= "request"; return true; }
-    if (now() >= deadline) { endedBy = "other"; return true; }
-    if (startedByDay) { endedBy = undefined; return false; }
-    exit.byDay = await originalDayCame();
-    endedBy = exit.byDay ? "other" : undefined;
-    return exit.byDay;
-  } };
+  const end = await watchEnd({ ...context, dayCame: async () => (exit.byDay = await context.dayCame()) }, startedByDay, deadline, shouldFinish);
+  const shut: ShutContext = { ...context, startedByDay, dayCame: end.dayCame };
   const act = retryBusy(shut, (tool, input) => context.body.act(tool, input, HOME_WHY, { signal: context.signal }));
   const night: HomeNight = { causes: [], answered: false, unslept: null, slept: false, mobRefusal: null, retries: { sent: 0 }, secondTry: false };
   const result = home.house.hung === true
@@ -140,10 +129,9 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
     : await shutIn(shut, act, layout, night, exit);
   const told = withResumes(tellNight(result, night), night.causes);
   if (told.status !== "done") return told;
-  const endClock = startedByDay ? undefined : await clockOf(context.runtime);
-  if (!startedByDay && context.signal.aborted) return stopped;
   // A request that came first but was followed by the day's end is not the reason: the day's words stand.
-  const words = endCauseWords(startClock, endClock, endedBy === "request" && !exit.byDay);
+  const words = await end.words({ byDay: exit.byDay, slept: night.slept });
+  if (words === null) return stopped;
   return words === "" ? told : { ...told, detail: `${told.detail}${words}` };
 }
 

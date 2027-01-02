@@ -190,6 +190,28 @@ for (const tps of [20, 10]) {
   }
 }
 
+// A night slept through in her own bed: the sleep's words tell it, so the clock's jump to morning adds no skip words.
+for (const tps of [20, 10]) {
+  test(`a night slept in her own bed at ${tps} ticks a second is told once`, async () => {
+    const { clock, installed } = mocked(); using _installed = installed;
+    const r = homeRig({ inventory: carriedBed, clock: { phase: "night", minutesUntilChange: 5, timeOfDay: 13_000, worldAge: 1_000 } });
+    r.bedInRoom();
+    const act = r.context.body.act.bind(r.context.body);
+    let sleeps = 0;
+    r.context.body.act = async (tool, input, reason, options) => {
+      if (tool !== "sleep") return act(tool, input, reason, options);
+      sleeps += 1;
+      // The night passes in the sleep: the time of day jumps to morning. The world age moving only six seconds of ticks (chosen) is (unverified).
+      r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, timeOfDay: 0, worldAge: 1_000 + 6 * tps } };
+      r.dayAt(0);
+      return { status: "succeeded", error: null, code: null, preempted: false, result: { status: "succeeded", sleep: sleepEvidence({}) } };
+    };
+    const result = await run(clock, r, homeShelterFlow(r.context, HOME));
+    assert.equal(said(result), "the day came and my doorway is open; I slept till morning in my bed; resumes: 0");
+    assert.equal(sleeps, 1);
+  });
+}
+
 test("a slept night stopped in the wait: the sleep was sent, and the stop says nothing about a sleep", async () => {
   const { clock, installed } = mocked(); using _installed = installed;
   const r = homeRig();

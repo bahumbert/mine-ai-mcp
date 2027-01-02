@@ -4,7 +4,7 @@ import type { ProtectedArea } from "../runtime-client.ts";
 import { stackOf } from "../testing-foods.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { distanceBetween } from "../skills/positions.ts";
-import { digShelterFlow, endCauseWords, outsideWords, type ShelterHole } from "./dig-in.ts";
+import { digShelterFlow, endCauseWords, outsideWords, watchEnd, type ShelterHole } from "./dig-in.ts";
 import { CREEPER, detailOf, EXACT_CLIMBED, EXACT_KEPT, failed, intercept, minutesRig, openColumn, rig, SURFACE } from "./dig-in-fixtures.test.ts";
 
 test("open columns are entered on supported ground, roofed when possible and exited", async () => {
@@ -1364,10 +1364,40 @@ test("endCauseWords: an ordinary dawn, or a missing clock, world age or time of 
   assert.equal(endCauseWords(start, { ...atDay(500, 1_100), timeOfDay: undefined }, false), "");
 });
 
-/** A night's dig of the open column at x 2, dawn on the third call of the day check; the clock is `start`, then `end` at dawn. */
+test("watchEnd: a request taken back is not the reason but stays asked; the day's end after it has none", async () => {
+  let day = false;
+  let asked = false;
+  const r = rig({ dayCame: async () => day });
+  const end = await watchEnd(r.context, false, Infinity, () => asked);
+  asked = true;
+  assert.equal(await end.dayCame(), true);
+  asked = false;
+  assert.equal(await end.dayCame(), false);
+  assert.equal(await end.words({ byDay: false, slept: false }), "");
+  day = true;
+  assert.equal(await end.dayCame(), true);
+  assert.equal(end.asked(), true);
+  assert.equal(await end.words({ byDay: false, slept: false }), "");
+});
+
+test("watchEnd: a request after a day check that did not end the stay gives the request's words", async () => {
+  let day = false;
+  let asked = false;
+  const r = rig({ dayCame: async () => day });
+  const end = await watchEnd(r.context, false, Infinity, () => asked);
+  day = true;
+  assert.equal(await end.dayCame(), true);
+  day = false;
+  assert.equal(await end.dayCame(), false);
+  asked = true;
+  assert.equal(await end.dayCame(), true);
+  assert.equal(await end.words({ byDay: false, slept: false }), ASKED_WORDS);
+});
+
 /** A clock as the flow reads it; `worldAge` may be absent, the case the tests for a missing world age set up. */
 type DawnClock = { phase: "night" | "day"; minutesUntilChange: number; timeOfDay: number; worldAge?: number };
 
+/** A night's dig of the open column at x 2, dawn on the third call of the day check; the clock is `start`, then `end` at dawn. */
 async function dawnFlow(start: DawnClock | null, end: DawnClock | null) {
   const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
   let checks = 0;
