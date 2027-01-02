@@ -17,7 +17,7 @@ import { handoffStep } from "./handoff-step.ts";
 import { pickOwnObjective } from "./own-objective.ts";
 import { SHELTER_FORM, withStay } from "./situation-options.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
-import { pushAbove, pushHandoff, pushSituation, runStepOver, waitBelowOrdinary } from "./stack.ts";
+import { pushHandoff, pushSituation } from "./stack.ts";
 import { ACCEPT, heldTrade, MIN, tradingRuntime } from "./trade-fixtures.test.ts";
 import { wayOutLine } from "./way-out.ts";
 import { newWork, type StepDecision, type StepRun, type Work } from "./work.ts";
@@ -516,40 +516,6 @@ clocked("a player's order cancels the shelter: the hand-off does not rise above 
     await clock.settle(a.run, 60_000);
     assert.deepEqual(a.h.stack.map((work) => work.objective.requester ?? (work.objective.handoff === undefined ? "own" : "handoff")), ["own", "handoff", "Steve"]);
   } finally { await a.close(); }
-});
-
-/** A trade's give due for the bot's own goal, as a hand-off (`pushHandoff`). */
-const shelterGive = () => newWork({ text: "give Vex 1 dirt", requester: null, purpose: null, handoff: { kind: "give", tradeId: "t1", partner: "Vex", items: [{ item: "dirt", count: 1 }] } });
-
-test("a give due in a shelter, then an order, then a stopped shelter step: the give is next after the order", async () => {
-  const own = newWork({ text: "own goal", requester: null, purpose: null });
-  const stack: Work[] = [own];
-  own.running = { step: { skill: "dig_shelter", minutes: 5 }, controller: new AbortController() };
-  pushHandoff(stack, shelterGive());
-  pushAbove(stack, newWork({ text: "order", requester: "Steve", purpose: null }));
-  own.running = null;
-  await runStepOver(stack, own, async () => ({ result: { status: "stopped" } as const }));
-  stack.pop(); // the order is over: nobody shelters now
-  assert.equal(stack.at(-1)!.objective.text, "give Vex 1 dirt");
-});
-
-test("a give held back for a mob at the way out takes its turn after a stopped step too", async () => {
-  const own = newWork({ text: "own goal", requester: null, purpose: null });
-  const held = shelterGive();
-  const stack: Work[] = [own, held];
-  assert.equal(waitBelowOrdinary(stack, held), true);
-  await runStepOver(stack, own, async () => ({ result: { status: "stopped" } as const }));
-  assert.equal(stack.at(-1), held);
-});
-
-test("a shelter step that throws (a body restart) raises its waiting give as a finished step does", async () => {
-  const own = newWork({ text: "own goal", requester: null, purpose: null });
-  const stack: Work[] = [own];
-  own.running = { step: { skill: "dig_shelter", minutes: 5 }, controller: new AbortController() };
-  pushHandoff(stack, shelterGive());
-  own.running = null;
-  await assert.rejects(runStepOver(stack, own, async () => { throw new Error("BodyDown"); }), /BodyDown/);
-  assert.equal(stack.at(-1)!.objective.text, "give Vex 1 dirt");
 });
 
 for (const dueBefore of [false, true]) {

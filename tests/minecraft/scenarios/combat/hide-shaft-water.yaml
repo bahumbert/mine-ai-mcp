@@ -3,7 +3,7 @@ name: hide-shaft-water
 tags: [regression, reliability]
 description: "A hurt actor with 8 cobblestone, a NoAI bow skeleton 7 blocks east, and still water beside the pit's second cell: the bot is never in water and no hide outcome appears."
 
-# Red on the base: not run (the handover of 2026-12-29 wants it red; no run of it exists). Green with the fix: 3 of 3 at 20 and 3 of 3 at 10 ticks a second (2027-01-01, HEAD dbf5140ec, run scenes-green-hide-20270101-125601): the pit is dug beside the water and the hide ends in it (a hide outcome, or the bot in water).
+# Red on the base (unverified: not run, the handover of 2026-12-29 wants it red and no run of it exists): expected, the pit is dug beside the water and the hide ends in it (a hide outcome, or the bot in water). Green with the fix: 3 of 3 at 20 and 3 of 3 at 10 ticks a second (2027-01-01, HEAD dbf5140ec, run scenes-green-hide-20270101-125601): the scenario passes.
 world:
   type: flat
   time: midnight

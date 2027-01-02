@@ -84,7 +84,7 @@ export function standingFeet(bot: Bot, position: Vec3, standing: StillStanding):
 }
 
 /** The height a wait has read for a recipient over water, out of the stance or in it; null with none read. */
-function readFeetY(standing: StillStanding): number | null {
+export function readFeetY(standing: StillStanding): number | null {
   return standing.feetY ?? standing.awayFeetY ?? null;
 }
 

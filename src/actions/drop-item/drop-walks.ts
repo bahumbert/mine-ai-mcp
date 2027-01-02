@@ -1,7 +1,7 @@
 // The walking and sealing parts of a drop_item request: reaching a player or the pit, leaving the toss, closing the hole.
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 import { customGoal, HORIZONTAL_TICKS_PER_BLOCK, liveBlockReader, stanceBesideEntityGoal, type StanceCondition, type WorldView } from "../../navigation/index.js";
 import { tossFlight } from "./toss-flight.js";
 import type { ActionContext } from "../action.js";
@@ -24,6 +24,7 @@ import {
   RECIPIENT_WAIT_MS,
   type StillStanding,
   standingFeet,
+  readFeetY,
   refusalFeet,
   trackRecipientMoves,
   walkFeet,
@@ -137,6 +138,21 @@ function walkCutOutcome(bot: Bot, name: string, approach: Approach, dependencies
   return stillRecipientOutcome(bot, name, approach.standing, `no cell beside them was reached within ${seconds} s`, true);
 }
 
+/**
+ * The sides the walk up may end on, judged at the height the last wait read over water (the bottom of the bob), not at the
+ * recipient's live height: a walk does not end at the peak of the bob, where the wait then reads `away` (review 2027-01-02,
+ * last-rest finding 1). With no height read yet the condition stands as it is.
+ */
+function atReadHeight(bot: Bot, standing: StillStanding, condition: StanceCondition): StanceCondition {
+  const read = readFeetY(standing);
+  if (read === null) return condition;
+  return {
+    ...condition,
+    targetAt: (target) => walkFeet(bot, new Vec3(target.x, target.y, target.z), standing),
+    revision: `${condition.revision}@${read}`,
+  };
+}
+
 /** Walk to a stance beside the recipient with a route that ends at `deadline`; a route that stops short of one is unreachable. */
 async function walkUpToPlayer(
   bot: Bot,
@@ -158,7 +174,8 @@ async function walkUpToPlayer(
   const route = await dependencies
     .navigate({
       movements: dependencies.createMovements(bot, goesRound ? { allowDigging: false, scaffolding: false } : undefined),
-      goal: stanceBesideEntityGoal({ id: entity.id }, handOverStance, () => (goesRound ? tossSides(bot, name) : clearOfOthers(bot, name))),
+      goal: stanceBesideEntityGoal({ id: entity.id }, handOverStance, () =>
+        atReadHeight(bot, approach.standing, goesRound ? tossSides(bot, name) : clearOfOthers(bot, name))),
       signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline,
     })
     .catch((cause: unknown) => {

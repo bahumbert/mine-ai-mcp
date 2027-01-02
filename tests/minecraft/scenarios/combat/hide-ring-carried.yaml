@@ -7,7 +7,7 @@ description: >-
   the hide rings the actor with the carried andesite (feet and head cells east of the actor turn solid) and digs no
   shaft under the actor. The base digs the shaft, because andesite does not count as a cap block there.
 
-# Red on the base: 1 of 1 at each rate (2026-12-29, run scenes-red-20261229-040529; the run names no cause, its causes line does). Green with the fix: 3 of 3 at each rate on 2026-12-29 (HEAD 19cc76858) and again on 2027-01-01 (HEAD 11adc1541). The hide ends with the cells under the actor dug to air (a shaft), and the east ring stays air.
+# Red on the base: 1 of 1 at each rate (2026-12-29, run scenes-red-20261229-040529); expected (unverified): the hide ends with the cells under the actor dug to air (a shaft), and the east ring stays air. The run names no cause; its causes line, `all pending: ActorL1004 has not reported completion`, does not show a shaft, so no saved run shows that the base fails for the reason the scene is for. Green with the fix: 3 of 3 at each rate on 2026-12-29 (HEAD 19cc76858) and again on 2027-01-01 (HEAD 11adc1541): the scenario passes.
 world:
   type: flat
   time: midnight
