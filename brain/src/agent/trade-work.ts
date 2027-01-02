@@ -6,14 +6,13 @@ import { BodyDown } from "../body-down.ts";
 import { pickPartner, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
 import type { ConversationController } from "../conversation/controller.ts";
 import type { TradeBoard } from "../relations/board.ts";
-import { withMaterialsKept } from "../gathering/materials-kept.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import { personaSkills } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { houseBillItems } from "../building/house-facts.ts";
-import { describeHandoff, handoffKey, type Handoff } from "../relations/handoff.ts";
-import { carriedOf, heldKinds, type OwedItem } from "../relations/items.ts";
+import { handoffKey } from "../relations/handoff.ts";
+import { carriedOf, type OwedItem } from "../relations/items.ts";
 import { NO_STOCK, ownChestWith, withStored, type OwnStock } from "../relations/own-chests.ts";
 import type { OwnWork } from "../relations/own-work.ts";
 import { acquaintance } from "../relations/record.ts";
@@ -32,7 +31,6 @@ import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import { shelterNightOf, type SituationKind } from "./situations.ts";
-import { underSituation } from "./stack.ts";
 import { errandStep } from "./trade-errand.ts";
 import { keepOwedFood } from "./owed-food-keeper.ts";
 import { SET_ASIDE, type Work } from "./work.ts";
@@ -296,45 +294,11 @@ export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
 }
 
 /** The context of a trade's or a talk's walks: with her home records, `runStep` opens her small home's closed doorway first. */
-const walkContext = (host: TradeWorkHost, signal: AbortSignal): SkillContext => ({
+export const walkContext = (host: TradeWorkHost, signal: AbortSignal): SkillContext => ({
   runtime: host.options.runtime, body: host.body, signal, self: host.options.persona.username,
   ownHouses: () => ownHousesOf(host.memory.places, host.memory.home), home: () => host.memory.home,
   ...host.relations?.ledgerFacts(),
 });
-
-/** What a situation finds a hand-off doing, for how it stops it: a give's walk to its partner, else standing. Its words are the hand-off's own. */
-const handoffStandIn = (h: Handoff): Step => (h.kind === "give" ? { skill: "go_to_player", player: h.partner } : WAITING_FOR_ANYONE);
-
-/**
- * The step of a hand-off objective: the routine in relations/handoff.ts, run as a running step, so a night or a hit stops
- * it as any step. Set aside below a situation it is taken up again after it; dropped otherwise, the trade stays due.
- */
-export async function handoffStep(host: TradeWorkHost, work: Work, h: Handoff): Promise<void> {
-  const { runtime } = host.options;
-  const controller = new AbortController();
-  work.step = controller;
-  work.running = { step: handoffStandIn(h), controller, words: describeHandoff(h) };
-  host.own.startOwnWork();
-  host.journalState(describeHandoff(h));
-  let end = { outcome: "dropped", detail: "" };
-  try {
-    // The walk to the partner places no scaffold block a trade owes all of, the handed-over kind included.
-    // Nor what the give must first fetch (from its chest, or made): all of it is owed once it is in the bag.
-    const { inventory } = await runtime.status();
-    const short = h.kind === "give" ? h.items.filter(({ item, count }) => carriedOf(inventory, item) < count).map(({ item }) => item) : [];
-    const held = [...new Set([...heldKinds(host.relations!.trades.owed(), inventory), ...short])];
-    const context = walkContext(host, AbortSignal.any([controller.signal, host.runSignal()]));
-    end = await withMaterialsKept(runtime, held, () => host.relations!.runHandoff(h, context, { finishing: host.runSignal(), keptBelow: () => underSituation(host.stack, work) }));
-  } finally {
-    work.step = null;
-    work.running = null;
-    host.journalState(null);
-    host.own.endOwnWork();
-  }
-  if (end.outcome !== "dropped") host.finish(work, end.outcome === "done" ? "done" : "failed", end.detail);
-  // A wait that a give or a collect set aside stays below it and resumes, as a hand-off under a situation does; any other dropped one leaves the stack.
-  else if (host.stack.includes(work) && !underSituation(host.stack, work) && !(h.kind === "await" && host.stack.at(-1) !== work)) host.stack.splice(host.stack.indexOf(work), 1);
-}
 
 /**
  * The step of a `socialising` objective of its own: the code routine in conversation/socialise.ts (like the night
@@ -461,7 +425,7 @@ function anyoneAsk(host: TradeWorkHost, objective: string, snapshot: BotSnapshot
 /** What an ask to anyone is called where the objective shows it. */
 const ASKING_ANYONE = "ask anyone to trade";
 /** What a night or a hit finds running during it: it stands and waits. Its words are its own, `wait`'s would name a player to move. */
-const WAITING_FOR_ANYONE: Step = { skill: "wait", seconds: ASK_OPEN_MS / 1_000, for: "anyone" };
+export const WAITING_FOR_ANYONE: Step ={ skill: "wait", seconds: ASK_OPEN_MS / 1_000, for: "anyone" };
 
 /** What an ask to anyone runs on; `picked` hears whose yes is taken: that bot's deal is the asker's. */
 function anyoneDeps(host: TradeWorkHost, base: Parameters<RoutineRun>[0], want: readonly string[], bill: readonly string[], picked: (partner: string) => void): AskAnyoneDeps {

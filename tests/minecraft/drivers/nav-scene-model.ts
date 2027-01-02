@@ -3,16 +3,18 @@
  * leg asks the server for), the sky and block light the game gives them (a light level falls by one a cell through
  * non-solid cells; open sky is 15; a torch is 14: `contract-measurements-light-armour-ticks.md`, the light bullet), and the
  * cheapest walk between two cells with and without the price of a dark cell (plan 2026-12-11-l5-death-trips-a2, Task 2:
- * 4 ticks a block, 4 more for a dark cell). It is how a scene is shown to prefer the tunnel before the price and the open
+ * 4 ticks a block; plan 2027-01-01-p5-routes Task 3: 8 more for a covered dark cell, an actor with no gear; 4 more for an open one at night). It is how a scene is shown to prefer the tunnel before the price and the open
  * way after it without a server; the numbers of a real run come from the red runs. Never imported by a driver.
  */
 import type { Scenario } from "mine-labs";
 import { HOSTILE_CONTACT_RANGE } from "../../../src/survival/perception/combat/threats.ts";
 import { isDarkLight, wayTouched, type Box, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
 
-/** Ticks of an ordinary sprinted block (`HORIZONTAL_TICKS_PER_BLOCK`) and of the price of a dark cell. */
+/** Ticks of an ordinary sprinted block (`HORIZONTAL_TICKS_PER_BLOCK`), and the extra price of a dark cell (plan 2027-01-01-p5-routes Task 3):
+ * a covered one (sky 0, block 0) `4 * (1 + weight)`, with the weight of an actor with no gear at full health (1), an open dark one at night 4. */
 const BLOCK_TICKS = 4;
-const DARK_TICKS = 4;
+const COVERED_TICKS = 2 * BLOCK_TICKS;
+const OPEN_DARK_TICKS = BLOCK_TICKS;
 const FLOOR_Y = -61;
 const FEET_Y = -60;
 const MARGIN = 18;
@@ -131,8 +133,12 @@ export function lightOf(model: SceneModel, cell: Point): { sky: number; block: n
 const walkable = (model: SceneModel, x: number, z: number) =>
   solidAt(model, [x, FLOOR_Y, z]) && !solidAt(model, [x, FEET_Y, z]) && !solidAt(model, [x, FEET_Y + 1, z]);
 
-/** The price rule of Task 2: by day no light at all; at night, in the overworld, no block light. */
-const isDark = (model: SceneModel, x: number, z: number) => isDarkLight(lightOf(model, [x, FEET_Y, z]), model.hour);
+/** The extra price of a cell's step (plan 2027-01-01-p5-routes Task 3): covered (`isDarkLight` with sky 0) `COVERED_TICKS`, open dark at night `OPEN_DARK_TICKS`, else 0. */
+function darkTicks(model: SceneModel, x: number, z: number): number {
+  const light = lightOf(model, [x, FEET_Y, z]);
+  if (!isDarkLight(light, model.hour)) return 0;
+  return light.sky === 0 ? COVERED_TICKS : OPEN_DARK_TICKS;
+}
 
 interface Walk { readonly cost: number; readonly cells: readonly (readonly [number, number])[] }
 
@@ -185,7 +191,7 @@ function cheapestWalk(model: SceneModel, start: readonly [number, number], atGoa
       const [nx, nz] = [x + dx, z + dz];
       if (nx < ox || nz < oz || nx >= ox + sx || nz >= oz + sz || !walkable(model, nx, nz) || forbidden(nx, nz)) continue;
       if (dx !== 0 && dz !== 0 && (!walkable(model, x + dx, z) || !walkable(model, x, z + dz))) continue;
-      const step = (dx !== 0 && dz !== 0 ? Math.SQRT2 : 1) * BLOCK_TICKS + (price && isDark(model, nx, nz) ? DARK_TICKS : 0);
+      const step = (dx !== 0 && dz !== 0 ? Math.SQRT2 : 1) * BLOCK_TICKS + (price ? darkTicks(model, nx, nz) : 0);
       if (spent + step < cost[id(nx, nz)]!) { cost[id(nx, nz)] = spent + step; from[id(nx, nz)] = id(x, z); open.push([spent + step, nx, nz]); }
     }
   }

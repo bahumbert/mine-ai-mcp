@@ -1,0 +1,41 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-floating-recipient-3-deep
+tags: [regression]
+description: >-
+  Plan 2026-12-28-fix-water-body, Task 6: the same hand-over as hand-over-floating-recipient, over water 3 deep on the
+  bedrock (y -64): the receiver's bob reaches the floor at its low point. The giver must toss to it and the receiver must
+  end up holding all three logs; the measurement line gives the receiver's count and the toss's rest spot.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  # Back to the flat world's grass floor (y -61) under a clear volume, with no item left from a run before.
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "kill @e[type=item]"
+geometry:
+  # Open water 9 x 9 from x 2: its top at y -61 level with the giver's floor (the grass top); 3 deep over the bedrock.
+  - { fill: { block: water, from: [2, -61, -4], to: [10, -63, 4] } }
+players:
+  - name: Giver
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [2.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3, measure: true }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: hasItem, who: Receiver, item: oak_log, count: 3 }
+    - { kind: completion, who: Giver }
+    - { kind: completion, who: Receiver }

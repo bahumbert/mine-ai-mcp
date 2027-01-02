@@ -19,7 +19,8 @@ import {
   shelterLiquidFailure,
 } from "./shelter-build.js";
 import { enclosedInPlace, marginCells, shelterFeet, shelterIntruder } from "./shelter-cells.js";
-import { constructShelterPass, type MarginPass, sealMarginCells } from "./shelter-construction.js";
+import { type MarginPass, sealMarginCells } from "./shelter-margin.js";
+import { constructShelterPass } from "./shelter-construction.js";
 import { describeShelterRefusal, type ShelterRefusal } from "./shelter-refusal.js";
 
 export { enclosedInPlace } from "./shelter-cells.js";
@@ -31,8 +32,10 @@ interface HideEvidence {
   /** `recovered` or `held` only inside a closed shelter; `failed` when the shelter could not be completed. */
 
   readonly dug: number;
-  /** Blocks placed around the bot: cover toward the threats, and the ring when the ground could not be dug. */
+  /** Blocks placed around the bot: cover toward the threats, the open sides of a pit, and the ring when the ground could not be dug. */
   readonly walled: number;
+  /** The part of `walled` that is the cover toward the shooters (D1); present when more than 0. */
+  readonly covered?: number;
   /** Whether this hide placed the block over the bot's head. */
   readonly capped: boolean;
   /** The bot was already in a closed cell, so nothing was dug or walled. */
@@ -82,7 +85,10 @@ function startShelterBuild(bot: Bot, options: HideOptions): ShelterBuild {
 
 /** The counts of the build as it stands, the part of the result a fatal hide still has (`HideOptions.progress`). */
 function buildProgress(build: ShelterBuild): HideProgress {
-  return { started: true, dug: build.dug, walled: build.walled, capped: build.capped, swings: build.swings, knocks: build.knocks ?? 0 };
+  return {
+    started: true, dug: build.dug, walled: build.walled, capped: build.capped, swings: build.swings, knocks: build.knocks ?? 0,
+    ...(build.covered ? { covered: build.covered } : {}),
+  };
 }
 
 /** The margin pass of a hide that ended before the shell stood: nothing was sealed. */
@@ -104,6 +110,7 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
     ate: build.ate,
     swings: build.swings,
     knocks: build.knocks ?? 0,
+    ...(build.covered ? { covered: build.covered } : {}),
     ...(build.firstPlacementRefusal && { firstPlacementRefusal: build.firstPlacementRefusal }),
     healthAfter: bot.health,
     hungerAfter: bot.food,
@@ -116,8 +123,9 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
  * recovery (a death is not one), no margin. `health` and `hunger` are the body's at the death.
  */
 export function diedHideResult(progress: HideProgress, health: number, hunger: number): HideResult {
-  const { dug, walled, capped, swings, knocks } = progress;
+  const { dug, walled, capped, swings, knocks, covered } = progress;
   return { kind: "failed", error: "The bot died during the hide", recovery: null, dug, walled, capped, swings, knocks,
+    ...(covered ? { covered } : {}),
     enclosed: false, margin: noMargin(), ate: null, healthAfter: health, hungerAfter: hunger };
 }
 
@@ -175,8 +183,9 @@ async function recoverInShelter(build: ShelterBuild): Promise<HideConclusion> {
  * The first playthrough died six times the same way: the evade could not
  * reach safe separation from three or more mobs in open ground, and the pack
  * finished the bot in the seconds after. A hole is what a player does with
- * two hearts left. Head-height blocks go up toward the nearest threats first,
- * as cover for what follows; then the shaft, each dig checked for solid
+ * two hearts left. Before the shaft, each side a visible shooter looks down gets
+ * its feet block, then its head block, as cover for what follows, while one block
+ * stays carried for the lid (`shelter-cover.ts`); then the shaft, each dig checked for solid
  * ground under the next so it never opens into a cave, capped once it has
  * walls; and when the ground will not take a shaft, the ring is finished
  * where the bot stands, with an eave so the cap has something to hold. No

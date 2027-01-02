@@ -3,6 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome, Body } from "../body.ts";
 import type { OwedItem } from "../relations/items.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
+import type { ExitThreat } from "../runtime-exit-threats.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { carriedRoof, cellOf, MAX_RESUMES, stopped, timingsOf, type ShelterTimings } from "./flow-basics.ts";
@@ -20,6 +21,8 @@ export interface ShelterHole {
   readonly z: number;
   readonly depth: number;
   readonly roofed: boolean;
+  /** The dimension it was dug in; a hole saved before the record held it has none (`isInHoleDimension`). */
+  readonly dimension?: string;
 }
 
 export interface ShelterContext {
@@ -43,6 +46,8 @@ export interface ShelterContext {
   readonly onStayed?: () => void;
   /** Called with the hole at each depth the dig reaches, and as it is roofed or left open: once per depth, never a second time. */
   readonly onHole?: (hole: ShelterHole) => void;
+  /** The hole the memory holds for this bot (the caller passes `SkillContext.shelter()`): a dig_shelter that finds her in it whole (`readMyHole`) uses it. */
+  readonly remembered?: ShelterHole | null;
   /** The waits' lengths; a test seam, the constants by default. */
   readonly timings?: Partial<ShelterTimings>;
   /** Monotonic clock for the shelter deadline; injectable for deterministic tests. */
@@ -55,12 +60,6 @@ export interface ShelterContext {
 export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep" | "pick_up_items" | "equip", input: Record<string, unknown>, heldInstead?: () => Promise<boolean>) => Promise<ActOutcome>;
 /** Whether the runtime refused because a reflex still holds the body. */
 export const isBusy = (outcome: ActOutcome) => outcome.status === "refused" && outcome.code === "ACTION_BUSY";
-
-/** A hole dug at `spot`: `depth` cells deep, her feet in the lowest. */
-interface Hole {
-  readonly spot: ShelterSpot;
-  readonly depth: number;
-}
 
 /** The roof of the hole: the carried block chosen, whether the server placed it, and how the final text says it. */
 export interface Roof {
@@ -122,9 +121,49 @@ async function roofHole(context: ShelterContext, act: ShelterAct, spot: ShelterS
   return placed.status === "succeeded" ? { block, placed: true, words: `in a hole roofed with ${block}` } : { ...open("the roof was not placed"), block };
 }
 
+/** A threat at the way out as the model reads it: `creeper 3 blocks`. */
+export function mobWords({ name, distance }: ExitThreat): string {
+  const blocks = Math.round(distance);
+  return `${name} ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+}
+
+/** The step that keeps her in her hole. */
+export const SHELTER_STAY = `To stay: {"skill":"dig_shelter","minutes":<1-15>}.`;
+
+/** The way out's threats in the words a step's detail gives: `creeper 3 blocks from the way out (0 64 0)`, in the order given. */
+export function wayOutWords(threats: readonly ExitThreat[], spot: ShelterSpot): string {
+  return threats.map((threat) => `${mobWords(threat)} from the way out (${spot.x} ${spot.y} ${spot.z})`).join(", ");
+}
+
+/**
+ * Her own look before she opens the roof or walks out of the hole: a hostile mob that would reach the way out keeps the
+ * hole shut (spec 2027-01-01-p5-nights D4). A clear or failed read walks out as before; a stop during the read stops.
+ */
+async function lookAtExit(context: ShelterContext, state: ShelterProgress, roof: Roof, waitedMs: number): Promise<{ readonly roofStill: boolean; readonly result: SkillResult } | null> {
+  const { spot, depth } = state;
+  const position = (await context.runtime.status()).position;
+  if (!isInHole(position, spot)) return null;
+  // A failed read is `[]` in the runtime (it opens as before); a body stop rejects here and the flow stops.
+  const threats = await context.runtime.exitThreats({ x: spot.x, y: spot.y, z: spot.z });
+  if (context.signal.aborted) return { roofStill: roof.placed, result: stopped };
+  if (threats.length === 0) return null;
+  const where = wayOutWords(threats, spot);
+  const stay = `${SHELTER_STAY} To leave: go_to a spot away from it. Or fight it.`;
+  if (roof.placed) {
+    const floor = `${spot.x} ${spot.y - depth} ${spot.z}`;
+    return { roofStill: true, result: { status: "done", keptShut: true, sendAgain: true, detail: `sheltered ${roof.words} at ${floor} for ${Math.round(waitedMs / 60_000)} min; I did not open it: ${where}. ${stay}` } };
+  }
+  // The open roof is as it is: the memory is told so, once for this depth.
+  context.onHole?.({ x: spot.x, y: spot.y, z: spot.z, depth, roofed: false });
+  state.reported = depth;
+  return { roofStill: false, result: { status: "done", keptShut: true, sendAgain: true, detail: `my hole is open above me: ${where}. ${stay}` } };
+}
+
 /** Digs the roof when there is one, walks out; `done` only when the walk succeeded. */
-async function climbOut(context: ShelterContext, act: ShelterAct, hole: Hole, roof: Roof, waitedMs: number): Promise<{ readonly result: SkillResult; readonly roofStill: boolean }> {
-  const { spot, depth } = hole;
+async function climbOut(context: ShelterContext, act: ShelterAct, state: ShelterProgress, roof: Roof, waitedMs: number): Promise<{ readonly result: SkillResult; readonly roofStill: boolean }> {
+  const kept = await lookAtExit(context, state, roof, waitedMs);
+  if (kept !== null) return kept;
+  const { spot, depth } = state;
   const opened = roof.placed ? await act("raw_action", { operation: "dig", x: spot.x, y: spot.y - 1, z: spot.z }) : null;
   const roofStill = opened !== null && opened.status !== "succeeded";
   // Her own plot refuses a route's digs, and the hole may reach its lowest row: the climb asks for it open, so it goes up.

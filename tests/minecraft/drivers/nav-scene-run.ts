@@ -1,15 +1,18 @@
 /**
  * Runs a navigation scene (plan 2026-12-11-l5-death-trips-a2 Task 0): asserts what the scene stands on first (S6: the hour,
  * the Actor's cell, the cells and light under test, the entities a hunt needs), then each leg: blocks the server is asked for,
- * one action, and what the walk did (the cell it ended in, and the way its sampled positions stood in). Every wait counts
- * server ticks and stops at the stalled-clock bound (S1).
+ * one action, and what the walk did (the cell it ended in, the way its sampled positions stood in, and whether it sprinted,
+ * burned or lost health). A scene's health is set first, and a leg may accept the fall the leg before was held at
+ * (plan 2027-01-01-p5-routes). Every wait counts server ticks and stops at the stalled-clock bound (S1).
  */
 import type { ClientCompletion } from "mine-labs/client";
 import { Vec3 } from "vec3";
+import { z } from "zod";
+import { isBurning } from "../../../src/survival/perception/body.ts";
 import { chunkLightAt, lightAt } from "../../../src/world/light.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { answerProblem, callInput, countDarkCells, isDarkLight, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
+import { answerProblem, callInput, countDarkCells, insideBox, isDarkLight, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
 import { createSearchLog, type SearchStart } from "./nav-scene-searches.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -92,13 +95,37 @@ function searchStart(context: ScenarioContext, scene: NavScene): SearchStart {
   };
 }
 
-interface LegOutcome { readonly ok: boolean; readonly detail: Record<string, unknown> }
+interface LegOutcome {
+  readonly ok: boolean;
+  readonly detail: Record<string, unknown>;
+  /** The damage of the fall this leg's walk was held at, for the next leg to accept. */
+  readonly held?: number;
+}
 
-function walkSampler(context: ScenarioContext) {
+/** Each physics tick of a call: where the feet were, and whether the body sprinted in a watched box, burned or lost health. */
+function walkSampler(context: ScenarioContext, noSprintIn: NavLeg["expect"]["noSprintIn"]) {
   const samples: [number, number, number][] = [];
-  const onTick = () => { const { x, y, z } = context.bot.entity.position; samples.push([x, y, z]); };
+  const counts = { sprintTicks: 0, fireTicks: 0, contacts: 0 };
+  let health = context.bot.health;
+  const onTick = () => {
+    const { x, y, z } = context.bot.entity.position;
+    samples.push([x, y, z]);
+    if (context.bot.getControlState("sprint") && noSprintIn.some((box) => insideBox(box, [x, y, z]))) counts.sprintTicks++;
+    if (isBurning(context.bot)) counts.fireTicks++;
+    if (context.bot.health < health) counts.contacts++;
+    health = context.bot.health;
+  };
   context.bot.on("physicsTick", onTick);
-  return { samples, stop: () => context.bot.off("physicsTick", onTick) };
+  return { samples, counts, stop: () => context.bot.off("physicsTick", onTick) };
+}
+
+/** What the watched ticks and the body's health show against the leg's rules. */
+function bodyVerdict(context: ScenarioContext, { expect }: NavLeg, counts: ReturnType<typeof walkSampler>["counts"]): string[] {
+  const wrong: string[] = [];
+  if (expect.health !== undefined && context.bot.health !== expect.health) wrong.push(`health is ${context.bot.health}, wanted ${expect.health}`);
+  if (counts.sprintTicks > 0) wrong.push(`sprinted ${counts.sprintTicks} ticks in a box that must be walked`);
+  if (expect.unburnt && counts.fireTicks > 0) wrong.push(`the body was on fire for ${counts.fireTicks} ticks`);
+  return wrong;
 }
 
 function legVerdict(context: ScenarioContext, scene: NavScene, leg: NavLeg, status: string, summary: string, samples: readonly (readonly number[])[]): string[] {
@@ -124,22 +151,41 @@ function afterProblems(context: ScenarioContext, leg: NavLeg): string[] {
   ];
 }
 
-export async function runLeg(context: ScenarioContext, scene: NavScene, leg: NavLeg): Promise<LegOutcome> {
+/** The held walk's fall as the answer names it (`navigation.heldDrop`), read loosely: only its damage is sent back. */
+const heldAnswerSchema = z.object({ navigation: z.object({ heldDrop: z.object({ damage: z.number() }).optional() }).optional() });
+
+export async function runLeg(context: ScenarioContext, scene: NavScene, leg: NavLeg, held?: number): Promise<LegOutcome> {
+  if (leg.acceptHeld && held === undefined) return { ok: false, detail: { leg: leg.name, precondition: ["the leg before was held at no fall to accept"] } };
   const built = await buildLegBlocks(context, scene, leg);
   if (built.length > 0) return { ok: false, detail: { leg: leg.name, precondition: built } };
-  const sampler = walkSampler(context);
+  const input = { ...callInput(leg), ...(leg.acceptHeld && { accept_fall_damage: held }) };
+  const sampler = walkSampler(context, leg.expect.noSprintIn);
   const searches = createSearchLog(() => searchStart(context, scene));
   const unsubscribe = context.onNavigationEvent?.((event) => searches.observe(event));
   let output: Awaited<ReturnType<ScenarioContext["call"]>>;
-  try { output = await context.call(leg.call.action, callInput(leg)); } finally { sampler.stop(); unsubscribe?.(); }
+  try { output = await context.call(leg.call.action, input); } finally { sampler.stop(); unsubscribe?.(); }
   const settledAfter = leg.expect.solidAfter.length + leg.expect.statesAfter.length > 0
     ? await settled(context, scene.settleTicks, () => afterProblems(context, leg))
     : [];
-  const wrong = [...legVerdict(context, scene, leg, output.result.status, output.summary, sampler.samples), ...settledAfter];
+  const wrong = [...legVerdict(context, scene, leg, output.result.status, output.summary, sampler.samples), ...bodyVerdict(context, leg, sampler.counts), ...settledAfter];
   const touched = wayTouched(sampler.samples, scene.ways);
-  return { ok: wrong.length === 0, detail: { leg: leg.name, status: output.result.status, wrong, touched, searches: searches.records(), sent: callInput(leg),
-    end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), answer: output.summary.slice(0, 300), summary: wrong.length > 0 ? output.summary : undefined, ms: output.durationMs } };
+  return { ok: wrong.length === 0, held: heldAnswerSchema.safeParse(output.result).data?.navigation?.heldDrop?.damage,
+    detail: { leg: leg.name, status: output.result.status, wrong, touched, ...sampler.counts, ticks: sampler.samples.length, health: context.bot.health,
+      searches: searches.records(), sent: input, end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))),
+      answer: output.summary.slice(0, 300), summary: wrong.length > 0 ? output.summary : undefined, ms: output.durationMs } };
 }
+
+/** Have the server damage the Actor down to the scene's health (an op's `/damage`; generic damage passes armour) and wait until it reads it: what is still wrong. */
+export async function setSceneHealth(context: ScenarioContext, scene: NavScene): Promise<string[]> {
+  const wanted = scene.health;
+  if (wanted === undefined) return [];
+  if (context.bot.health > wanted) context.bot.chat(`/damage @s ${context.bot.health - wanted} minecraft:generic`);
+  return settled(context, scene.settleTicks, () => (context.bot.health === wanted ? [] : [`health reads ${context.bot.health}, wanted ${wanted}`]));
+}
+
+/** The trial a scene that does not stand ends with: a stopped clock keeps its own words (S6), anything else is a precondition. */
+const notReady = (problems: readonly string[]): ClientCompletion =>
+  ({ status: "failed", detail: problems[0] === CLOCK_STOPPED ? CLOCK_STOPPED : `PRECONDITION: ${problems.join("; ")}` });
 
 /** Protect the scene's region before the first leg; the problem when the action does not succeed, else null. */
 export async function protectScene(context: ScenarioContext, scene: NavScene): Promise<string | null> {
@@ -153,14 +199,15 @@ export async function protectScene(context: ScenarioContext, scene: NavScene): P
 export async function runNavScene(context: ScenarioContext): Promise<ClientCompletion> {
   const scene = navSceneParams(context);
   const problems = await settled(context, scene.settleTicks, () => problemsOf(context, scene));
-  if (problems[0] === CLOCK_STOPPED) return { status: "failed", detail: CLOCK_STOPPED };
-  if (problems.length > 0) return { status: "failed", detail: `PRECONDITION: ${problems.join("; ")}` };
+  if (problems.length > 0) return notReady(problems);
   const refused = await protectScene(context, scene);
   if (refused) return { status: "failed", detail: refused };
+  const unhurt = await setSceneHealth(context, scene);
+  if (unhurt.length > 0) return notReady(unhurt);
   const dark = scene.darkRun ? darkCells(context, scene.darkRun) : null;
   const outcomes: LegOutcome[] = [];
   for (const leg of scene.legs) {
-    outcomes.push(await runLeg(context, scene, leg));
+    outcomes.push(await runLeg(context, scene, leg, outcomes.at(-1)?.held));
     context.progress(`leg ${leg.name}`);
   }
   const failed = outcomes.some((outcome) => !outcome.ok);

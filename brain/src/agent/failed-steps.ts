@@ -2,22 +2,81 @@
 import { sameDimension } from "../bot-data-sql.ts";
 import { DEATH_AFTER_TRIP_MINUTES, pileDeathsClause } from "../death-danger.ts";
 import type { LastDeath } from "../last-death.ts";
-import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective } from "../mind.ts";
+import { readable } from "../death-watch.ts";
+import { FAILED_STEP_MINUTES, MAX_STEP_FAILURES, MOVED_BLOCKS, type EarlierFailure, type Objective } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { itemsLostAtDeath, PILE_SCAN_RADIUS, recoveryPileOf } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
-import { stepKey, type Step } from "../actions.ts";
+import { SKILL_TRAITS, stepKey, type Step } from "../actions.ts";
 import { bedtimeActive, coordinates, isHomeShutIn, shelterNightOf } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
 /** How many failed steps are kept (live 2026-10-10). */
 const FAILED_STEP_MEMORY = 8;
 
-/** One failure: when it happened, and in which window (null: the clock was unknown). */
-interface Failure { readonly at: number; readonly inWindow: boolean | null }
+/** A death under a step (spec p5-orders D1): the game's message (null: none), where, and the item names carried when the step began. */
+export interface StepDeath { readonly cause: string | null; readonly position: Position; readonly kinds: readonly string[] }
+
+/** One failure: when it happened, in which window (null: the clock was unknown), and the death when it was one. */
+interface Failure { readonly at: number; readonly inWindow: boolean | null; readonly death?: StepDeath }
+
+/** A step as it is kept: the words and state of its latest failure, and its failures. */
+interface KeptStep {
+  readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number;
+  readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null; readonly nightRule: boolean;
+  /** The landings the step's failures said to walk to first, each once. */
+  readonly landings: readonly Position[];
+}
+
+/** What one failure tells of its step. */
+type ToldFailure = Pick<KeptStep, "objective" | "step" | "key" | "detail" | "carried" | "position">;
+
+/** The argument fields that name a step's place (spec p5-orders D1: fields of the step schema, no step names); `home: true` does too. */
+const PLACE_FIELDS = ["x", "x1", "area", "stretch", "zone", "beside", "owner", "to"];
+
+/** Whether a failure of `at` is still remembered at `now`. */
+const recent = (at: number, now: number): boolean => now - at <= FAILED_STEP_MINUTES * 60_000;
+
+/** The deaths under a kept step still remembered, oldest first. */
+function deathsOf({ failures }: KeptStep, now: number): StepDeath[] {
+  return failures.flatMap(({ at, death }) => (death !== undefined && recent(at, now) ? [death] : []));
+}
+
+/** Whether the step of `key` (`stepKey`) says in its own arguments where it goes. */
+function namesPlace(key: string): boolean {
+  const args = JSON.parse(key) as Readonly<Record<string, unknown>>;
+  return args.home === true || PLACE_FIELDS.some((field) => args[field] !== undefined);
+}
+
+/** Whether `named` is none of the landings already `told`. */
+function newLanding(named: Position, told: readonly Position[]): boolean {
+  return !told.some(({ x, y, z }) => x === named.x && y === named.y && z === named.z);
+}
+
+/** Whether the bag holds an item name none of the tries that ended in `deaths` began with. */
+function carriesNewKind(snapshot: BotSnapshot, deaths: readonly StepDeath[]): boolean {
+  const began = new Set(deaths.flatMap(({ kinds }) => kinds));
+  return snapshot.inventory.some(({ name }) => !began.has(name));
+}
+
+/** The deaths as the model is told of them: each game message with how often it came, and the latest place. */
+function summaryOf(deaths: readonly StepDeath[]): NonNullable<EarlierFailure["deaths"]> {
+  const causes = new Map<string | null, number>();
+  for (const { cause } of deaths) causes.set(cause, (causes.get(cause) ?? 0) + 1);
+  return { count: deaths.length, causes: [...causes].map(([cause, count]) => ({ cause, count })), position: deaths[deaths.length - 1]!.position };
+}
+
+/** `kept` cut to {@link FAILED_STEP_MEMORY}: the oldest step without a death goes first, never the last (it just failed). */
+function trimmed(kept: KeptStep[], now: number): KeptStep[] {
+  while (kept.length > FAILED_STEP_MEMORY) {
+    const plain = kept.slice(0, -1).findIndex((step) => deathsOf(step, now).length === 0);
+    kept.splice(Math.max(plain, 0), 1);
+  }
+  return kept;
+}
 
 /**
  * The window a failure is recorded in: `inWindow` (null: unknown), and `nightRule` for a step whose skill answers the night,
@@ -32,6 +91,12 @@ export interface FailureWindow { readonly inWindow: boolean | null; readonly nig
 export function failureWindowOf(snapshot: BotSnapshot | null, nightRule: boolean): boolean | null {
   if (snapshot === null) return null;
   return nightRule ? shelterNightOf(snapshot) : bedtimeActive(snapshot);
+}
+
+/** The window a failure of a `skill` step that ended in `after` counts in. */
+export function stepFailureWindow(skill: Step["skill"], after: BotSnapshot | null): FailureWindow {
+  const nightRule = SKILL_TRAITS[skill].answersNight === true;
+  return { inWindow: failureWindowOf(after, nightRule), nightRule };
 }
 
 /** A held drop is honoured only from within this many blocks of where the walk was held. */
@@ -61,6 +126,8 @@ export interface HeldDropRecord {
   readonly death: string | null;
   readonly damage: number;
   readonly criticalHealth: number;
+  /** A jump over a fall or beside lava that is the only way on (`heldDrop.risk`): taken below the danger line of a certain drop. */
+  readonly risk?: boolean;
 }
 
 /** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
@@ -122,7 +189,7 @@ export function sameRecoveryPile(snapshot: BotSnapshot, a: RecoverStep, b: Recov
 
 export class FailedSteps {
   /** Steps that failed lately, whatever the objective, newest last: shown to the work tier, which refuses a second repeat. */
-  private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null; readonly nightRule: boolean }[] = [];
+  private readonly failedSteps: KeptStep[] = [];
 
   /** The pile trips of the last {@link FAILED_STEP_MINUTES} minutes that ended without the things back, one per trip, newest last, at most 8. */
   private pileTrips: PileTrip[] = [];
@@ -135,19 +202,32 @@ export class FailedSteps {
 
   /** The one held drop told and not yet spent, with when it was told. */
   private heldDrop: (HeldDropRecord & { readonly at: number }) | null = null;
-  /** The step whose next failure counts alone: its record was just held or kept, so the guard lets it be sent once more. */
-  private countsAlone: string | null = null;
+  /**
+   * The step whose next failure counts alone, so the guard lets it be sent once more: its drop record was just held or kept,
+   * or (`landing`) it was told to walk there first, and no failure of it named that landing before.
+   */
+  private countsAlone: { readonly key: string; readonly landing?: Position } | null = null;
 
   /** Keeps what a held walk told, in place of any earlier drop; the failure that told it counts as the step's only one. */
   holdDrop(record: HeldDropRecord): void {
     this.heldDrop = { ...record, at: monotonicNow() };
-    this.countsAlone = record.key;
+    this.countsAlone = { key: record.key };
+  }
+
+  /**
+   * The failure of `key` now being told asks for a walk to `landing` first, then the same step (a jump past one search, or
+   * past a drop that led nowhere): it counts alone when no failure of the step named that landing before. A landing named
+   * again is counted, also after another one in between.
+   */
+  countNewLandingAlone(key: string, landing: Position): void {
+    this.countsAlone = { key, landing };
   }
 
   /**
    * The damage the go_to of `key` to `to` may take now, or undefined. The record is found by the same walk (`sameWalk`),
    * so a go_to with its height left off takes it too; it then takes that go_to's key. A rule that no longer holds (place,
    * dimension, death, requester, health down to the danger line, age) forgets the record; another walk's record is left alone.
+   * A risk record (`risk`) skips the health rule: the jump is sent at any health.
    */
   takeDrop(key: string, to: WalkTo, now: { readonly snapshot: BotSnapshot; readonly requester: string | undefined }): number | undefined {
     this.countsAlone = null;
@@ -158,7 +238,8 @@ export class FailedSteps {
       && sameDimension(held.dimension, snapshot.dimension)
       && (snapshot.lastDeath?.observedAt ?? null) === held.death
       && held.requester === requester
-      && snapshot.health > held.damage + held.criticalHealth
+      // A risk record (a jump over a fall, the only way on) is taken below the line of a certain drop: its damage is the risk taken.
+      && (held.risk === true || snapshot.health > held.damage + held.criticalHealth)
       && monotonicNow() - held.at <= FAILED_STEP_MINUTES * 60_000;
     if (holds) {
       this.heldDrop = held.key === key ? held : { ...held, key };
@@ -170,7 +251,7 @@ export class FailedSteps {
 
   /** The body was taken before the walk of `key` answered: its record stays, and that failure counts alone. */
   keepDrop(key: string): void {
-    if (this.heldDrop?.key === key) this.countsAlone = key;
+    if (this.heldDrop?.key === key) this.countsAlone = { key };
   }
 
   /** The walk of `key` answered: its record is spent. */
@@ -309,18 +390,43 @@ export class FailedSteps {
   /**
    * A failed step, kept {@link FAILED_STEP_MINUTES} minutes (the latest of each step, with when it failed; at most {@link FAILED_STEP_MEMORY}).
    * `window`: the window it failed in (`inWindow` null: unknown; the bed window, or the shelter night when `nightRule`, a step
-   * whose skill answers the night). A failure in the other window starts a fresh count.
+   * whose skill answers the night). A failure in the other window starts a fresh count; a death stays.
    */
   remember(objective: Objective, step: string, key: string, detail: string, carried: string | null, position: Position | null, window: FailureWindow): void {
+    this.keep({ objective, step, key, detail, carried, position }, window);
+  }
+
+  /**
+   * A step a death ended, whatever its outcome (spec p5-orders D1), kept as a failure of it. The caller leaves out
+   * recover_items: one key covers every pile, and each pile has its own rule. The place compared later is the death's: the
+   * bot is elsewhere once it respawned. Returns what the step's record adds to its text, nothing for a first death.
+   */
+  rememberDeath(objective: Objective, step: string, key: string, detail: string, carried: string | null, window: FailureWindow, death: StepDeath): string {
+    const cause = death.cause === null ? "" : readable(death.cause);
+    const kept = this.keep({ objective, step, key, detail, carried, position: death.position }, window, { ...death, cause: cause === "" ? null : cause });
+    const deaths = deathsOf(kept, kept.at).length;
+    return deaths < MAX_STEP_FAILURES ? "" : `; you have died doing this ${deaths} times in the last ${FAILED_STEP_MINUTES} min`;
+  }
+
+  /** One failure joins those of its step, which becomes the latest kept. */
+  private keep(told: ToldFailure, window: FailureWindow, death?: StepDeath): KeptStep {
     const now = monotonicNow();
+    const { key } = told;
     const { inWindow } = window;
-    const nightRule = window.nightRule === true;
-    const before = this.countsAlone === key ? [] : this.failedSteps.find((failure) => failure.key === key)?.failures ?? [];
-    if (this.countsAlone === key) this.countsAlone = null;
-    const kept = this.failedSteps.filter((failure) => failure.key !== key);
-    const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
-    kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
-    this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
+    const previous = this.failedSteps.find((failure) => failure.key === key);
+    const leave = this.countsAlone?.key === key ? this.countsAlone : null;
+    if (leave !== null) this.countsAlone = null;
+    const named = previous?.landings ?? [];
+    const added = leave?.landing !== undefined && newLanding(leave.landing, named) ? leave.landing : null;
+    const alone = leave !== null && (leave.landing === undefined || added !== null);
+    const before = (previous?.failures ?? []).filter((failure) => recent(failure.at, now)
+      && (failure.death !== undefined || (!alone && (failure.inWindow === null || inWindow === null || failure.inWindow === inWindow))));
+    // A death's text does not replace the reason of a failure still counted beside it.
+    const detail = death !== undefined && previous !== undefined && before.some((failure) => failure.death === undefined) ? previous.detail : told.detail;
+    const latest: KeptStep = { ...told, detail, at: now, failures: [...before, { at: now, inWindow, ...(death !== undefined && { death }) }], nightRule: window.nightRule === true, landings: added === null ? named : [...named, added] };
+    const others = this.failedSteps.filter((failure) => failure.key !== key && recent(failure.at, now));
+    this.failedSteps.splice(0, this.failedSteps.length, ...trimmed([...others, latest], now));
+    return latest;
   }
 
   /**
@@ -337,27 +443,35 @@ export class FailedSteps {
     this.failedSteps.splice(0, this.failedSteps.length, ...kept);
   }
 
-  /**
-   * The steps that failed lately for any objective, this one included, most recent first. `count` counts the failures in
-   * the window `snapshot` is in (the bed window; the shelter night for a night-answering step): a failure of the other
-   * window is not counted. `changed`: the inventory or the place in `snapshot` differs from the state after the step's
-   * last failure, or the window differs from the window of that failure (unknown state: not changed).
-   */
+  /** The steps that failed lately for any objective, this one included, most recent first (`earlierFailureOf`). */
   earlier(snapshot: BotSnapshot): EarlierFailure[] {
-    const carried = carriedOf(snapshot);
     const now = monotonicNow();
     return this.failedSteps
-      .filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000)
+      .filter((failure) => recent(failure.at, now))
       .reverse()
-      .map(({ step, key, detail, objective, at, failures, carried: after, position, nightRule }) => {
-        const window = failureWindowOf(snapshot, nightRule);
-        const lastWindow = failures.at(-1)?.inWindow ?? null;
-        return {
-          step, key, detail, objective: objective.text, minutesAgo: Math.max(1, Math.round((now - at) / 60_000)),
-          count: failures.filter((failed) => now - failed.at <= FAILED_STEP_MINUTES * 60_000 && (failed.inWindow === null || failed.inWindow === window)).length,
-          changed: (after !== null && after !== carried) || (position !== null && snapshot.position !== null && Math.hypot(position.x - snapshot.position.x, position.y - snapshot.position.y, position.z - snapshot.position.z) >= MOVED_BLOCKS)
-            || (lastWindow !== null && lastWindow !== window),
-        };
-      });
+      .map((kept) => earlierFailureOf(kept, snapshot, now));
   }
+}
+
+/**
+ * One kept step as `snapshot` sees it. `count` counts the failures in the window `snapshot` is in (the bed window; the
+ * shelter night for a night-answering step), and every death: another failure of the other window is not counted.
+ * `changed`: the inventory or the place differs from the state after the step's last failure, or the window differs from
+ * the window of that failure (unknown state: not changed); for a strict step, a new kind of item is carried.
+ */
+function earlierFailureOf(kept: KeptStep, snapshot: BotSnapshot, now: number): EarlierFailure {
+  const { step, key, detail, objective, at, failures, carried, position, nightRule } = kept;
+  const window = failureWindowOf(snapshot, nightRule);
+  const lastWindow = failures.at(-1)?.inWindow ?? null;
+  const deaths = deathsOf(kept, now);
+  const strict = deaths.length >= MAX_STEP_FAILURES && namesPlace(key);
+  const moved = position !== null && snapshot.position !== null && distanceBetween(position, snapshot.position) >= MOVED_BLOCKS;
+  return {
+    step, key, detail, objective: objective.text, minutesAgo: Math.max(1, Math.round((now - at) / 60_000)),
+    count: failures.filter((failed) => recent(failed.at, now) && (failed.death !== undefined || failed.inWindow === null || failed.inWindow === window)).length,
+    changed: strict ? carriesNewKind(snapshot, deaths)
+      : (carried !== null && carried !== carriedOf(snapshot)) || moved || (lastWindow !== null && lastWindow !== window),
+    ...(deaths.length > 0 && { deaths: summaryOf(deaths) }),
+    ...(strict && { strict: true as const }),
+  };
 }

@@ -8,7 +8,7 @@ import { airSupplyTicks } from "../../world/air-supply.js";
 import { guardedBreak } from "../../world/chest-owner.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
 import { airSupplyPoints, FULL_AIR_POINTS, isInWater } from "../perception/body.js";
-import { routeVerticalControls, swimmingRoof } from "../positioning/swim-escape.js";
+import { breathesByRising, routeVerticalControls, swimmingRoof } from "../positioning/swim-escape.js";
 import type { Budgets } from "../state/budgets.js";
 import { AirRoute } from "../positioning/air-route.js";
 import { SIDES, solid } from "./shelter-cells.js";
@@ -71,10 +71,8 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
       // Respawn can replace the body's metadata. Unknown air cannot retain
       // ownership on the strength of an old oxygenLevel value.
       if (air === null || air >= FULL_AIR_POINTS) break;
-      const roof = isInWater(bot) ? swimmingRoof(bot) : null;
       if (bot.health <= 0) break;
-      route.update(bot, roof !== null);
-      const target = route.target;
+      const { roof, target } = wayToAir(bot, route);
       const horizontal = target ? horizontalControlsToward(bot.entity, target, 0.05) : null;
       for (const control of ["forward", "back", "left", "right"] as const)
         bot.setControlState(control, horizontal?.[control] ?? false);
@@ -113,6 +111,17 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
   }
 
   return surfaced(bot, dug, roofDig);
+}
+
+/**
+ * This tick's roof over the swimming body and the next cell of `route` to other air. Where rising gives air (the eyes
+ * already out included) there is neither: the body rises and breathes where it is, and nothing is dug.
+ */
+function wayToAir(bot: Bot, route: AirRoute): { roof: Roof | null; target: Vec3 | null } {
+  if (isInWater(bot) && breathesByRising(bot)) return { roof: null, target: null };
+  const roof = isInWater(bot) ? swimmingRoof(bot) : null;
+  route.update(bot, roof !== null);
+  return { roof, target: route.target };
 }
 
 /** What a surfacing came to, read from the body as it ends. */

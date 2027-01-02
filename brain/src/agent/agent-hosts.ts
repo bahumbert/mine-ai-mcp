@@ -25,6 +25,7 @@ import { fightsEndedBy, neededWork, topWork } from "./stack.ts";
 import type { StepRunner } from "./step-runner.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import { goalTrade, partners, type TradeWorkHost } from "./trade-work.ts";
+import { wayOutLine } from "./way-out.ts";
 import type { Work } from "./work.ts";
 import type { WorkCalls } from "./work-call.ts";
 
@@ -98,7 +99,8 @@ export function createDecideHost(parts: AgentParts, agent: Pick<DecideStepHost, 
     options: parts.options, stack: parts.stack, memory: parts.memory, relations: parts.relations, failedSteps: parts.failedSteps, villageMove: parts.village, chests: parts.relations?.chests,
     settled: () => situations.settled(), questionOpen: () => situations.questionOpen(), beginCall: () => agent.workCalls.begin(), laterInput: (work, snapshot) => situations.laterInput(work, snapshot),
     runSignal: () => parts.runSignal(), resetModelFailures: () => parts.resetModelFailures(), finish: (work, outcome, detail, ended) => parts.finish(work, outcome, detail, ended),
-    workExtras: agent.workExtras, bodyAwayError: agent.bodyAwayError,
+    workExtras: async (work, snapshot) => ({ ...await agent.workExtras(work, snapshot), wayOut: await wayOutLine(parts.options.runtime, parts.memory, snapshot, work.running) }),
+    bodyAwayError: agent.bodyAwayError,
   };
 }
 
@@ -119,6 +121,7 @@ export function createStepRunnerHost(parts: AgentParts, agent: Pick<StepRunnerHo
     runSignal: () => parts.runSignal(),
     neededWork: (work) => neededWork(parts.stack, work),
     observe: (snapshot) => parts.situations.observe(snapshot),
+    shelterKeptShut: () => parts.situations.shelterKeptShut(),
     village: parts.village, villageMove: parts.village,
   };
 }

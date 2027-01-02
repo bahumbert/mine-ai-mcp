@@ -2,11 +2,11 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { billOfMaterials, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
+import { billOfMaterials, describeMaterials, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
 import { carriedDoor } from "../building/materials.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, styleOrDefault, type HousePlan, type Site } from "../building/plan.ts";
-import { countStarter, fillStarter, groundUnder, holeGroundCells, type StarterFill, unusedItems } from "../building/small-home.ts";
+import { countStarter, fillStarter, groundUnder, holeGroundCells, isOverDoor, type StarterFill, unusedItems, withoutOverDoor } from "../building/small-home.ts";
 import { buildAgain } from "../building/stage-progress.ts";
 import { starterFor, templateOfHouse, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { heldCounts, spareCounter, type OwedItem } from "../relations/items.ts";
@@ -35,6 +35,10 @@ export interface SmallHomePlan extends DoorChoice {
   readonly bill: readonly MaterialCount[];
   /** Cells it rests on were not read (a chunk not loaded, a failed read of a home with parts standing): the plan is not to be built. */
   readonly unread: boolean;
+  /** The cell over the door is all that is left to place. */
+  readonly onlyOverDoor: boolean;
+  /** The cell over the door stays open: no carried block fills it (a home built before the roof covered it). */
+  readonly overDoorLeftOut: boolean;
   /** The status the first plan was made from. */
   readonly snapshot: BotSnapshot;
   /** The refusal of the blocks chosen now ({@link smallHomeShort}); null when they cover the home. */
@@ -57,21 +61,28 @@ interface SmallHomeFill {
   readonly usable: number;
   readonly bill: readonly MaterialCount[];
   readonly unread: boolean;
+  readonly onlyOverDoor: boolean;
+  readonly overDoorLeftOut: boolean;
   readonly snapshot: BotSnapshot;
   readonly choices: KeptChoices;
+}
+
+/** A small home on record as built; `claimed`: its claim sign is written, so it is checked against that sign, not a sign carried. */
+export interface BuiltHome {
+  readonly claimed: boolean;
 }
 
 /**
  * {@link smallHomePlan}, walking to the site first when its cells are not read from where the bot stands: a cell not read
  * is never taken for empty (no shortage told of it, no standing wall dug). A result ends the step.
  */
-export async function smallHomePlanAt(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, again: FirstStepChoices, claimed = false): Promise<SmallHomePlan | SkillResult> {
-  const home = await smallHomePlan(context, template, site, snapshot, standing, claimed);
+export async function smallHomePlanAt(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, again: FirstStepChoices, built?: BuiltHome): Promise<SmallHomePlan | SkillResult> {
+  const home = await smallHomePlan(context, template, site, snapshot, standing, built);
   if (!home.unread || context.signal.aborted) return home;
   const where = siteWhere(template, site, again);
   const walked = await walkToSite(context, template, site, home, again);
   if (walked !== null) return walked;
-  const near = await smallHomePlan(context, template, site, await context.runtime.status(), standing, claimed);
+  const near = await smallHomePlan(context, template, site, await context.runtime.status(), standing, built);
   return near.unread ? { status: "failed", detail: `the blocks of ${where} could not all be read: ${buildAgain(near.plan, again)} tries again` } : near;
 }
 
@@ -96,10 +107,11 @@ export async function walkToSite(context: SkillContext, template: Template, site
  * The plan of the small home of `template` at `site`, from one read. `standing`: parts of it stand (a resume), so its cells
  * are read and a standing block is kept; on a new site only the ground under the door is read, and it stays when a block
  * can stand there. The door is the standing one, else a carried one, else none; the sign only with a door and a sign to
- * hang or a claim already written (`claimed`: its sign stands, so the claim is checked against it, not a sign carried).
+ * hang or a claim already written ({@link BuiltHome}).
+ * `built`: a home on record as built, whose cell over the door is filled only with a block left over (`fillStarter`).
  * `kept` (a later plan of the same home): its door, sign and ground are those the first plan chose, none added.
  */
-async function fillSmallHome(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, claimed: boolean, kept?: KeptChoices): Promise<SmallHomeFill> {
+async function fillSmallHome(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, built: BuiltHome | undefined, kept?: KeptChoices): Promise<SmallHomeFill> {
   const cells = planTemplate(template, site).cells;
   const unused = await unusedItems(context.runtime);
   const carried = spareCarried(snapshot.inventory, context.owed?.() ?? []);
@@ -109,16 +121,19 @@ async function fillSmallHome(context: SkillContext, template: Template, site: Si
   const last = await bedIngredientNames(context.runtime, snapshot);
   // The ground under the walls of a standing home that has a hole there (spec 2026-12-25-vg1-homes T7): floor cells to fill first.
   const holes = kept?.holes ?? (standing && world !== null ? holeGroundCells(cells, world, kindOf, unused) : []);
-  const fill = fillWithGround([...cells, ...holes], site.door, world, carried, kindOf, unused, last);
+  const fill = fillWithGround([...cells, ...holes], site.door, { world, carried, kindOf, unused, last, asBuilt: built !== undefined });
   const spare = snapshot.inventory.filter((stack) => (carried.get(stack.name) ?? 0) > 0);
   const door = kept !== undefined ? kept.door : (standingDoor(world, site.door) ?? carriedDoor(spare, kindOf));
   // A home is signed only with a sign in hand (none is crafted while it is built), or with the claim it has already written.
-  const signed = kept?.signed ?? (door !== undefined && (claimed || spare.some((stack) => stack.families?.includes("sign") === true)));
+  const signed = kept?.signed ?? (door !== undefined && (built?.claimed === true || spare.some((stack) => stack.families?.includes("sign") === true)));
   const materials = { ...fill.summary, ...(door !== undefined && door !== template.palette.door && { door }) };
-  const plan = planTemplate(template, site, materials, {}, [], { blocks: fill.blocks, ground: holes, ...(door === undefined && { door: false }), ...(!signed && { sign: false }) });
-  const bill = billOfMaterials(plan.cells.filter((cell) => world?.blocks.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block));
+  const planned = fill.overDoorLeftOut ? withoutOverDoor(template) : template;
+  const plan = planTemplate(planned, site, materials, {}, [], { blocks: fill.blocks, ground: holes, ...(door === undefined && { door: false }), ...(!signed && { sign: false }) });
+  const toPlace = plan.cells.filter((cell) => world?.blocks.get(areaKey(cell.x, cell.y, cell.z)) !== cell.block);
+  const solid = toPlace.filter((cell) => !isAir({ name: cell.block }));
+  const onlyOverDoor = solid.length === 1 && isOverDoor(solid[0]!, site.door);
   const unread = world === null ? standing : [...world.blocks.values()].some((name) => world.kinds[name]?.known === false);
-  return { plan, short: fill.short, usable: fill.usable, bill, unread, snapshot, choices: { door, signed, holes } };
+  return { plan, short: fill.short, usable: fill.usable, bill: billOfMaterials(toPlace), unread, onlyOverDoor, overDoorLeftOut: fill.overDoorLeftOut, snapshot, choices: { door, signed, holes } };
 }
 
 /**
@@ -126,8 +141,8 @@ async function fillSmallHome(context: SkillContext, template: Template, site: Si
  * plans it again from the bag then (`redoorFor`, the blocks only: a plan with a cell unread is not taken). Its shortage and
  * blocks are those of the plan in force.
  */
-async function smallHomePlan(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, claimed: boolean): Promise<SmallHomePlan> {
-  const first = await fillSmallHome(context, template, site, snapshot, standing, claimed);
+async function smallHomePlan(context: SkillContext, template: Template, site: Site, snapshot: BotSnapshot, standing: boolean, built: BuiltHome | undefined): Promise<SmallHomePlan> {
+  const first = await fillSmallHome(context, template, site, snapshot, standing, built);
   let latest = first;
   return {
     get plan() { return latest.plan; },
@@ -136,12 +151,14 @@ async function smallHomePlan(context: SkillContext, template: Template, site: Si
     get usable() { return latest.usable; },
     get bill() { return latest.bill; },
     get unread() { return latest.unread; },
+    get onlyOverDoor() { return latest.onlyOverDoor; },
+    get overDoorLeftOut() { return latest.overDoorLeftOut; },
     snapshot,
     shortNow: (again) => smallHomeShort(latest, again, placeText(site.door)),
     billNow: () => latest.bill,
     redoorFor: async () => {
       if (context.signal.aborted) return false;
-      const now = await fillSmallHome(context, template, site, await context.runtime.status(), true, claimed, first.choices);
+      const now = await fillSmallHome(context, template, site, await context.runtime.status(), true, built, first.choices);
       if (!now.unread) latest = now;
       return !context.signal.aborted;
     },
@@ -211,9 +228,13 @@ export function builtHouseEnd(plan: HousePlan, complete: string, whose: FirstSte
   return plan.sign === null ? `; it has no sign yet: fetch a sign, ${again}` : complete;
 }
 
-/** The result's note that `end` ({@link builtHouseEnd}) asks for the small home's sign: a sign hung right after the step takes the words back. */
-export function askedForSign(plan: HousePlan, end: string): { readonly noSign?: { readonly door: Position; readonly words: string } } {
-  return plan.template.starter === true && hangsDoor(plan) && plan.sign === null ? { noSign: { door: plan.site.door, words: end } } : {};
+/** A built small home's ending while its cell over the door is open (no carried block closed it): said in place of the build-is-complete words. The step is spelled out with its coordinates, as the door and sign endings spell it (a step without them finds its home only within reach). */
+const overDoorOpen = (plan: HousePlan, whose: FirstStepChoices): string =>
+  `; the cell over its door is open: carry one full block, then ${buildAgain(plan, whose)} again`;
+
+/** The result's note that `end` ({@link builtHouseEnd}) asks for the small home's sign: a sign hung right after the step takes the words back, and `after` (the build-is-complete words, unless the cell over the door is open) ends the step then. */
+export function askedForSign(plan: HousePlan, end: string, after: string = BUILD_COMPLETE): { readonly noSign?: { readonly door: Position; readonly words: string; readonly after: string } } {
+  return plan.template.starter === true && hangsDoor(plan) && plan.sign === null ? { noSign: { door: plan.site.door, words: end, after } } : {};
 }
 
 /** What the bag may spend of each block it holds: what a trade owes or holds is left out. */
@@ -234,17 +255,28 @@ async function standingBlocks(context: SkillContext, cells: readonly WorldCell[]
   }
 }
 
+/** What {@link fillStarter} fills a home's cells from, by its names there. */
+interface FillFrom {
+  readonly world: BlockArea | null;
+  readonly carried: ReadonlyMap<string, number>;
+  readonly kindOf: (name: string) => BlockKind | undefined;
+  readonly unused: ReadonlySet<string>;
+  readonly last: ReadonlySet<string>;
+  readonly asBuilt: boolean;
+}
+
 /**
  * `fillStarter`, but a ground that cannot be kept (sand, a hole, a failed read) takes a carried block like any cell: the
  * floor cell under the door is filled as a cell at the door's level and moved back down. The floor is never a temporary
  * part; the floor cells under a wall (`holeGroundCells`) stay at their level.
  */
-function fillWithGround(cells: readonly WorldCell[], door: Position, world: BlockArea | null, carried: ReadonlyMap<string, number>, kindOf: (name: string) => BlockKind | undefined, unused: ReadonlySet<string>, last: ReadonlySet<string>): StarterFill {
+function fillWithGround(cells: readonly WorldCell[], door: Position, from: FillFrom): StarterFill {
   const ground = areaKey(door.x, door.y - 1, door.z);
-  const fill = fillStarter(cells, world, carried, kindOf, unused, last);
+  const filled = (planned: readonly WorldCell[]) => fillStarter(planned, from.world, from.carried, from.kindOf, from.unused, from.last, from.asBuilt);
+  const fill = filled(cells);
   if (fill.blocks.has(ground)) return fill;
   const underDoor = (cell: WorldCell) => cell.role === "floor" && cell.x === door.x && cell.z === door.z;
-  const lifted = fillStarter(cells.map((cell) => (underDoor(cell) ? { ...cell, y: door.y } : cell)), world, carried, kindOf, unused, last);
+  const lifted = filled(cells.map((cell) => (underDoor(cell) ? { ...cell, y: door.y } : cell)));
   const blocks = new Map(lifted.blocks);
   const taken = blocks.get(areaKey(door.x, door.y, door.z));
   blocks.delete(areaKey(door.x, door.y, door.z));
@@ -313,6 +345,14 @@ function starterForAnother(context: SkillContext, asked: Template, door: Positio
   return template?.id === asked.id ? { place: { ...place, house }, template } : undefined;
 }
 
+/** What the model is told a standing home got from this call. A door that hung before the call and still stands is not what it got: the blocks placed are. */
+function gotByStandingHome(plan: HousePlan, hungBefore: boolean, { bill, onlyOverDoor }: Pick<SmallHomePlan, "bill" | "onlyOverDoor">): string {
+  const door = plan.cells.find((cell) => cell.role === "door");
+  if (door === undefined) return " now has no door";
+  if (!hungBefore || bill.some(({ item }) => item === door.block)) return " now has its door";
+  return onlyOverDoor ? ": the roof over its door is closed now" : `: ${describeMaterials(bill)} placed where it was open`;
+}
+
 /** The house's record as it stands now: the place it is kept under, the home when it is the home, and the claim it has. */
 export function rememberStanding(context: SkillContext, place: HousePlace, plan: HousePlan, house: HousePlace["house"]): void {
   context.remember?.({ name: place.name, detail: houseDetail(plan), ...(place.own === true && { own: true }), house });
@@ -336,7 +376,7 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const whose: FirstStepChoices = another === undefined ? { own: true } : { for: another };
   const again: FirstStepChoices = { ...whose, facing: house.facing };
   const called = another === undefined ? "your small home" : `the ${template.kind} for ${another}`;
-  const home = await smallHomePlanAt(context, template, site, snapshot, true, again, Boolean(house.claim));
+  const home = await smallHomePlanAt(context, template, site, snapshot, true, again, { claimed: Boolean(house.claim) });
   if ("status" in home) return home;
   const short = smallHomeShort(home, again, placeText(site.door));
   if (short !== null) return short;
@@ -349,6 +389,8 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const { plan } = home;
   // Unchanged (spec 2026-12-25-vg1-homes T9): nothing left to place, the door hung before this call and still planned, so the repeat says so.
   const unchanged = home.bill.length === 0 && house.hung === true && hangsDoor(plan);
+  // Read before the build, which places the bill.
+  const got = gotByStandingHome(plan, house.hung === true, home);
   const what = `a ${template.kind}`;
   const spare = plan.cells.filter((cell) => isAir({ name: cell.block })).map(({ x, y, z }) => ({ x, y, z }));
   // The house was checked when it was first built: one pass sends each cell once (the block under a door with both of its calls), with no audit pass again.
@@ -365,10 +407,14 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const claim = await claimHouse(context, { plan, identity: { owner: house.owner, dimension: house.dimension }, what }, house.claim);
   if (claim?.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   if (claim?.claim && JSON.stringify(claim.claim) !== JSON.stringify(house.claim)) rememberStanding(context, place, plan, { ...updated, claim: claim.claim });
-  const complete = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
+  const end = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
+  // The cell over the door is still open: the ending says so where the build-is-complete words would be; `whole` is as before.
+  const open = home.overDoorLeftOut && end === BUILD_COMPLETE;
+  const afterSign = home.overDoorLeftOut ? overDoorOpen(plan, whose) : BUILD_COMPLETE;
+  const complete = open ? afterSign : end;
   const said = `${called} at ${placeText(house.door)}`;
-  if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: `${said} is already finished: nothing was built` };
-  const marks = { ...askedForSign(plan, complete), ...wholeIfComplete(complete) };
+  if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: open ? `${said}: nothing was built${complete}` : `${said} is already finished: nothing was built` };
+  const marks = { ...askedForSign(plan, complete, afterSign), ...wholeIfComplete(end) };
   if (unchanged) return { status: "done", ...marks, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
-  return { status: "done", ...marks, detail: `${said} now has ${hangsDoor(plan) ? "its door" : "no door"}${claimClause(claim, house.owner)}${complete}` };
+  return { status: "done", ...marks, detail: `${said}${got}${claimClause(claim, house.owner)}${complete}` };
 }

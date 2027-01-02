@@ -7,11 +7,14 @@ import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
+import { wayOutPart } from "./agent/way-out.ts";
 import { stayPart } from "./prompt-parts-stay.ts";
+import { latelyPart } from "./prompt-parts-lately.ts";
 import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
+import { coordinates } from "./agent/situations.ts";
 import { conditionLine } from "./condition.ts";
 import { saidName, saidText } from "./said-text.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
@@ -47,8 +50,6 @@ const AREAS_SHOWN = [10, 5, 2];
 /** Others' claims shown per level: the nearest; the brain reads at most 200, nearest first. */
 export const CLAIMS_SHOWN = [6, 3, 1];
 const PAUSED_SHOWN = [Infinity, 2, 1];
-const LATELY_SHOWN = [Infinity, 3, 1];
-const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
 // Level 1 drops the young and breedable clauses (`animalsWithFacts`) and keeps every animal; levels 2 and 3 cut the list.
@@ -280,17 +281,35 @@ function madePart(made: MadeSoFar | null | undefined): PromptPart {
   return { key: "made", maxLevel: 2, render, label: (level) => `made: level ${level}` };
 }
 
-function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
-  const times = failure.count > 1 ? `failed ${failure.count} times, the last ` : "";
-  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now: do not send it)" : "";
-  return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(failure.detail, detailChars)}`;
+/** Whether the step is refused as it stands: failed often enough, and nothing that lifts it has changed. */
+const isRefused = (failure: EarlierFailure): boolean => failure.count >= MAX_STEP_FAILURES && !failure.changed;
+
+/**
+ * What the line says of a step that killed the bot (spec p5-orders D1): the game's messages quoted, the latest place, and
+ * the reason of its other failures when it also had some.
+ */
+function deathWords(deaths: NonNullable<EarlierFailure["deaths"]>, { count, detail, changed }: EarlierFailure): string {
+  const once = deaths.count === 1;
+  const causes = deaths.causes.map(({ cause, count: times }) => `${cause === null ? "no death message" : JSON.stringify(cause)}${once ? "" : ` x${times}`}`).join(", ");
+  const words = `you died doing this ${once ? "once" : `${deaths.count} times`} (${causes}), ${once ? "" : "the last "}at ${coordinates(deaths.position)}`;
+  return count > deaths.count && !changed ? `${words}; it also failed: ${detail}` : words;
 }
 
-/** The failures to show at a level: every refused one, and the latest of the others (the list is most recent first). */
+function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
+  const { count, deaths } = failure;
+  // A line of deaths only counts them in its own words.
+  const times = count > (deaths?.count ?? 1) ? `failed ${count} times, the last ` : "";
+  const lift = failure.strict === true ? "refused now, also after you move: until you carry a new kind of item" : "refused now: do not send it";
+  const refused = isRefused(failure) ? ` (${lift})` : "";
+  const reason = deaths === undefined ? failure.detail : deathWords(deaths, failure);
+  return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(reason, detailChars)}`;
+}
+
+/** The failures to show at a level: every refused one, every death, the latest of the others (the list is most recent first). */
 function failuresShown(failures: readonly EarlierFailure[], level: number): EarlierFailure[] {
   let others = 0;
   return failures.filter((failure) => {
-    if (failure.count >= MAX_STEP_FAILURES) return true;
+    if (isRefused(failure) || failure.deaths !== undefined) return true;
     others += 1;
     return others <= shownAt(FAILURES_NOT_REFUSED_SHOWN, level);
   });
@@ -300,14 +319,16 @@ function failuresShown(failures: readonly EarlierFailure[], level: number): Earl
  * Facts before, not corrections after (ADR-017): what already failed for this objective, and why. Other objectives'
  * failures guard by key (rule 2) but are not shown (live 2026-10-11: Theo's junk-drop hint of his own goal buried an
  * order's materials); nor is one whose cause changed (the inventory or the place differs: "no boat is carried" stayed
- * in a prompt while Vex crafted 13 boats). A refused step stays in front of the model at every level: a hidden refusal
+ * in a prompt while Vex crafted 13 boats). A step that killed the bot is shown in both cases (spec p5-orders D1). A refused step stays in front of the model at every level: a hidden refusal
  * would be a step sent back again and again.
  */
-function failuresPart(failures: readonly EarlierFailure[]): PromptPart {
+function failuresPart(failures: readonly EarlierFailure[], objective: string): PromptPart {
   const render = (level: number): string => {
     if (failures.length === 0) return "";
-    const lines = failuresShown(failures, level).map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
-    return `Steps that failed lately in this objective (the reason says what to do instead):\n${lines.join("\n")}`;
+    const shown = failuresShown(failures, level);
+    const lines = shown.map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
+    const whose = shown.every((failure) => failure.objective === objective) ? " in this objective" : "";
+    return `Steps that failed lately${whose} (the reason says what to do instead):\n${lines.join("\n")}`;
   };
   const label = (level: number) => `failures: ${failuresShown(failures, level).length} of ${failures.length} lines, details cut to ${shownAt(FAILURE_DETAIL_CHARS, level)} characters`;
   return { key: "failures", render, maxLevel: FAILURES_NOT_REFUSED_SHOWN.length - 1, label };
@@ -489,13 +510,13 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input), chestPart(input), leftPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
-    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]), ...wayOutPart(input),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps, input.made?.stepsTaken),
     madePart(input.made),
-    failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
+    failuresPart((input.earlierFailures ?? []).filter((failure) => (failure.objective === objective.text && !failure.changed) || failure.deaths !== undefined), objective.text),
     fixedPart("carried", carriedNote(input), "\n\n"),
   ];
 }
@@ -523,21 +544,11 @@ function hintsPart(input: GoalInput): PromptPart {
   return { key: "hints", render, maxLevel: HINT_LINES_SHOWN.length - 1, label };
 }
 
-function latelyPart(lately: readonly string[]): PromptPart {
-  const render = (level: number): string => {
-    if (lately.length === 0) return "Lately: nothing yet.";
-    const shown = lately.slice(-shownAt(LATELY_SHOWN, level));
-    return `Lately, oldest first:\n${shown.map((line) => `- ${level > 0 ? cut(line, LATELY_LINE_CHARS) : line}`).join("\n")}`;
-  };
-  const label = (level: number) => `lately: last ${Math.min(lately.length, shownAt(LATELY_SHOWN, level))} of ${lately.length}`;
-  return { key: "lately", render, maxLevel: LATELY_SHOWN.length - 1, label };
-}
-
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
     ...situationParts(input.snapshot, "nothing", input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, [], input.combatStance),
-    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]), ...wayOutPart(input),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),

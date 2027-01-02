@@ -17,10 +17,10 @@ import { horizontalControlsToward } from "../steering/local-steering.js";
  */
 import type { Bot } from "mineflayer";
 import { recordCombatResourceReceipt } from "../../runtime/combat-resource-receipts.js";
-import { appendFileSync } from "node:fs";
+import { traceDig } from "./dig-trace.js";
 import { Vec3 } from "vec3";
 import { occupiedCell, placeWithoutLooking, type WorldBlock } from "../../world/placement.js";
-import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
+import { AIR_COAST_TICKS, COAST_TICKS, floorCoastTicks, PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
 import type { EffectFailureCause, EffectHandle, MovementPreparation, NavigationBot, CellResync } from "../bot.js";
 import {
   createMovementController,
@@ -63,22 +63,12 @@ import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
 import { startDigStance } from "./dig-stance.js";
-import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
+import { blockName, CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
 import type { MineflayerBotSurface } from "./bot-surface.js";
+import { breathesUnderWater, observedPlayer } from "./observed-player.js";
 export type { MineflayerBotSurface } from "./bot-surface.js";
 
 export { installNetherVinePhysics } from "./nether-vine-physics.js";
-
-/** Temporary dig timing trace, appended as JSON lines to the file named by MINE_AI_DIG_TRACE. */
-function traceDig(record: Record<string, unknown>): void {
-  const file = process.env.MINE_AI_DIG_TRACE;
-  if (!file) return;
-  try {
-    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`);
-  } catch {
-    // A trace that cannot be written is not a navigation failure.
-  }
-}
 
 /** What an effect that did not happen says. */
 type EffectFailure = { readonly kind: "failed"; readonly observation: string; readonly cause?: EffectFailureCause };
@@ -115,6 +105,8 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
       return bot.food;
     },
     worldAge: () => bot.time?.age ?? null,
+    floorCoastTicks: (feet) => floorCoastTicks(bot, feet),
+    breathesUnderWater: () => breathesUnderWater(bot),
     setControlState: (control, state) => bot.setControlState(control, state),
     holdDigStance: (signal, setControl, stance) => holdDigStance(bot, signal, setControl, liveBlockReader(bot), stance),
     landOnStanceFloor: (stance, signal) => landOnStanceFloor(bot, { stance, read: liveBlockReader(bot) }, signal),
@@ -160,13 +152,6 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
   };
 }
 
-/** The name of a block the surface returned, or null when it returned nothing or something nameless. */
-function blockName(value: unknown): string | null {
-  return typeof value === "object" && value !== null && "name" in value && typeof value.name === "string"
-    ? value.name
-    : null;
-}
-
 export class MineflayerBot implements NavigationBot {
   readonly #controls = new Set<MovementControl>();
   constructor(
@@ -178,6 +163,9 @@ export class MineflayerBot implements NavigationBot {
   ) {}
   worldAge(): number | null {
     return this.bot.worldAge?.() ?? null;
+  }
+  floorCoastTicks(feet: Position3): number {
+    return this.bot.floorCoastTicks?.(feet) ?? COAST_TICKS;
   }
   /** One reading of the bot: where it is and how it stands, the player, every stack, and every entity. */
   observe(): NavigationObservation {
@@ -221,15 +209,7 @@ export class MineflayerBot implements NavigationBot {
           },
         ]),
       ),
-      player: {
-        food: this.bot.food ?? 20,
-        effects: Object.fromEntries(
-          Object.values(entity.effects ?? {}).flatMap((effect) =>
-            typeof effect?.id === "number" ? [[String(effect.id), (effect.amplifier ?? 0) + 1] as const] : [],
-          ),
-        ),
-        aquaAffinity: false,
-      },
+      player: observedPlayer(this.bot),
     };
   }
   #sampledPosition: Position3 | null = null;
@@ -407,11 +387,10 @@ export class MineflayerBot implements NavigationBot {
       const completed = await this.bot.bucketDrop?.(step.to, signal);
       return completed ? { kind: "completed", arrival: step.to } : { kind: "failed", observation: "The planned bucket drop did not confirm landing and water recovery." };
     }
-    if (this.ownsDive() && isSwimWater(this.bot.blockAt({ ...step.to, y: step.to.y + 1 }) as MineflayerBlock | null)) {
-      const support = this.bot.blockAt({ ...step.to, y: step.to.y - 1 }) as MineflayerBlock | null;
-      execution = { ...execution, swimDepth: step.to.y + (support?.boundingBox === "block" ? 0 : 0.2),
-        swimGrounded: support?.boundingBox === "block" };
-    }
+    const floored = (this.bot.blockAt({ ...step.to, y: step.to.y - 1 }) as MineflayerBlock | null)?.boundingBox === "block";
+    // No depth hold on a step up onto a floor: that depth is the ledge's height, the body hangs just under it (2026-12-29).
+    if (!(floored && step.kind === "step_up") && this.ownsDive() && isSwimWater(this.bot.blockAt({ ...step.to, y: step.to.y + 1 }) as MineflayerBlock | null))
+      execution = { ...execution, swimDepth: step.to.y + (floored ? 0 : 0.2), swimGrounded: floored };
     const targetCell = step.to;
     const initialCell = navigationFeet(this.bot.entity.position, this.bot.entity.onGround);
     if (

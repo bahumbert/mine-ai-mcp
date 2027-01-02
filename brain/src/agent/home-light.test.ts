@@ -16,6 +16,8 @@ import { roomBox, roomCells } from "../skills/light-plan.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { AgentMemory, HOME_AREA_READ_MS, HOME_LIGHT_READ_MS } from "./agent-memory.ts";
 import { junkHint, neededItems } from "../inventory-room.ts";
+import { stepSchema } from "../actions.ts";
+import { runStep } from "../skills.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -272,7 +274,7 @@ test("the craft clause when no torch is carried: ready, the missing materials, o
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   for (const [answer, clause] of [
-    [{ status: "ready" }, "get_items torch makes 1 from what you carry"],
+    [{ status: "ready" }, "craft_item torch makes 1 from what you carry"],
     [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }] }, `{"skill":"get_items","items":[{"item":"torch","count":1}]} gets the 1 coal and makes them`],
     [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }, { item: "stick", count: 2 }] }, `{"skill":"get_items","items":[{"item":"torch","count":1}]} gets the 1 coal, 2 stick and makes them`],
     [{ status: "missing_materials", missing: [] }, "you carry no torch"],
@@ -305,7 +307,28 @@ test("torches used up between two reads: the craft clause is worked out at the n
   assert.equal(lights.memory.homeLight()?.craft, "", "a torch is carried: no craft clause");
   await lights.refresh({ inventory: [] });
   assert.equal(lights.reads().interior, 1, "no new read");
-  assert.equal(lights.memory.homeLight()?.craft, "get_items torch makes 1 from what you carry");
+  assert.equal(lights.memory.homeLight()?.craft, "craft_item torch makes 1 from what you carry");
+});
+
+// The ready clause names craft_item: that step makes the torch from the carried coal and stick, spending them, collecting nothing.
+test("the craft clause for a ready torch names craft_item, and that step makes the torch from the carried coal and stick", async () => {
+  const lights = rig([]);
+  lights.runtime.craftingNeeds = craftOf({ status: "ready" });
+  await lights.refresh();
+  const clause = lights.memory.homeLight()?.craft ?? "";
+  const skill = /^(craft_item|get_items) /u.exec(clause)?.[1];
+  assert.equal(skill, "craft_item", clause);
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { torch: { makes: 4, needs: [{ item: "coal", count: 1 }, { item: "stick", count: 1 }] } };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No coal_ore within 64 blocks.";
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "coal", count: 1 }, { name: "stick", count: 1 }] };
+  const result = await runStep(stepSchema.parse({ skill, item: "torch", count: 1 }), { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok((runtime.snapshot.inventory.find((stack) => stack.name === "torch")?.count ?? 0) >= 1, "the step makes at least one torch (the game yields the recipe's multiple; the fake adds the count asked)");
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "coal")?.count ?? 0, 0);
+  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "stick")?.count ?? 0, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 0);
 });
 
 test("the zone read runs the runtime's own methods on the runtime itself, so a lost session it meets is recorded there", async () => {
@@ -391,7 +414,7 @@ test("caringFor gives the light need once the home is read: the inside line, the
   const bare = rig([]);
   bare.runtime.craftingNeeds = craftOf({ status: "ready" });
   const { needs } = await caringFor(caringSource(bare.runtime, bare.memory), bare.runtime.snapshot, 1);
-  assert.equal(needs.find((need) => need.kind === "home_light")?.text, "your home has no light inside: monsters can spawn in it in the dark; get_items torch makes 1 from what you carry", "no torch carried: the craft clause");
+  assert.equal(needs.find((need) => need.kind === "home_light")?.text, "your home has no light inside: monsters can spawn in it in the dark; craft_item torch makes 1 from what you carry", "no torch carried: the craft clause");
 });
 
 test("lightBlockKept: the light block is kept at the home while the raised need shows, at the weight that shows it; not at a low weight, not far from home (plan 2026-12-11-l6-light-at-home-a1 Task 11)", async () => {

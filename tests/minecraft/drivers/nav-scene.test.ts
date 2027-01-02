@@ -12,15 +12,17 @@ import { Vec3 } from "vec3";
 import { navigateInputSchema } from "../../../src/actions/navigate/contract.ts";
 import { HORIZONTAL_TICKS_PER_BLOCK, nearXzGoal } from "../../../src/navigation/goals/index.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { effectiveMeleeDps, itemAttack } from "../../../src/world/combat-data.ts";
+import { exposureOf } from "../../../src/world/gear-exposure.ts";
 import { observation, planningStart } from "../../../src/test-support/navigation.ts";
 import { ZERO_ARENA, arenaActionInput, arenaFrame } from "../arena/frame.ts";
 import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { OPEN_FLOOR_SUPPORTED, type Point, answerProblem, callInput, countDarkCells, navSceneParams, stateProblem, wayTouched, type NavScene } from "./nav-scene.ts";
+import { OPEN_FLOOR_SUPPORTED, type Point, answerProblem, callInput, countDarkCells, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene } from "./nav-scene.ts";
 import { buildSceneModel, lightOf, routeCosts, solidAt } from "./nav-scene-model.ts";
-import { protectScene, runLeg } from "./nav-scene-run.ts";
+import { protectScene, runLeg, runNavScene, setSceneHealth } from "./nav-scene-run.ts";
 
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCENES = {
@@ -28,6 +30,8 @@ const SCENES = {
   "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night", "dark-cost-dark-start": "night",
   "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day", "column-over-pit": "day", "pond-over-cave": "day",
   "house-floor-day": "day", "house-floor-closed-day": "day", "house-chest-day": "day", "chest-through-door": "day", "door-over-pit": "day",
+  "lava-ledge-way-round": "day", "lava-ledge-only-way": "day", "gap-low-health-way-round": "day", "gap-low-health-held": "day",
+  "dark-gear-poor": "day", "dark-gear-good": "day",
 } as const;
 /** The scenario folder of each scene that is not under `navigation/`. */
 const SCENE_FOLDER: Readonly<Record<string, string>> = { "chest-through-door": "store" };
@@ -80,6 +84,8 @@ for (const [name, hour] of Object.entries(SCENES)) {
     assert.deepEqual(lane.params.darkRun && [lane.params.darkRun.from, lane.params.darkRun.to], zero.params.darkRun && [move(zero.params.darkRun.from), move(zero.params.darkRun.to)]);
     assert.deepEqual(Object.values(lane.params.ways).flat().map(({ min, max }) => [min, max]), Object.values(zero.params.ways).flat().map(({ min, max }) => [move(min), move(max)]));
     assert.deepEqual(lane.params.states.map(({ at }) => at), zero.params.states.map(({ at }) => move(at)));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.expect.noSprintIn.map(({ min, max }) => [min, max])),
+      zero.params.legs.map((leg) => leg.expect.noSprintIn.map(({ min, max }) => [move(min), move(max)])));
     assert.deepEqual(lane.params.protect && [lane.params.protect.corner_a, lane.params.protect.corner_b].map(({ x, y, z }) => [x, y, z]),
       zero.params.protect && [zero.params.protect.corner_a, zero.params.protect.corner_b].map(({ x, y, z }) => move([x, y, z])));
     const { settings } = settingsOf(zero.scenario, FRESH_SERVER_GAMERULES);
@@ -133,6 +139,36 @@ for (const [name] of WAY_SCENES) {
       }
       if (params.costs?.[leg.name]) assert.deepEqual(params.costs[leg.name], { before: roundAll(costs.before.byWay), after: roundAll(costs.after.byWay) }, `${name} leg ${index}: the YAML's stated costs are the model's`);
     }
+  });
+}
+
+/** The two dark-gear scenes: the equipment the Actor must wear, the weight the spec gives it (`min(1, exposure)` at full health), and the way it must take. */
+const GEAR_SCENES: readonly [string, Record<string, string> | undefined, Parameters<typeof exposureOf>[0], string][] = [
+  ["dark-gear-poor", undefined, { armor: 0, toughness: 0, meleeDps: effectiveMeleeDps(itemAttack(null, "1.21.4")), bowReady: false, shield: false }, "open"],
+  // Full diamond (20 armour points, 8 toughness), a diamond sword and a shield.
+  ["dark-gear-good",
+    { head: "diamond_helmet", chest: "diamond_chestplate", legs: "diamond_leggings", feet: "diamond_boots", mainhand: "diamond_sword", offhand: "shield" },
+    { armor: 20, toughness: 8, meleeDps: effectiveMeleeDps(itemAttack("diamond_sword", "1.21.4")), bowReady: false, shield: true }, "tunnel"],
+];
+
+for (const [name, equipment, gear, way] of GEAR_SCENES) {
+  test(`${name}: by the model today's price takes the tunnel, the gear's price takes the ${way} way, both by 10 % at least, and the YAML states those costs`, async () => {
+    const { scenario, params } = await sceneOf(name);
+    const [leg] = params.legs;
+    const model = buildSceneModel(scenario, params);
+    const { before } = routeCosts(model, params, leg!);
+    const dark = countDarkCells(params.darkRun!, (cell) => lightOf(model, cell));
+    // The unpriced walk and the dark cells, never the model's own dark price: Task 3 changes that one.
+    const unpriced = before.byWay as { tunnel: number; open: number };
+    const today = { tunnel: unpriced.tunnel + dark * HORIZONTAL_TICKS_PER_BLOCK, open: unpriced.open };
+    const weighted = unpriced.tunnel + dark * HORIZONTAL_TICKS_PER_BLOCK * (1 + exposureOf(gear).exposure);
+    assert.ok(today.open >= today.tunnel * 1.1, `today the open way ${today.open} is not 10 % over the tunnel ${today.tunnel}`);
+    const [cheap, dear] = way === "tunnel" ? [weighted, today.open] : [today.open, weighted];
+    assert.ok(dear >= cheap * 1.1, `weighted: ${way} ${cheap}, the other ${dear}: under 10 % apart`);
+    assert.equal(leg!.expect.way, way);
+    assert.deepEqual(params.costs![leg!.name], { before: roundAll(today), after: roundAll({ tunnel: weighted, open: today.open }) });
+    const player = scenario.players[0]!;
+    assert.deepEqual([player.equipment, player.inventory ?? []], [equipment, []], "the Actor's gear is the one the weight is taken from");
   });
 }
 
@@ -304,6 +340,121 @@ test("a leg's answer is held to the scene's expect.error, and a wrong leg keeps 
   assert.deepEqual(outcome.detail.wrong, ["the answer does not match /\\[NAVIGATION_SLOW\\]/"]);
   assert.equal(outcome.detail.summary, summary);
 });
+
+// Plan 2027-01-01-p5-routes Task 0: the checks the lava and gap scenes add to the shared navigation driver.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a scene's health: the driver has the server damage the Actor down to it and waits until it reads at ${ticksPerSecond} tps; a server that never answers ends bounded`, async () => {
+    for (const answers of [true, false]) {
+      const rig = await legRig("gap-low-health-held", { ticksPerSecond });
+      using _timers = rig.clock.install();
+      const sent: string[] = [];
+      rig.context.bot.chat = (message) => {
+        sent.push(message);
+        if (answers) rig.harness.server.onTick(() => { rig.harness.combat.setHealth(3, 20); });
+      };
+      const age = rig.context.bot.time.age;
+      // The scene settles in 300 ticks: 30 s at 10 tps, and the age comes in jumps of 20.
+      const problems = await rig.clock.settle(setSceneHealth(rig.context, rig.params), 40_000);
+      assert.deepEqual(sent, ["/damage @s 17 minecraft:generic"]);
+      if (answers) assert.deepEqual(problems, []);
+      else {
+        assert.deepEqual(problems, ["health reads 20, wanted 3"]);
+        assert.ok(rig.context.bot.time.age - age >= rig.params.settleTicks, "the wait lasted the scene's settle ticks of server time");
+      }
+      assert.equal(rig.clock.pendingGlobalTimers(), 0);
+    }
+  });
+
+  test(`a server that stops before the Actor's health reads ends the scene on its clock, never as a precondition, at ${ticksPerSecond} tps`, async () => {
+    const rig = await legRig("gap-low-health-held", { ticksPerSecond });
+    using _timers = rig.clock.install();
+    const { x, y, z } = rig.context.bot.entity.position;
+    const feet = [Math.floor(x), Math.floor(y), Math.floor(z)];
+    // A premise the fake's world meets at once, so the run reaches the health wait.
+    const params = { ...(rig.context.scenario.params as object), start: feet, air: [], solid: [] };
+    rig.context.bot.chat = () => { rig.harness.server.stop(); };
+    const completion = await rig.clock.settle(runNavScene({ ...rig.context, scenario: { ...rig.context.scenario, params } }), 40_000);
+    assert.deepEqual(completion, { status: "failed", detail: "the server's clock stood still" });
+    assert.equal(rig.clock.pendingGlobalTimers(), 0);
+  });
+}
+
+const HEALTH_SCENES: readonly [string, string, number, string[]][] = [
+  ["a scene with no health", "open-floor-day", 20, []],
+  ["a body already at the scene's health", "gap-low-health-held", 3, []],
+  ["a body under the scene's health", "gap-low-health-held", 2, ["health reads 2, wanted 3"]],
+];
+
+for (const [what, name, health, wanted] of HEALTH_SCENES) {
+  test(`${what}: the driver damages nothing`, async () => {
+    const rig = await legRig(name);
+    using _timers = rig.clock.install();
+    const sent: string[] = [];
+    rig.context.bot.chat = (message) => { sent.push(message); };
+    rig.harness.combat.setHealth(health, 20);
+    assert.deepEqual(await rig.clock.settle(setSceneHealth(rig.context, rig.params), 40_000), wanted);
+    assert.deepEqual(sent, []);
+  });
+}
+
+test("a leg that accepts the held fall sends the damage the leg before was held at, and fails as a precondition when none was", async () => {
+  const inputs: Record<string, unknown>[] = [];
+  const heldAt = (damage: number): ScenarioContext["call"] => async (action, input) => {
+    inputs.push(input as Record<string, unknown>);
+    return { action, durationMs: 0, result: { status: "failed", error: "held", navigation: { heldDrop: { damage } } } as never, summary: "held" };
+  };
+  const rig = await legRig("gap-low-health-held", { call: heldAt(6) });
+  const [first, second] = rig.params.legs;
+  const held = await runLeg(rig.context, rig.params, first!);
+  assert.equal(held.held, 6);
+  await runLeg(rig.context, rig.params, second!, held.held);
+  assert.equal(inputs[1]!.accept_fall_damage, 6);
+  assert.equal("accept_fall_damage" in inputs[0]!, false, "the leg that is held sends none");
+  const none = await runLeg(rig.context, rig.params, second!, undefined);
+  assert.deepEqual([none.ok, none.detail.precondition], [false, ["the leg before was held at no fall to accept"]]);
+  assert.equal(inputs.length, 2, "no call is sent without a number");
+});
+
+/** A leg of the fake's own spot, judged only by the watched rules: the call moves one physics tick in the state `during` sets. */
+async function watchedLeg(rules: Partial<NavLeg["expect"]>, during: (harness: ReturnType<typeof createFakeBot>) => void) {
+  let harness!: ReturnType<typeof createFakeBot>;
+  const rig = await legRig("open-floor-day", { call: async (action) => {
+    during(harness);
+    harness.bot.emit("physicsTick");
+    return { action, durationMs: 0, result: { status: "succeeded" }, summary: "ok" };
+  } });
+  harness = rig.harness;
+  const expect = { ...rig.leg.expect, endY: undefined, endWithin: undefined, way: undefined, ...rules };
+  return runLeg(rig.context, rig.params, { ...rig.leg, expect });
+}
+/** The fake bot's feet are in 0,64,0. */
+const HERE = { min: [0, 64, 0], max: [0, 64, 0] } as const;
+
+type During = Parameters<typeof watchedLeg>[1];
+const sprint: During = (harness) => { harness.bot.setControlState("sprint", true); };
+const burn: During = (harness) => { harness.combat.burn.igniteFor(100); };
+const hurt: During = (harness) => { harness.combat.setHealth(14, 20); };
+const nothing: During = () => {};
+
+/** Each watched rule on both sides: what happens in the call, what the leg asks, what is wrong, and the ticks that hurt. */
+const WATCHED: readonly [string, Partial<NavLeg["expect"]>, During, string[], number][] = [
+  ["a sprint with the feet in a watched box", { noSprintIn: [HERE] }, sprint, ["sprinted 1 ticks in a box that must be walked"], 0],
+  ["a walk in a watched box", { noSprintIn: [HERE] }, nothing, [], 0],
+  ["a sprint outside the watched box", { noSprintIn: [{ min: [1, 64, 0], max: [3, 64, 0] }] }, sprint, [], 0],
+  ["a burn on a leg that must stay unburnt", { unburnt: true }, burn, ["the body was on fire for 1 ticks"], 0],
+  ["a burn on a leg that does not ask", {}, burn, [], 0],
+  ["no burn on a leg that must stay unburnt", { unburnt: true }, nothing, [], 0],
+  ["a hurt under the health the leg asks", { health: 20 }, hurt, ["health is 14, wanted 20"], 1],
+  ["a hurt down to the health the leg asks", { health: 14 }, hurt, [], 1],
+  ["a walk that keeps the health the leg asks", { health: 20 }, nothing, [], 0],
+];
+
+for (const [what, rules, during, wrong, contacts] of WATCHED) {
+  test(`watched leg, ${what}: ${wrong.length > 0 ? "fails by its rule" : "passes"}`, async () => {
+    const outcome = await watchedLeg(rules, during);
+    assert.deepEqual([outcome.ok, outcome.detail.wrong, outcome.detail.contacts], [wrong.length === 0, wrong, contacts]);
+  });
+}
 
 function roundAll(costs: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(costs).filter(([, cost]) => Number.isFinite(cost)).map(([way, cost]) => [way, Math.round(cost)]));

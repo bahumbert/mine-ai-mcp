@@ -8,7 +8,8 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, onClock, say } from "./agent-fixtures.test.ts";
 import { ACCEPT, chatFromFarAgent, heldTrade, ORDER, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
-import { handoffStep, type TradeWorkHost } from "./trade-work.ts";
+import { handoffStep } from "./handoff-step.ts";
+import type { TradeWorkHost } from "./trade-work.ts";
 import type { Work } from "./work.ts";
 
 /** A step of the agent's run by hand (B1): it starts, its yield lands in the inventory and it ends in one turn, so no look sees the step running. */

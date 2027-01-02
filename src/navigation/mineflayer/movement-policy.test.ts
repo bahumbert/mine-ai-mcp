@@ -33,7 +33,7 @@ test("the hurting admission reads current health, combat danger line and body at
   const { bot } = createFakeBot({ health: 20 });
   const policy = new SurvivalPolicyState(bot);
   const movements = createMovements(bot);
-  assert.deepEqual(movements.hurtingDropNow?.(), { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } });
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 });
   for (const health of [8, 7, 9]) {
     bot.health = health;
     assert.equal(movements.hurtingDropNow?.().budget, health > 8 ? 1 : null);
@@ -42,8 +42,8 @@ test("the hurting admission reads current health, combat danger line and body at
   await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
     changes: { combat: { critical_health: 6 } }, lifetime: { kind: "session" }, reason: "use my current danger line" });
   const attributes = bot.entity as typeof bot.entity & { attributes: Record<string, { value: number; modifiers: [] }> };
-  attributes.attributes = { "generic.safe_fall_distance": { value: 5, modifiers: [] }, "generic.fall_damage_multiplier": { value: 2, modifiers: [] } };
-  assert.deepEqual(movements.hurtingDropNow?.(), { health: 18, criticalHealth: 6, budget: 12, rule: { safe: 5, multiplier: 2 } });
+  attributes.attributes = { "generic.safe_fall_distance": { value: 5, modifiers: [] }, "generic.fall_damage_multiplier": { value: 2, modifiers: [] }, "generic.max_health": { value: 24, modifiers: [] } };
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 18, criticalHealth: 6, budget: 12, rule: { safe: 5, multiplier: 2 }, maxHealth: 24 });
   assert.equal(movements.hurtingDrop, undefined, "production never arms a first search");
 });
 
@@ -583,7 +583,7 @@ test("a drop onto farmland is refused by the production policy, and offered by t
       .generate(
         planningStart({ x: 0, y: 63, z: 0 }, 0),
         { world: drop, policy, player: WELL_FED, protectedFeet: undefined, stepField: null, refusedDrop: undefined },
-        { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+        { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false },
         undefined,
       )
       .toArray()

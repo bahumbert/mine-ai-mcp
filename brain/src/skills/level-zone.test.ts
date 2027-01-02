@@ -317,6 +317,33 @@ test("the dirt a level's holes lack is fetched with its purpose on each progress
   for (const text of fetchLines) assert.ok(text.endsWith(` for filling the holes of ${what}`), `${text} | expected the holes of ${what}`);
 });
 
+/** What a level with no fill named puts in `holes` one-deep holes, carrying these, with `reserved` of them kept for a build. */
+async function fillOfHoles(holes: number, carried: Record<string, number>, reserved: { item: string; count: number }[] = []): Promise<string[]> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: Object.entries(carried).map(([name, count]) => ({ name, count })) };
+  runtime.simulateInventory = true; // The dirt a hole lacks is fetched.
+  for (let hole = 0; hole < holes; hole += 1) runtime.world.set(`${3 + hole},63,4`, "air");
+  const result = await levelZone(contextFor(runtime, { areas: [] }), { minX: 2, maxX: 6, minZ: 2, maxZ: 5 }, 64, "the zone", { below: 1 }, reserved);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  return builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name));
+}
+
+test("with no block named, the fill is the stone carried most when its spare covers every hole and outnumbers the dirt, else dirt", async () => {
+  const cases: readonly { holes: number; carried: Record<string, number>; kept?: number; fill: string }[] = [
+    { holes: 1, carried: { cobbled_deepslate: 20, dirt: 4 }, fill: "cobbled_deepslate" },
+    { holes: 1, carried: { cobblestone: 6, blackstone: 5, dirt: 4 }, fill: "cobblestone" },
+    { holes: 3, carried: { cobbled_deepslate: 3, dirt: 1 }, fill: "cobbled_deepslate" },
+    { holes: 3, carried: { cobbled_deepslate: 2, dirt: 1 }, fill: "dirt" },
+    { holes: 1, carried: { cobbled_deepslate: 4, dirt: 20 }, fill: "dirt" },
+    { holes: 1, carried: { cobbled_deepslate: 4, dirt: 4 }, fill: "dirt" },
+    { holes: 1, carried: { cobbled_deepslate: 20, dirt: 4 }, kept: 20, fill: "dirt" },
+  ];
+  for (const { holes, carried, kept, fill } of cases) {
+    const reserved = kept === undefined ? [] : [{ item: "cobbled_deepslate", count: kept }];
+    assert.deepEqual(await fillOfHoles(holes, carried, reserved), Array<string>(holes).fill(fill), `${holes} holes with ${JSON.stringify(carried)}, ${kept ?? 0} kept`);
+  }
+});
+
 test("level_area lays a one-block floor over a hole, of the block asked for", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "cobblestone", count: 4 }, { name: "dirt", count: 9 }] };

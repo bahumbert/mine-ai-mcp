@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { type FakeBot, createFakeBot } from "../../test-support/fake-bot/index.js";
-import { layeredWorld, loadLavaAtDiagonals, loadNamedBlock } from "../../test-support/layered-world.js";
+import { type FakeBot, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { type LayeredWorldSpec, layeredCells, layeredWorld, loadLavaAtDiagonals, loadNamedBlock } from "../../test-support/layered-world.js";
+import { createNavigateAction } from "../../actions/navigate/navigate.js";
+import { ActionRunner } from "../../session/action-runner.js";
 import { DIRK_CAVE, DIRK_START, SANA_CAVE, SANA_START, dirkItems, dirkPocket, sanaItems, sanaPocket } from "../../test-support/frozen-pockets.js";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { exactBlockGoal } from "../goals/index.js";
-import type { PlannedStep } from "../movements/movement.js";
+import type { EffectHandle } from "../bot.js";
+import { installNativeDigClock } from "../mineflayer/native-dig-clock.js";
+import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import { createMovementPolicy, type MovementPolicy } from "../movements/policy.js";
-import { createMovements } from "../runtime.js";
+import { createMovements, createNavigationRuntime } from "../runtime.js";
 import type { NavigationEvent } from "../telemetry/index.js";
 import type { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition } from "../world/world.js";
@@ -26,7 +30,8 @@ function styledPolicy(bot: FakeBot, override: { digDown: boolean }): MovementPol
 }
 
 async function leavePocket(world: (bot: FakeBot) => MemoryWorld, start: BlockPosition, cave: BlockPosition,
-  options: { digDown?: boolean; escape?: boolean; items?: readonly { name: string; count: number }[]; edit?: (world: MemoryWorld, bot: FakeBot) => void; cancelOn?: string } = {}) {
+  options: { digDown?: boolean; escape?: boolean; items?: readonly { name: string; count: number }[]; edit?: (world: MemoryWorld, bot: FakeBot) => void; cancelOn?: string;
+    dive?: MovementPolicy["dive"]; body?: (world: MemoryWorld, bot: FakeBot) => FakeNavigationBot } = {}) {
   const items = options.items ?? [];
   const carried: Record<string, number> = {};
   for (const { name, count } of items) carried[name] = (carried[name] ?? 0) + count;
@@ -35,7 +40,7 @@ async function leavePocket(world: (bot: FakeBot) => MemoryWorld, start: BlockPos
   const memory = world(bot);
   options.edit?.(memory, bot);
   const events: NavigationEvent[] = [];
-  const fake = new FakeNavigationBot();
+  const fake = options.body?.(memory, bot) ?? new FakeNavigationBot();
   // The run counts the scaffold from the observation: an empty one plans no pillar (the unit pocket escaped where the live one did not).
   fake.current = { ...observation(start.x, start.y, start.z), inventory: new Map(items.map((stack) => [bot.registry.itemsByName[stack.name]!.id, stack.count])) };
   let cancel: (() => void) | undefined;
@@ -43,7 +48,9 @@ async function leavePocket(world: (bot: FakeBot) => MemoryWorld, start: BlockPos
     events.push(event);
     if (event.kind === options.cancelOn) cancel?.();
   }) });
-  const admission = navigator.startRun({ goal: exactBlockGoal(cave), policy: styledPolicy(bot, override), ...(options.escape && { escape: true }) });
+  const styled = styledPolicy(bot, override);
+  const policy: MovementPolicy = options.dive ? Object.freeze({ ...styled, dive: options.dive }) : styled;
+  const admission = navigator.startRun({ goal: exactBlockGoal(cave), policy, ...(options.escape && { escape: true }) });
   if (admission.kind !== "started") throw new Error("busy");
   cancel = () => admission.handle.cancel("died");
   const outcome = await admission.handle.outcome;
@@ -212,6 +219,191 @@ test("a death during the escape stops the run cleanly", async () => {
   assert.equal(run.navigator.active, null);
   assert.deepEqual(run.outcome.evidence.cleanup, { listeners: 0, controls: 0, expectations: 0 });
 });
+
+// ── A flooded hole under a dirt roof (plan 2026-12-28-fix-water-body Task 2, Task 1's geometry) ──────────────
+
+/** The bot's feet are in falling water, its head in flowing water under a dirt roof with falling water on it; bedrock beside. */
+const HOLE_FEET = { x: 0, y: -60, z: 0 } as const;
+const HOLE_ROOF = { x: 0, y: -58, z: 0 } as const;
+const HOLE_EXIT = { x: 3, y: -54, z: 0 } as const;
+/** The hole's cells; `roof` is the letter of the cell over the bot's head: dirt, bedrock (R) or stone (S). */
+function floodedHoleSpec(roof: "D" | "R" | "S"): LayeredWorldSpec {
+  const rock = "RRRRR";
+  return {
+    origin: { x: -1, z: -1 },
+    legend: { R: "bedrock", S: "stone", D: "dirt", F: "water[level=8]", L: "water[level=1]", W: "water" },
+    outside: (y) => (y <= -55 ? "bedrock" : "air"),
+    margin: 2,
+    yRange: { min: -63, max: -50 },
+    layers: {
+      [-60]: [rock, "RFRRR", "RSRRR"],
+      [-59]: [rock, "RLFRR", "RDRRR"],
+      [-58]: [rock, `R${roof}FRR`, rock],
+      [-57]: [rock, "RFFRR", rock],
+      [-56]: [rock, "RFFRR", rock],
+      [-55]: [rock, "RWWRR", rock],
+    },
+  };
+}
+const floodedHole = (bot: FakeBot): MemoryWorld => layeredWorld(bot, floodedHoleSpec("D"));
+
+/**
+ * A body that breaks: the cell turns to air, the server's answer to the dig, and the water over the roof then fills it.
+ * That the roof cell fills with falling water is unverified: Task 1's scene, run by Task 5, is the proof.
+ */
+class FloodingDigBot extends FakeNavigationBot {
+  readonly breaks: BlockPosition[] = [];
+  constructor(readonly world: MemoryWorld, readonly bot: FakeBot) {
+    super();
+  }
+  override startEffect(operation: Exclude<PlannedOperation, { kind: "move" }>): EffectHandle {
+    if (operation.kind !== "break") return super.startEffect(operation);
+    this.breaks.push(operation.position);
+    loadNamedBlock(this.world, this.bot, operation.position, "air");
+    loadNamedBlock(this.world, this.bot, operation.position, "water[level=8]");
+    this.current = { ...this.current, worldRevision: this.current.worldRevision + 1 };
+    return { issued: true, completion: Promise.resolve({ kind: "accepted" }), cancel: () => undefined };
+  }
+}
+
+test("a flooded hole under a dirt roof: the run breaks the roof once, arrives though water fills the cell, and says the flowing-water rule was set aside", async () => {
+  let body: FloodingDigBot | undefined;
+  const run = await leavePocket(floodedHole, HOLE_FEET, HOLE_EXIT, {
+    dive: { origin: HOLE_FEET, airTicks: 300 },
+    body: (world, bot) => (body = new FloodingDigBot(world, bot)),
+  });
+  assert.equal(run.outcome.kind, "completed", `${kinds(run.events).join(" ")} ${JSON.stringify(run.outcome)}`);
+  assert.deepEqual(body!.breaks, [HOLE_ROOF]);
+  assert.deepEqual(run.outcome.evidence.escapeRelaxed, ["dig_next_to_flowing_water"]);
+});
+
+test("a walk from the dug hole, the roof cell full of water, climbs out without an escape", async () => {
+  const run = await leavePocket(floodedHole, HOLE_FEET, HOLE_EXIT, {
+    dive: { origin: HOLE_FEET, airTicks: 300 },
+    edit: (world, bot) => loadNamedBlock(world, bot, HOLE_ROOF, "water[level=8]"),
+  });
+  assert.equal(run.outcome.kind, "completed", `${kinds(run.events).join(" ")} ${JSON.stringify(run.outcome)}`);
+  assert.deepEqual(run.outcome.evidence.escapeRelaxed, []);
+});
+
+// The roof left no way out: bedrock, or stone, whose 750 ticks by hand under water outlast a breath.
+for (const roof of ["R", "S"] as const) for (const ticksPerSecond of [20, 10]) {
+  test(`in a flooded hole under a ${roof === "R" ? "bedrock" : "stone"} roof, navigate ends failed, leaves the roof, hands the body back and takes the next action (${ticksPerSecond} tps)`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = createFakeBot({ clock, groundY: null, position: new Vec3(HOLE_FEET.x + 0.5, HOLE_FEET.y, HOLE_FEET.z + 0.5),
+      cells: layeredCells(floodedHoleSpec(roof)), server: { ticksPerSecond } });
+    // Stopgap until the shared fake sets `isInWater` from the cells without physics.
+    Object.assign(bot.entity, { isInWater: true });
+    await using navigation = createNavigationRuntime(bot);
+    const action = createNavigateAction(bot, navigation);
+    const out = await clock.settle(new ActionRunner().run(action, { ...HOLE_EXIT, range: 0, dig: true }), 120_000, 1_000);
+    assert.equal(out.result.status, "failed", JSON.stringify(out.result));
+    assert.match("error" in out.result ? out.result.error : "", /no path found.*shut in at the start/);
+    assert.equal(navigation.active, false);
+    assert.deepEqual(Object.values(bot.controlState).filter(Boolean), [], "the body is handed back with no control held");
+    const next = await clock.settle(new ActionRunner().run(action, { ...HOLE_FEET, range: 0 }), 20_000, 1_000);
+    assert.equal(next.result.status, "succeeded", JSON.stringify(next.result));
+    assert.equal(bot.blockAt(new Vec3(HOLE_ROOF.x, HOLE_ROOF.y, HOLE_ROOF.z))?.name, roof === "R" ? "bedrock" : "stone", "the roof stays");
+  });
+}
+
+/**
+ * The same hole walked by the engine's own physics. The walk holds its depth under water (a dive), and the way out is a
+ * step up onto the ledge beside the head: red run of 2026-12-29, the body hung just under it until the air ran short.
+ * The bound is client physics ticks, which run 20 a second whatever the server's rate: the step measured 60 ticks at
+ * 20 and at 10 tps (min = max, 15 runs each, 2026-12-29), times 2. The hung body took 300 and 440.
+ */
+const LEDGE_STEP_TICK_BOUND = 120;
+/** The dry cell beside the top of the column: reached only over the ledge, with no walk on land after it. */
+const HOLE_BANK = { x: 1, y: -54, z: -1 } as const;
+/**
+ * Still source water over a stone floor, with a ledge one block up from x 1 and a dirt block, stone on it, to dig at
+ * x 2. No current presses a body down onto the ledge: the step up can end afloat above it.
+ */
+const POOL_LEDGE = { x: 1, y: 61, z: 0 } as const;
+const POOL_DIRT = { x: 2, y: 61, z: 0 } as const;
+function stillPoolCells(target = "dirt"): Record<string, string> {
+  const cells: Record<string, string> = {};
+  for (let x = -3; x <= 7; x += 1) for (let z = -2; z <= 2; z += 1) for (let y = 55; y <= 72; y += 1) {
+    const wall = x === -3 || x === 7 || Math.abs(z) === 2;
+    // Water to y 63: shallow enough that a fresh dive, the dig and the way back fit one breath.
+    let name = y > 66 || (!wall && y > 63) ? "air" : "water";
+    if (wall && y <= 66) name = "bedrock";
+    if (y <= 59 || (y === 60 && x >= 1) || (x === 2 && y === 62 && z === 0)) name = "stone";
+    if (x === POOL_DIRT.x && y === POOL_DIRT.y && z === POOL_DIRT.z) name = target;
+    cells[`${x},${y},${z}`] = name;
+  }
+  return cells;
+}
+
+/** A step up onto the pool ledge with an empty bag, then a dig of the block beside it: the body lands afloat first, so the dig is priced on the floor. */
+async function digAtPoolLedge(ticksPerSecond: number, target = "dirt"):
+  Promise<{ readonly status: string; readonly grounded: boolean } | null> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, groundY: null, position: new Vec3(0.5, 60, 0.5), cells: stillPoolCells(target),
+    carried: {}, server: { ticksPerSecond }, simulatePhysics: true });
+  installNativeDigClock(bot);
+  await clock.advance(2_000); // the server reports the air
+  await using navigation = createNavigationRuntime(bot);
+  let dig: { readonly status: string; readonly grounded: boolean } | null = null;
+  const out = await clock.settle(navigation.navigate({ goal: exactBlockGoal(POOL_LEDGE), movements: createMovements(bot),
+    onArrival: async ({ signal }) => {
+      const dug = await navigation.breakBlockInPlace({ movements: createMovements(bot), position: POOL_DIRT, signal });
+      dig = { status: dug.status === "failed" ? dug.reason : dug.status, grounded: bot.entity.onGround };
+      return { kind: "completed" };
+    } }), 60_000, 1_000);
+  assert.equal(out.status, "completed", JSON.stringify(out));
+  return dig;
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`in a flooded hole the walk climbs onto the ledge after the roof dig without stopping to breathe (${ticksPerSecond} tps)`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot, server, world } = createFakeBot({ clock, groundY: null, position: new Vec3(HOLE_FEET.x + 0.5, HOLE_FEET.y, HOLE_FEET.z + 0.5),
+      cells: layeredCells(floodedHoleSpec("D")), server: { ticksPerSecond }, simulatePhysics: true });
+    installNativeDigClock(bot);
+    // Stopgap: the shared fake moves no water. Water falls into the dug roof cell 5 server ticks on, as the column above
+    // does in vanilla (flow delay 5, unverified); waits for a contract check of water flowing into a dug cell.
+    bot.on("diggingCompleted", (block) => {
+      let left = 5;
+      const stop = server.onTick(() => {
+        left -= 1;
+        if (left > 0) return;
+        stop();
+        world.setCell(block.position, { name: "water", properties: { level: 8 } });
+      });
+    });
+    await using navigation = createNavigationRuntime(bot);
+    let physicsTicks = 0;
+    bot.on("physicsTick", () => { physicsTicks += 1; });
+    let dugAtTick: number | null = null;
+    let climbedAtTick: number | null = null;
+    const breathStops: string[] = [];
+    bot.on("diggingCompleted", () => { dugAtTick = physicsTicks; });
+    navigation.onEvent((event) => {
+      if (event.kind === "step_completed" && event.movement === "step_up") climbedAtTick ??= physicsTicks;
+      if (event.kind === "dive" && event.state === "breathing") breathStops.push(event.state);
+    });
+    const out = await clock.settle(new ActionRunner().run(createNavigateAction(bot, navigation), { ...HOLE_BANK, range: 0, dig: true }), 120_000, 1_000);
+    assert.ok(dugAtTick !== null && climbedAtTick !== null, `dug ${dugAtTick}, climbed ${climbedAtTick}`);
+    assert.ok(climbedAtTick - dugAtTick <= LEDGE_STEP_TICK_BOUND, `the step up took ${climbedAtTick - dugAtTick} ticks after the dig`);
+    assert.deepEqual(breathStops, [], "the walk never goes back for air");
+    assert.equal(out.result.status, "succeeded", JSON.stringify(out.result));
+  });
+
+  test(`a dig by hand at the end of a step up onto a ledge in still water starts from the ledge (${ticksPerSecond} tps)`, async () => {
+    assert.deepEqual(await digAtPoolLedge(ticksPerSecond), { status: "broken", grounded: true });
+  });
+
+  // Kept: a dig too long for one breath even from the floor is still refused, and the text names the landed price.
+  test(`a stone dig by hand at the end of a step up is refused with the price from the floor (${ticksPerSecond} tps)`, async () => {
+    const dig = await digAtPoolLedge(ticksPerSecond, "stone");
+    assert.deepEqual(dig, { status: "Underwater work needs 750 ticks at (1, 61, 0); the full dive exceeds one breath", grounded: true });
+  });
+}
 
 // ── A failed edge is remembered by that bot's next requests (run 15, Finn) ───────────────
 

@@ -29,6 +29,8 @@ export function arrivals(
     isHeadPassable(cells.look(x, y + 1, z)) &&
     holdsCentredBody(cells.look(x, y - 1, z), cells.look(x, y, z)) &&
     !landsOnFarmland(context.policy, cells.look(x, y - 1, z)) &&
-    !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z);
+    !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z) &&
+    // Lava about to flow in, deep open water: a step the policy refuses is no place to come down.
+    context.cells.stepPenalty(x, y, z, context.policy) !== null;
   return clear ? [destination, { x, y, z }] : [destination];
 }

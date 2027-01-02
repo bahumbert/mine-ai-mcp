@@ -102,10 +102,10 @@ function reservedForHouse(context: SkillContext): readonly MaterialCount[] {
   return unfinishedHousePlan(house)?.bill ?? [];
 }
 
-/** A step's detail once its house got its sign right after it: the words that asked for one (`noSign`) end with the finished build's. */
+/** A step's detail once its house got its sign right after it: the words that asked for one (`noSign`) end with the ending that follows the sign (the finished build's, or the open cell's over the door). */
 export function signedAfter(detail: string, result: SkillResult, hungAt: Position | undefined): string {
   if (hungAt === undefined || result.status !== "done" || result.noSign === undefined || !sameCell(result.noSign.door, hungAt)) return detail;
-  return detail.replace(result.noSign.words, () => `; its sign hangs now${BUILD_COMPLETE}`);
+  return detail.replace(result.noSign.words, () => `; its sign hangs now${result.noSign?.after ?? BUILD_COMPLETE}`);
 }
 
 /** What makes the next look at a house near the bot: its arrival there, what the last look lacked, or nothing until it has been away. */

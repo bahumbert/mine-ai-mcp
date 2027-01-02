@@ -42,7 +42,7 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
   assert.equal(home?.house.hung, undefined, "no door hangs");
   assert.ok(home?.house.materials.wall !== undefined, "the wall is temporary");
   assert.equal(runtime.world.get(GROUND_UNDER_DOOR), "grass_block", "the ground under the door stays as it stands");
-  assert.equal(carriedCount(runtime), 31 - 25, "25 carried blocks, none for the ground under the door");
+  assert.equal(carriedCount(runtime), 31 - 26, "26 carried blocks, none for the ground under the door");
   assert.equal(runtime.plotRequests[0]?.small, true);
   const recalled = agent(runtime);
   await recalled.memory.recallMemory();
@@ -59,7 +59,7 @@ test("a carried door hangs (hung record, its wood remembered); the build is told
     // How often a refused sign is tried is the claim's own business (claim-sign.test.ts).
     { name: "a carried sign the game refuses: its claim is still to write", door: "oak_door", extra: [sign], owed: [], signs: undefined, detail: /; no claim sign yet: /u, refused: "[PLACE_SIGN_NO_SUPPORT] Choose a supported cell." },
   ]) {
-    const runtime = site([{ name: "dirt", count: 25 }, { name: door, count: 1 }, ...extra]);
+    const runtime = site([{ name: "dirt", count: 26 }, { name: door, count: 1 }, ...extra]);
     if (refused !== undefined) runtime.failures.place_sign = refused;
     const { context } = agent(runtime, { owed: () => owed });
     const result = await runStep(STEP, context);
@@ -76,7 +76,7 @@ test("a carried door hangs (hung record, its wood remembered); the build is told
 });
 
 test("a home with a carried door places the two walls beside it in the call before the door's, and only the block under the door goes in both", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }, { name: "oak_door", count: 1 }]);
+  const runtime = site([{ name: "dirt", count: 26 }, { name: "oak_door", count: 1 }]);
   const result = await runStep(STEP, agent(runtime).context);
   assert.equal(result.status, "done", detailOf(result));
   const spot = (cell: { x: number; y: number; z: number }) => `${cell.x},${cell.y},${cell.z}`;
@@ -90,7 +90,7 @@ test("a home with a carried door places the two walls beside it in the call befo
 });
 
 test("a home with no door keeps the walls beside its doorway in their own layer", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   const result = await runStep(STEP, agent(runtime).context);
   assert.equal(result.status, "done", detailOf(result));
   const withGround = builds(runtime).filter((build) => build.blocks.some((cell) => cell.y < 64));
@@ -109,24 +109,24 @@ test("a door standing from an earlier part is kept with none carried, and the re
   assert.equal(context.home!()?.house.hung, true);
 });
 
-test("25 dirt and a two-high rise in the box: 25 are needed, and the hill cells are not counted as walls", async () => {
+test("26 dirt and a two-high rise in the box: 26 are needed, and the hill cells are not counted as walls", async () => {
   const hill = (runtime: FakeRuntime) => {
     for (let x = -2; x <= 2; x += 1) for (const y of [64, 65]) for (let z = 4; z <= 5; z += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
   };
-  const short = site([{ name: "dirt", count: 24 }, SHOVEL]);
+  const short = site([{ name: "dirt", count: 25 }, SHOVEL]);
   hill(short);
   const refused = await runStep(STEP, agent(short).context);
-  assert.equal(detailOf(refused), lack(1, 24));
+  assert.equal(detailOf(refused), lack(1, 25));
   // After `ignore_claims` the repeat keeps the flag, or the claim refuses the step it was given.
   const claimed = site([{ name: "dirt", count: 20 }]);
   const claims = [{ owner: "Bob", kind: "structure" as const, pending: false, dimension: "minecraft:overworld", min: { x: -3, y: 62, z: 1 }, max: { x: 3, y: 70, z: 7 }, sign: { x: 5, y: 64, z: 5 }, lines: ["Bob", "", "", ""] as [string, string, string, string] }];
   const withFlag = `{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true,"ignore_claims":true}`;
   const under = detailOf(await runStep({ ...STEP, ignore_claims: true }, agent(claimed, { claims }).context));
-  assert.equal(under, lack(5, 20, withFlag));
-  claimed.addItem("dirt", 5);
+  assert.equal(under, lack(6, 20, withFlag));
+  claimed.addItem("dirt", 6);
   const repeated = await runStep(stepSchema.parse(JSON.parse(withFlag)), agent(claimed, { claims }).context);
   assert.equal(repeated.status, "done", detailOf(repeated));
-  const enough = site([{ name: "dirt", count: 25 }, SHOVEL]);
+  const enough = site([{ name: "dirt", count: 26 }, SHOVEL]);
   hill(enough);
   const done = await runStep(STEP, agent(enough).context);
   assert.equal(done.status, "done", detailOf(done));
@@ -144,7 +144,7 @@ test("too few blocks: the missing words, nothing protected and no note; station 
     const { context } = agent(runtime, { owed: () => owed });
     const result = await runStep(STEP, context);
     assert.equal(result.status, "failed", name);
-    assert.equal(detailOf(result), lack(7, 18), name);
+    assert.equal(detailOf(result), lack(8, 18), name);
     assert.deepEqual(runtime.plotRequests, [], name);
     assert.ok(!runtime.submitted.some((call) => call.tool === "protect_region" || call.tool === "build_structure"), name);
     assert.equal(context.building!.unfinished, null, name);
@@ -152,16 +152,16 @@ test("too few blocks: the missing words, nothing protected and no note; station 
 });
 
 test("sand under the door cannot be kept: the ground takes a carried block too, and the refusal's step builds once it is fetched", async () => {
-  const lacking = site([{ name: "dirt", count: 25 }], "sand");
+  const lacking = site([{ name: "dirt", count: 26 }], "sand");
   const { context: asker } = agent(lacking);
   const short = await runStep(STEP, asker);
-  assert.equal(detailOf(short), lack(1, 25));
+  assert.equal(detailOf(short), lack(1, 26));
   lacking.addItem("dirt", 1);
   const named = /then (\{.*\}) again$/u.exec(detailOf(short))?.[1];
   assert.ok(named !== undefined, detailOf(short));
   const repeated = await runStep(stepSchema.parse(JSON.parse(named)), fresh(asker));
   assert.equal(repeated.status, "done", detailOf(repeated));
-  const runtime = site([{ name: "dirt", count: 26 }], "sand");
+  const runtime = site([{ name: "dirt", count: 27 }], "sand");
   const { context } = agent(runtime);
   const done = await runStep(STEP, context);
   assert.equal(done.status, "done", detailOf(done));
@@ -172,7 +172,7 @@ test("sand under the door cannot be kept: the ground takes a carried block too, 
 
 test("a ground read that fails budgets a block for the ground; a body that is down is thrown on", async () => {
   const failing = (error: Error) => {
-    const runtime = site([{ name: "dirt", count: 25 }]);
+    const runtime = site([{ name: "dirt", count: 26 }]);
     const read = runtime.blocksIn.bind(runtime);
     runtime.blocksIn = async (min, max) => {
       if (`${min.x},${min.y},${min.z}` === GROUND_UNDER_DOOR) throw error;
@@ -180,18 +180,18 @@ test("a ground read that fails budgets a block for the ground; a body that is do
     };
     return runtime;
   };
-  assert.equal(detailOf(await runStep(STEP, agent(failing(new Error("[SIM] read failed"))).context)), lack(1, 25));
+  assert.equal(detailOf(await runStep(STEP, agent(failing(new Error("[SIM] read failed"))).context)), lack(1, 26));
   await assert.rejects(async () => runStep(STEP, agent(failing(new BodyDown(null, new Error("[RUNTIME_UNRESPONSIVE] gone")))).context), BodyDown);
 });
 
 test("a part refused mid-build: the same step again bills only the empty cells", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   // The parts: the ground under the door, the walls' two layers, the roof, the doorway; the second wall layer is refused.
   refusePart(runtime, 3);
   const { context } = agent(runtime);
   const stopped = await runStep(STEP, context);
   assert.equal(stopped.status, "failed", detailOf(stopped));
-  assert.ok(carriedCount(runtime) > 0 && carriedCount(runtime) < 25, `parts stand and blocks are left: ${carriedCount(runtime)}`);
+  assert.ok(carriedCount(runtime) > 0 && carriedCount(runtime) < 26, `parts stand and blocks are left: ${carriedCount(runtime)}`);
   assert.equal(context.building!.unfinished?.template, "small-home-europe");
   const done = await runStep(STEP, fresh(context));
   assert.equal(done.status, "done", detailOf(done));
@@ -199,7 +199,7 @@ test("a part refused mid-build: the same step again bills only the empty cells",
 });
 
 test("cancelled while the home is planned: stopped, nothing protected, built or noted", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   const controller = new AbortController();
   const families = runtime.itemFamily.bind(runtime);
   runtime.itemFamily = (family) => {
@@ -214,7 +214,7 @@ test("cancelled while the home is planned: stopped, nothing protected, built or 
 });
 
 test("cancelled during the build: stopped, the note kept, and the next call finishes the home", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   const controller = new AbortController();
   abortAtBuild(runtime, controller, 2);
   const { context } = agent(runtime, { signal: controller.signal });
@@ -226,7 +226,7 @@ test("cancelled during the build: stopped, the note kept, and the next call fini
 });
 
 test("cancelled while the site is levelled: the resume does not take the standing terrain for walls", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }, SHOVEL]);
+  const runtime = site([{ name: "dirt", count: 26 }, SHOVEL]);
   for (let x = -2; x <= 2; x += 1) for (let z = 4; z <= 5; z += 1) runtime.world.set(`${x},64,${z}`, "dirt");
   const controller = new AbortController();
   const submit = runtime.submit.bind(runtime);
@@ -245,15 +245,15 @@ test("cancelled while the site is levelled: the resume does not take the standin
   // Three dirt short: the five wall cells the rise stands in are not counted as walls, so the count says so before any digging.
   runtime.addItem("dirt", -3);
   // A resumed home has its record: the step to repeat carries its place alone.
-  assert.equal(detailOf(await runStep(STEP, fresh(context))), lack(3, 22, `{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2}`));
+  assert.equal(detailOf(await runStep(STEP, fresh(context))), lack(3, 23, `{"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2}`));
   runtime.addItem("dirt", 3);
   const done = await runStep(STEP, fresh(context));
   assert.equal(done.status, "done", detailOf(done));
-  assert.equal(carriedDirt(runtime), 0, "every one of the 25 cells took a carried block");
+  assert.equal(carriedDirt(runtime), 0, "every one of the 26 cells took a carried block");
 });
 
 test("an unfinished normal house on record and no own house: the small home is built, and the old note stays", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   const { context } = agent(runtime);
   const before = noted(40);
   context.building!.unfinished = before;
@@ -276,9 +276,9 @@ test("a resume sent from too far to read the home walks there first: what stands
   for (const other of [null, { name: "cobblestone", count: 40 }]) {
     const { runtime, context } = await partlyBuilt();
     const walls = standing(runtime, "dirt");
-    // What still has to be placed: the 25 cells but those standing (the ground under the door is kept).
+    // What still has to be placed: the 26 cells but those standing (the ground under the door is kept).
     const lacking = carriedDirt(runtime);
-    assert.ok(walls.length > 0 && lacking === 25 - walls.length, `${walls.length} stand, ${lacking} are carried`);
+    assert.ok(walls.length > 0 && lacking === 26 - walls.length, `${walls.length} stand, ${lacking} are carried`);
     unloadedWhenFar(runtime);
     farAway(runtime, other === null ? runtime.snapshot.inventory : [other]);
     const done = await runStep(AT_DOOR, fresh(context));
@@ -289,7 +289,7 @@ test("a resume sent from too far to read the home walks there first: what stands
 });
 
 test("a new site too far to read is walked to before it is planned, and its ground is kept", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   unloadedWhenFar(runtime);
   farAway(runtime);
   const done = await runStep(AT_DOOR, agent(runtime).context);
@@ -299,7 +299,7 @@ test("a new site too far to read is walked to before it is planned, and its grou
 
 test("a home whose cells cannot be read is not planned: the step to repeat is named and nothing is protected or built", async () => {
   const unreadable = /^the blocks of the site of a small europe home at x=0 y=64 z=2 could not all be read: \{"skill":"build",.*"x":0,"y":64,"z":2.*\} tries again$/u;
-  const unloaded = site([{ name: "dirt", count: 25 }]);
+  const unloaded = site([{ name: "dirt", count: 26 }]);
   unloaded.blocksIn = async (min) => ({ blocks: new Map([[`${min.x},${min.y},${min.z}`, "unloaded"]]), kinds: { unloaded: UNKNOWN_BOX_KIND } });
   assert.match(failed(await runStep(AT_DOOR, agent(unloaded).context)), unreadable);
   assert.deepEqual(protectsOrBuilds(unloaded), []);
@@ -314,7 +314,7 @@ test("a home whose cells cannot be read is not planned: the step to repeat is na
 
 test("the walk to a home too far to read: one that fails names the step to repeat, one cancelled is stopped", async () => {
   const far = () => {
-    const runtime = site([{ name: "dirt", count: 25 }]);
+    const runtime = site([{ name: "dirt", count: 26 }]);
     unloadedWhenFar(runtime);
     farAway(runtime);
     return runtime;
@@ -436,7 +436,7 @@ const woolCount = (runtime: FakeRuntime) => runtime.snapshot.inventory.find((sta
 const BED_RECIPE = { white_bed: { makes: 1, needs: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] } };
 
 test("a bed needed: the bed recipe's wool is used after the dirt, so the home is built of dirt and the wool stays carried", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }, { name: "white_wool", count: 30 }]);
+  const runtime = site([{ name: "dirt", count: 26 }, { name: "white_wool", count: 30 }]);
   runtime.snapshot = { ...runtime.snapshot, bedItem: "white_bed" };
   runtime.recipes = BED_RECIPE;
   const { context } = agent(runtime);
@@ -447,14 +447,14 @@ test("a bed needed: the bed recipe's wool is used after the dirt, so the home is
 });
 
 test("a bed respawn point: no bed is needed, so the wool is not held back and the most carried, the wool, is used first", async () => {
-  const runtime = site([{ name: "dirt", count: 25 }, { name: "white_wool", count: 30 }]);
-  runtime.snapshot = { ...runtime.snapshot, bedItem: "white_bed", respawn: { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
+  const runtime = site([{ name: "dirt", count: 26 }, { name: "white_wool", count: 30 }]);
+  runtime.snapshot = { ...runtime.snapshot, bedItem: "white_bed", respawn:{ kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
   runtime.recipes = BED_RECIPE;
   const { context } = agent(runtime);
   const result = await runStep(STEP, context);
   assert.equal(result.status, "done", detailOf(result));
-  assert.equal(carriedDirt(runtime), 25, "the dirt is not used");
-  assert.equal(woolCount(runtime), 5, "25 of the 30 wool build the home");
+  assert.equal(carriedDirt(runtime), 26, "the dirt is not used");
+  assert.equal(woolCount(runtime), 4, "26 of the 30 wool build the home");
 });
 
 test("a hole under a missing wall, the wall refused after its ground is filled: the next call places the wall and the home is done", async () => {
@@ -560,7 +560,10 @@ test("a replaced door is recorded as the palette door: the old birch door's wood
   assert.equal(context.home!()?.house.materials.door, "birch_door");
   runtime.world.set("0,64,2", "air");
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
-  assert.equal((await runStep(AT_DOOR, context)).status, "done");
+  const rehung = await runStep(AT_DOOR, context);
+  assert.equal(rehung.status, "done", detailOf(rehung));
+  // The door had hung and was gone: hung again from the bag, it is what this call gave.
+  assert.match(detailOf(rehung), /^your small home at x=0 y=64 z=2 now has its door/u);
   assert.equal(context.home!()?.house.materials.door, undefined, "the palette door is not a recorded material");
 });
 
@@ -626,13 +629,13 @@ test("a house lacking only its door offers the small home, and that step builds 
 });
 
 test("the build and a refused house's offer of one leave out stations, storage and owed blocks together", async () => {
-  const bag = [{ name: "dirt", count: 26 }, { name: "crafting_table", count: 9 }, { name: "barrel", count: 9 }];
+  const bag = [{ name: "dirt", count: 27 }, { name: "crafting_table", count: 9 }, { name: "barrel", count: 9 }];
   for (const [owed, builds_] of [[1, true], [2, false]] as const) {
     const promised = () => [{ item: "dirt", count: owed, partner: "Tom", tradeId: "t1" }];
     const built = await runStep(STEP, agent(site(bag), { owed: promised }).context);
     assert.equal(built.status, builds_ ? "done" : "failed", `build, ${owed} owed: ${detailOf(built)}`);
     // Refused before anything is placed or claimed, with the count of the blocks that are free.
-    if (!builds_) assert.equal(detailOf(built), lack(1, 24));
+    if (!builds_) assert.equal(detailOf(built), lack(1, 25));
     const refusal = failed(await runStep(NORMAL, agent(site(bag), { owed: promised }).context));
     assert.equal(OFFER.test(refusal), builds_, `offer, ${owed} owed: ${refusal}`);
   }
@@ -686,7 +689,7 @@ const spendAtFirstSubmit = (runtime: FakeRuntime, name: string, count: number): 
 };
 
 test("levelling spends the chosen block: the home is built from what is left", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }, { name: "dirt", count: 10 }]);
+  const runtime = site([{ name: "cobblestone", count: 26 }, { name: "dirt", count: 10 }]);
   spendAtFirstSubmit(runtime, "cobblestone", 4);
   const result = await runStep(STEP, agent(runtime).context);
   assert.equal(result.status, "done", detailOf(result));
@@ -695,8 +698,8 @@ test("levelling spends the chosen block: the home is built from what is left", a
 });
 
 test("the blocks chosen again after a spend: a shortage says how many blocks of any kind, never one block's name", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }]);
-  spendAtFirstSubmit(runtime, "cobblestone", 20);
+  const runtime = site([{ name: "cobblestone", count: 26 }]);
+  spendAtFirstSubmit(runtime, "cobblestone", 21);
   const result = await runStep(STEP, agent(runtime).context);
   assert.equal(result.status, "failed", detailOf(result));
   assert.match(detailOf(result), /^missing \d+ full blocks of any kind for the small home \(you carry 5\): fetch \d+ more \(soil or stone\), then \{"skill":"build"[^}]*\} again$/u);
@@ -705,7 +708,7 @@ test("the blocks chosen again after a spend: a shortage says how many blocks of 
 test("a block gained after the first plan and chosen again is held from the routes", async () => {
   // The first plan is cobblestone; at the first call 20 of it are spent and 20 dirt gained, so the re-plan (most carried
   // first) chooses dirt and the bot carries no spare dirt: the dirt parts must keep dirt off the scaffold list.
-  const runtime = site([{ name: "cobblestone", count: 25 }]);
+  const runtime = site([{ name: "cobblestone", count: 26 }]);
   runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt", "cobblestone"] } };
   const submit = runtime.submit.bind(runtime);
   const seen: { blocks: string[]; scaffold: readonly string[] }[] = [];
@@ -722,7 +725,7 @@ test("a block gained after the first plan and chosen again is held from the rout
 });
 
 test("levelling a site with a rise keeps the carried dirt on the scaffold list: a block the home does not need stays scaffolding", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }, { name: "dirt", count: 10 }, SHOVEL]);
+  const runtime = site([{ name: "cobblestone", count: 26 }, { name: "dirt", count: 10 }, SHOVEL]);
   for (let x = -2; x <= 2; x += 1) for (const y of [64, 65]) for (let z = 4; z <= 5; z += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
   runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt", "cobblestone"] } };
   const submit = runtime.submit.bind(runtime);
@@ -738,8 +741,8 @@ test("levelling a site with a rise keeps the carried dirt on the scaffold list: 
 });
 
 test("cancelled while the blocks are chosen again, now short: stopped, no build call", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }]);
-  spendAtFirstSubmit(runtime, "cobblestone", 20);
+  const runtime = site([{ name: "cobblestone", count: 26 }]);
+  spendAtFirstSubmit(runtime, "cobblestone", 21);
   const controller = new AbortController();
   const families = runtime.itemFamily.bind(runtime);
   let asked = 0;
@@ -753,19 +756,8 @@ test("cancelled while the blocks are chosen again, now short: stopped, no build 
   assert.equal(builds(runtime).length, 0);
 });
 
-test("a hung home with a wall taken out, repaired from the bag: not told nothing was built", async () => {
-  const { runtime, context } = await builtHome();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
-  await runStep(AT_DOOR, context);
-  runtime.world.set("-1,64,2", "air");
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 1 }] };
-  const result = await runStep(AT_DOOR, context);
-  assert.equal(runtime.world.get("-1,64,2"), "dirt");
-  assert.doesNotMatch(detailOf(result), /nothing was built/u);
-});
-
 test("the sign written before the blocks are chosen again: the home keeps its sign and ends complete", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }, { name: "dirt", count: 10 }, { name: "oak_door", count: 1 }, { name: "oak_sign", count: 1, families: ["sign"] }]);
+  const runtime = site([{ name: "cobblestone", count: 26 }, { name: "dirt", count: 10 }, { name: "oak_door", count: 1 }, { name: "oak_sign", count: 1, families: ["sign"] }]);
   runtime.placesSigns();
   spendAtFirstSubmit(runtime, "cobblestone", 4);
   const result = await runStep(STEP, agent(runtime).context);
@@ -788,14 +780,14 @@ test("a finished home whose sign was broken, a sign carried: put back, told noth
 });
 
 test("cancelled while the blocks are chosen again: stopped, and no build call follows the stop", async () => {
-  const runtime = site([{ name: "cobblestone", count: 25 }, { name: "dirt", count: 10 }]);
+  const runtime = site([{ name: "cobblestone", count: 26 }, { name: "dirt", count: 10 }]);
   const controller = new AbortController();
   let buildsAtStop: number | null = null;
   spendAtFirstSubmit(runtime, "cobblestone", 4);
   const status = runtime.status.bind(runtime);
   runtime.status = async () => {
     // The first read after the spend is the re-plan's: the cancel lands there.
-    if (runtime.snapshot.inventory.find((stack) => stack.name === "cobblestone")?.count === 21 && buildsAtStop === null) {
+    if (runtime.snapshot.inventory.find((stack) => stack.name === "cobblestone")?.count === 22 && buildsAtStop === null) {
       buildsAtStop = builds(runtime).length;
       controller.abort();
     }
@@ -818,4 +810,121 @@ test("a standing small home that takes its door with no sign carried is not whol
   const doorOnly = await runStep(AT_DOOR, context);
   assert.match(detailOf(doorOnly), /now has its door; it has no sign yet: /u);
   assert.equal(wholeOfDone(doorOnly), undefined);
+});
+
+// The roof cell over the door (plan 2027-01-01-small-home-door-roof Task 1): a home built before it is not short of it. It is
+// filled when a block is left over from every other open cell, and never asked for.
+const OVER_DOOR = "0,66,2";
+/** A roof cell behind the one over the door. */
+const ROOF_HOLE = "0,66,3";
+const DOOR_ITEM = { name: "oak_door", count: 1 };
+const SIGN_ITEM = { name: "oak_sign", count: 1, families: ["sign"] };
+const HAS_NO_SIGN = `; it has no sign yet: fetch a sign, then ${REPEAT} again`;
+const ROOF_CLOSED = "your small home at x=0 y=64 z=2: the roof over its door is closed now";
+/** The ending of a home whose cell over the door is still open: said where the build-is-complete words would be (plan 2027-01-02-level7-round1-review-fixes Task 3). */
+const OPEN_OVER_DOOR = '; the cell over its door is open: carry one full block, then {"skill":"build","template":"small-home-europe","x":0,"y":64,"z":2,"own":true} again';
+/** A small home standing at {@link DOOR}, built with `has` carried too; `filled` false: the cell over its door then emptied, as in a home built before the roof covered it. The bot then carries `bag`. */
+async function standingCovered(filled: boolean, bag: Parameters<typeof site>[0], has: Parameters<typeof site>[0] = []) {
+  const runtime = site([{ name: "dirt", count: 26 }, ...has]);
+  runtime.placesSigns();
+  const { context } = agent(runtime);
+  assert.equal((await runStep(STEP, context)).status, "done");
+  if (!filled) runtime.world.set(OVER_DOOR, "air");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: bag.map((stack) => ({ name: stack.name, count: stack.count, ...(stack.families !== undefined && { families: [...stack.families] }) })) };
+  return { runtime, context, sent: builds(runtime).length };
+}
+const sentSince = (runtime: FakeRuntime, from: number) => builds(runtime).slice(from).flatMap((call) => call.blocks);
+const atCell = (runtime: FakeRuntime, from: number, cell: string) => sentSince(runtime, from).filter((block) => `${block.x},${block.y},${block.z}` === cell);
+
+for (const filled of [false, true]) {
+  const which = filled ? "with the cell over its door filled" : "built before the cell over its door";
+  test(`a home ${which}, no block carried: its carried door hangs and no block is asked for`, async () => {
+    const { runtime, context, sent } = await standingCovered(filled, [DOOR_ITEM]);
+    const done = await runStep(AT_DOOR, context);
+    assert.equal(detailOf(done), `your small home at x=0 y=64 z=2 now has its door${HAS_NO_SIGN}`);
+    assert.equal(done.status, "done");
+    assert.equal(runtime.world.get("0,64,2"), "oak_door");
+    assert.equal(runtime.world.get(OVER_DOOR), filled ? "dirt" : "air");
+    if (!filled) assert.deepEqual(atCell(runtime, sent, OVER_DOOR), [], "nothing is sent over the door");
+  });
+
+  test(`a home ${which}, no block carried: its sign is hung and claimed, and again it is said finished`, async () => {
+    const { runtime, context } = await standingCovered(filled, [SIGN_ITEM], [DOOR_ITEM]);
+    const ending = filled ? "; the build is complete: nothing of it is left to build" : OPEN_OVER_DOOR;
+    const signed = await runStep(AT_DOOR, context);
+    assert.ok(detailOf(signed).includes("claim sign placed: Ayla; ") && detailOf(signed).endsWith(ending), detailOf(signed));
+    assert.equal(signed.status, "done");
+    assert.ok(context.home!()?.house.claim, "the claim is kept");
+    const again = await runStep(AT_DOOR, context);
+    assert.equal(detailOf(again), filled ? "your small home at x=0 y=64 z=2 is already finished: nothing was built" : `your small home at x=0 y=64 z=2: nothing was built${OPEN_OVER_DOOR}`);
+    assert.equal(runtime.world.get(OVER_DOOR), filled ? "dirt" : "air");
+  });
+}
+
+test("the open cell's own step, sent from 8.5 blocks away with one block carried, closes the cell and begins no second home", async () => {
+  const { runtime, context } = await standingCovered(false, [SIGN_ITEM], [DOOR_ITEM]);
+  const signed = await runStep(AT_DOOR, context);
+  assert.equal(signed.status, "done", detailOf(signed));
+  const text = /then (\{.*\}) again$/u.exec(detailOf(signed))?.[1];
+  assert.ok(text, detailOf(signed));
+  const step = stepSchema.parse(JSON.parse(text));
+  const before = new Map(runtime.world);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 1 }] };
+  const again = await runStep(step, context);
+  assert.equal(again.status, "done", detailOf(again));
+  assert.equal(runtime.world.get(OVER_DOOR), "dirt", detailOf(again));
+  // The step re-sends the home's plan, whose standing cells stay as they were: only the cell over the door changes in the world.
+  assert.deepEqual([...runtime.world].filter(([cell, block]) => before.get(cell) !== block).map(([cell]) => cell), [OVER_DOOR], detailOf(again));
+});
+
+for (const { name, hole, over } of [
+  { name: "the cell is filled too", hole: false, over: "dirt" },
+  { name: "a hole in its roof takes the block, not the cell over the door", hole: true, over: "air" },
+]) test(`a home built before the cell over its door, one block carried: its door hangs and ${name}`, async () => {
+  const { runtime, context, sent } = await standingCovered(false, [DOOR_ITEM, { name: "dirt", count: 1 }]);
+  if (hole) runtime.world.set(ROOF_HOLE, "air");
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(done.status, "done", detailOf(done));
+  assert.equal(runtime.world.get("0,64,2"), "oak_door");
+  assert.equal(runtime.world.get(OVER_DOOR), over);
+  assert.equal(runtime.world.get(ROOF_HOLE), "dirt");
+  if (hole) assert.deepEqual(atCell(runtime, sent, OVER_DOOR), []);
+});
+
+test("a home left half built with only the cell over its door open, no block carried: it is still one block short", async () => {
+  const runtime = site([{ name: "dirt", count: 26 }]);
+  refusePart(runtime, 3);
+  const { context } = agent(runtime);
+  assert.equal((await runStep(STEP, context)).status, "failed");
+  for (const cell of planTemplate(templateFor("small-home-europe")!, { door: DOOR, facing: "north" }).cells) {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (cell.block !== "air" && cell.role !== "door" && cell.y >= DOOR.y && key !== OVER_DOOR) runtime.world.set(key, "dirt");
+  }
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [] };
+  assert.match(failed(await runStep(STEP, fresh(context))), /^missing 1 full block of any kind for the small home \(you carry 0\): /u);
+});
+
+// A door that hung before the call is not what the home got: the answer names what was placed.
+for (const { where, cell } of [{ where: "wall", cell: "-1,64,2" }, { where: "roof", cell: ROOF_HOLE }]) {
+  test(`a hung home with one ${where} block out, repaired with one block: told what was placed, not that it now has its door`, async () => {
+    const { runtime, context } = await standingCovered(true, [{ name: "dirt", count: 1 }], [DOOR_ITEM]);
+    runtime.world.set(cell, "air");
+    const done = await runStep(AT_DOOR, context);
+    assert.equal(runtime.world.get(cell), "dirt");
+    assert.equal(detailOf(done), `your small home at x=0 y=64 z=2: 1 dirt placed where it was open${HAS_NO_SIGN}`);
+  });
+}
+test("a doorless home built before the cell over its door, no door carried, one block: told it has no door", async () => {
+  const { runtime, context } = await standingCovered(false, [{ name: "dirt", count: 1 }]);
+  const done = await runStep(AT_DOOR, context);
+  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has no door; /u);
+  assert.equal(runtime.world.get(OVER_DOOR), "dirt");
+});
+
+test("a signed home built before the cell over its door, with one block: the answer says the roof over the door is closed now", async () => {
+  const { runtime, context } = await standingCovered(false, [{ name: "dirt", count: 1 }], [DOOR_ITEM, SIGN_ITEM]);
+  const done = await runStep(AT_DOOR, context);
+  assert.match(detailOf(done), new RegExp(`^${ROOF_CLOSED}; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$`, "u"));
+  assert.equal(wholeOfDone(done), true);
+  assert.equal(runtime.world.get(OVER_DOOR), "dirt");
 });

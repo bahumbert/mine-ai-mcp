@@ -16,10 +16,9 @@ import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, huntSources, newKnowledge, rareFruitless, type Knowledge } from "./how-to-get.ts";
 import { bagCounts, freeBag, heldWithReserve, keptWithOwed } from "./held-items.ts";
-import { finished, heldStopDone } from "./held-stop.ts";
-import { keepInputRefusal, setback } from "./input-refusal.ts";
-import { itemsNeeding } from "./made-from.ts";
-import { planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
+import { finished, heldStopDone, roundsSpent, slowWalkStop } from "./held-stop.ts";
+import { keepInputRefusal, setback, unavailableItemsNote } from "./input-refusal.ts";
+import { plannedItemNames, planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
 import { askedCollectsWhileRestocking, restockShort } from "./restock.ts";
 import { carried, type Stacks } from "./stacks.ts";
 import { craft, craftAtHome, craftReplacement, namingRefusedFurnace, smeltAtHome, type Site } from "./stations.ts";
@@ -29,7 +28,7 @@ import { craft, craftAtHome, craftReplacement, namingRefusedFurnace, smeltAtHome
  * about ten (sand, logs, table, pickaxe, stone, furnace and fuel, glass, panes). */
 const MAX_ROUNDS = 24;
 
-export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds" | "crafted" | "takingOut"> {
+export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds" | "crafted" | "takingOut" | "wants"> {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
@@ -78,7 +77,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 export type GatherResult =
   /** `usedOwn`: "used 3 oak_planks of what you carried" when crafts took items the character carried and none was near to replace them. */
   | { readonly status: "done"; readonly detail: string; readonly usedOwn?: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true; /** The items whose source refused in a round of several hunts, in order (`huntAll`); the detail leads with what was got. */ readonly refused?: readonly string[]; /** A restock's near-only collect found no usable source (`collectAll` nearOnly): the restock ends, the bill goes on. */ readonly restockMiss?: true }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true; /** The items whose source refused in a round of several hunts, in order (`huntAll`); the detail leads with what was got. */ readonly refused?: readonly string[]; /** A restock's near-only collect found no usable source (`collectAll` nearOnly): the restock ends, the bill goes on. */ readonly restockMiss?: true; }
   | { readonly status: "stopped" };
 
 export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
@@ -296,7 +295,7 @@ async function runRounds(
       return failedWithProgress(context, state, bill, planningFailure(plan, state, mobGives), knowledge);
     }
     if (missing.length === 0 && plan.replacement?.tool == null) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
-
+    context.wants?.(plannedItemNames(plan, state.wanted));
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
     // is not fetched again (observed live 2026-10-01: a detour to collect 11 dirt).
     const spent: Spent = (before, after) => {
@@ -328,22 +327,14 @@ async function runRounds(
     const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });
     if (next === "continue") {
       // Slow progress needs a new decision even when this round gained items (P4-02c T3b, 2026-11-08).
-      if (stepped.status === "failed" && errorCode(stepped.detail) === "NAVIGATION_SLOW" && toolLossCount(knowledge) === lossesBefore) {
-        const now = (await context.runtime.status()).inventory;
-        const carriedNow = describeMaterials(bill.map((entry) => ({ item: entry.item, count: carried(now, entry.item) })).filter((entry) => entry.count > 0));
-        return { status: "failed", detail: `${stepped.detail} (carried now: ${carriedNow || "none of the requested items"}).` };
-      }
+      if (stepped.status === "failed" && errorCode(stepped.detail) === "NAVIGATION_SLOW" && toolLossCount(knowledge) === lossesBefore) return slowWalkStop(bill, stepped.detail, (await context.runtime.status()).inventory);
       continue;
     }
     if (next !== null) return next;
     delete state.lastRefusal;
     state.actions.push(stepped.detail);
   }
-  const left = shortfall(state.wanted, (await context.runtime.status()).inventory);
-  const refusal = state.lastRefusal === undefined ? "" : `; last refusal: ${state.lastRefusal.detail}`;
-  if (left.length > 0) return { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering${refusal}` };
-  return knowledge.lost.size === 0 ? finished(state, state.actions.join(", "))
-    : { status: "failed", detail: `could not finish replacing lost tools after ${MAX_ROUNDS} replacement rounds: check carried materials and try again` };
+  return roundsSpent(state, MAX_ROUNDS, knowledge.lost.size, (await context.runtime.status()).inventory);
 }
 
 /** A stop between rounds: done when all is carried and no tool lost (plan 2026-12-20-goal-met-reads-done Task 6b). */
@@ -584,14 +575,6 @@ async function failedWithProgress(context: GatherContext, state: RoundState, bil
   const now = (await context.runtime.status()).inventory;
   const carriedNow = describeMaterials(bill.map((entry) => ({ item: entry.item, count: carried(now, entry.item) })).filter((entry) => entry.count > 0));
   return { ...step, detail: `got ${state.actions.join(", ")} so far (carried now: ${carriedNow === "" ? "none of it" : carriedNow}); still missing ${describeMaterials(shortfall(state.wanted, now))}: ${detail}` };
-}
-
-/** Connect a failed source block to the asked crafts, using the drops learned during this gathering. */
-function unavailableItemsNote(block: string | undefined, bill: readonly ItemCount[], knowledge: Knowledge): string {
-  if (block === undefined) return "";
-  const inputs = [block, ...[...knowledge.source].filter(([, source]) => source === block).map(([item]) => item)];
-  const needed = itemsNeeding(inputs, bill);
-  return needed.length === 0 ? "" : `; ${block} is for ${describeMaterials(needed)}`;
 }
 
 /** `wanted`, raised back to the kept count of every kept item a craft between `before` and `after` used up. */

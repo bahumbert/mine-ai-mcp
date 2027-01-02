@@ -28,12 +28,23 @@ test("the lost tool's class comes from the failure's family, whatever its tier o
   assert.equal(lostToolClass(null), null);
 });
 
-test("the best tier the spare cobblestone allows: stone with enough of it, else wood", () => {
-  const has = (map: Record<string, number>) => (item: string) => map[item] ?? 0;
-  assert.equal(toolToMake("pickaxe", has({ cobblestone: 3 })), "stone_pickaxe");
-  assert.equal(toolToMake("pickaxe", has({ cobblestone: 2 })), "wooden_pickaxe");
-  assert.equal(toolToMake("shovel", has({ cobblestone: 1 })), "stone_shovel");
-  assert.equal(toolToMake("axe", has({})), "wooden_axe");
+test("the best tier the spare stone allows: stone when one stone covers its recipe, two never added together, else wood", () => {
+  const cases: readonly [string, Record<string, number>, string][] = [
+    ["pickaxe", { cobblestone: 3 }, "stone_pickaxe"],
+    ["pickaxe", { cobblestone: 2 }, "wooden_pickaxe"],
+    ["shovel", { cobblestone: 1 }, "stone_shovel"],
+    ["axe", {}, "wooden_axe"],
+    ["pickaxe", { cobbled_deepslate: 250 }, "stone_pickaxe"],
+    ["shovel", { blackstone: 1 }, "stone_shovel"],
+    ["pickaxe", { cobblestone: 2, cobbled_deepslate: 2 }, "wooden_pickaxe"],
+  ];
+  for (const [toolClass, spare, tool] of cases) assert.equal(toolToMake(toolClass, (item) => spare[item] ?? 0), tool, `${toolClass} with ${JSON.stringify(spare)}`);
+});
+
+test("a lost tool is made in the deepslate carried; deepslate kept for the build makes a wooden one", async () => {
+  const stacks = () => [{ name: "cobbled_deepslate", count: 250 }];
+  assert.deepEqual(await new ToolLosses().handle(LOST, deps(stacks())), { status: "remade", item: "stone_pickaxe" });
+  assert.deepEqual(await new ToolLosses().handle(LOST, deps(stacks(), [{ item: "cobbled_deepslate", count: 250 }])), { status: "remade", item: "wooden_pickaxe" });
 });
 
 test("a tool lost mid-build is made again from what is carried, once per class", async () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
+  dangerAt,
   dangerClause,
   DANGER_REFRESH_MS,
   DEATH_PLACE_RADIUS,
@@ -74,6 +75,7 @@ test("a death row reads its position, its dimension and its place's hostiles by 
     position: { x: 473, y: 64, z: -1746 },
     at: at(12),
     died: true,
+    reach: DEATH_PLACE_RADIUS,
     threats: [{ name: "drowned", count: 7 }],
   });
 });
@@ -88,6 +90,7 @@ test("a hurt outcome with less health reads its nearest threat as the attacker, 
     position: { x: -3, y: 64, z: 2 },
     at: at(3),
     died: false,
+    reach: DEATH_PLACE_RADIUS,
     threats: [{ name: "zombie", count: 1 }],
   });
 });
@@ -203,8 +206,41 @@ test("the newest record wins, and a death beats a hurt of its own minute", () =>
   const older = deathRow(10, 0, 0, [["zombie", 1]]);
   const newerHurt = hurtRow(4, 14, 9, [{ id: 1, name: "pillager", x: 0, z: 0, distance: 2 }]);
   assert.equal(dangerClause(parseDangers([older, newerHurt]), HERE, OVERWORLD, NOW), ", where a pillager hurt you 4 min ago");
-  const sameMinuteDeath = deathRow(4, 0, 0, [["drowned", 2]]);
-  assert.equal(dangerClause(parseDangers([sameMinuteDeath, newerHurt]), HERE, OVERWORLD, NOW), ", where you died 4 min ago (drowned x2 there)");
+  // 4.5 and 4.2 minutes ago are both minute 4: the death is older than the hurt, yet it speaks.
+  const sameMinuteDeath = deathRow(4.5, 0, 0, [["drowned", 2]]);
+  const laterHurt = hurtRow(4.2, 14, 9, [{ id: 1, name: "pillager", x: 0, z: 0, distance: 2 }]);
+  assert.equal(dangerClause(parseDangers([sameMinuteDeath, laterHurt]), HERE, OVERWORLD, NOW), ", where you died 4 min ago (drowned x2 there)");
+});
+
+test("a hurt reaches as far as its farthest attacker: a place 25 blocks from a hurt from 30 blocks away warns, one 35 away does not", () => {
+  const dangers = parseDangers([hurtRow(3, 14, 9, [{ id: 1, name: "pillager", x: 30, z: 0, distance: 30 }])]);
+  assert.match(dangerClause(dangers, { x: 5, z: 0 }, OVERWORLD, NOW), /where a pillager hurt you 3 min ago/u);
+  assert.equal(dangerClause(dangers, { x: -5, z: 0 }, OVERWORLD, NOW), "");
+});
+
+test("the reach is the farthest attacker's, not the nearest's: a place 22 blocks from a close zombie still warns when a pillager shot from 30", () => {
+  const dangers = parseDangers([hurtRow(3, 14, 9, [
+    { id: 1, name: "pillager", x: 30, z: 0, distance: 30, observed: true },
+    { id: 2, name: "zombie", x: 2, z: 0, distance: 2, observed: true },
+  ])]);
+  assert.equal(dangers[0]?.reach, 30);
+  assert.match(dangerClause(dangers, { x: -20, z: 0 }, OVERWORLD, NOW), /hurt you 3 min ago/u);
+  assert.equal(dangerClause(dangers, { x: -33, z: 0 }, OVERWORLD, NOW), "");
+});
+
+test("a hurt from 5 blocks keeps the 16-block reach: a place 16 blocks from it still warns", () => {
+  const dangers = parseDangers([hurtRow(3, 14, 9, [{ id: 1, name: "zombie", x: 0, z: 0, distance: 5 }])]);
+  assert.equal(dangers[0]?.reach, DEATH_PLACE_RADIUS);
+  assert.match(dangerClause(dangers, { x: 16, z: 0 }, OVERWORLD, NOW), /where a zombie hurt you 3 min ago/u);
+});
+
+test("dangerAt returns the record the clause words: the newest, and a death of its minute before a hurt", () => {
+  const newerHurt = hurtRow(4, 14, 9, [{ id: 1, name: "pillager", x: 0, z: 0, distance: 2 }]);
+  assert.equal(dangerAt(parseDangers([deathRow(10, 0, 0, [["zombie", 1]]), newerHurt]), HERE, OVERWORLD, NOW)?.died, false);
+  assert.equal(dangerAt(parseDangers([deathRow(4.5, 0, 0, [["drowned", 2]]), hurtRow(4.2, 14, 9, [{ id: 1, name: "pillager", x: 0, z: 0, distance: 2 }])]), HERE, OVERWORLD, NOW)?.died, true);
+  // A death 5.1 minutes ago is minute 5, a hurt 4.9 minutes ago is minute 4: the hurt is newest and speaks.
+  assert.equal(dangerAt(parseDangers([deathRow(5.1, 0, 0, [["drowned", 2]]), hurtRow(4.9, 14, 9, [{ id: 1, name: "pillager", x: 0, z: 0, distance: 2 }])]), HERE, OVERWORLD, NOW)?.died, false);
+  assert.equal(dangerAt(parseDangers([newerHurt]), { x: 100, z: 0 }, OVERWORLD, NOW), undefined);
 });
 
 test("a death in another dimension does not match; a hurt has no dimension and matches any; the minecraft: prefix is the same dimension", () => {

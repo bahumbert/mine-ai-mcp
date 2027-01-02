@@ -214,7 +214,7 @@ test("an explore for a creature with a kept sighting names the place and does no
   assert.equal(toldOf(first), true);
   assert.equal(exploredOf(first), undefined, "an answer is no walk: it has no outcome");
   assert.equal(navigations(runtime), 0);
-  assert.deepEqual([...told], ["sheep:1158:-2335"]);
+  assert.deepEqual([...told], ["sheep"], "the answer marks the creature, not the place");
 
   const second = await exploreTold(runtime, told, "sheep");
   assert.equal(toldOf(second), undefined);
@@ -242,29 +242,51 @@ test("a boat read that fails leaves the kept place told, not an error that loses
   const first = await exploreTold(runtime, told, "sheep");
   assert.equal(first.status, "done");
   assert.match(textOf(first), /^not walked: a sheep .*: go_to 1158 -2335 first; this explore sent again walks its own way$/u);
-  assert.deepEqual([...told], ["sheep:1158:-2335"]);
+  assert.deepEqual([...told], ["sheep"]);
 });
 
-test("a second, other kept place is told once more, nearest first; then the explore walks", async () => {
-  const runtime = sheepKept([place(400, 40, 300, 9), place(1158, -2335, 128)]);
+test("four kept sheep places are named in one answer, and a new herd place seen later does not refuse the explore again", async () => {
+  const runtime = sheepKept([place(1158, -2335, 128), place(400, 40, 180, 9), place(-20, 5, 60, 2), place(30, 0, 30, 1)]);
   const told = new Set<string>();
-  assert.match(textOf(await exploreTold(runtime, told, "sheep")), /at 1158 -2335, 128 blocks from you: go_to 1158 -2335 first/u);
-  assert.match(textOf(await exploreTold(runtime, told, "sheep")), /9 minutes ago at 400 40, 300 blocks from you: go_to 400 40 first/u);
+  const first = await exploreTold(runtime, told, "sheep");
+  assert.equal(toldOf(first), true);
+  assert.match(textOf(first), /^not walked: go_to 30 0 first, or this explore sent again walks its own way; known places: a sheep went out of sight 1 minute ago at 30 0, 30 blocks from you; a sheep went out of sight 2 minutes ago at -20 5, 60 blocks from you; a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 400 40, 180 blocks from you$/u);
   assert.equal(navigations(runtime), 0);
-  const third = await exploreTold(runtime, told, "sheep");
-  assert.equal(toldOf(third), undefined);
-  assert.ok(navigations(runtime) > 0);
+  runtime.whereabouts = { sheep: whereaboutsOf("sheep", [place(700, 10, 190, 4), place(1158, -2335, 128), place(400, 40, 180, 9), place(-20, 5, 60, 2), place(30, 0, 30, 1)]) };
+  const second = await exploreTold(runtime, told, "sheep");
+  assert.equal(toldOf(second), undefined);
+  assert.doesNotMatch(textOf(second), /not walked/u);
+  assert.ok(navigations(runtime) > 0, "the same explore walks");
 });
 
-test("two creatures that drop the word: the nearest kept place of either is told", async () => {
+test("two creatures that drop the word: one answer names the kept place of each, the nearest first, and marks both", async () => {
   const runtime = knowing([facts("leather", { item: true })]);
   runtime.mobDrops = { leather: [{ mob: "cow", chance: 1, hostile: false, spawnsInDimension: true }, { mob: "horse", chance: 1, hostile: false, spawnsInDimension: true }] };
   runtime.whereabouts = { cow: whereaboutsOf("cow", [place(300, 0, 90)]), horse: whereaboutsOf("horse", [place(-60, 10, 40, 5, 2)]) };
   const told = new Set<string>();
   const first = await exploreTold(runtime, told, "leather");
-  assert.equal(textOf(first), "not walked: 2 horse went out of sight 5 minutes ago at -60 10, 40 blocks from you: go_to -60 10 first; this explore sent again walks its own way");
-  assert.deepEqual([...told], ["horse:-60:10"]);
-  assert.match(textOf(await exploreTold(runtime, told, "leather")), /a cow went out of sight 3 minutes ago at 300 0, 90 blocks from you/u);
+  assert.equal(textOf(first), "not walked: go_to -60 10 first, or this explore sent again walks its own way; known places: 2 horse went out of sight 5 minutes ago at -60 10, 40 blocks from you; a cow went out of sight 3 minutes ago at 300 0, 90 blocks from you");
+  assert.deepEqual([...told].sort(), ["cow", "horse"]);
+  assert.equal(toldOf(await exploreTold(runtime, told, "leather")), undefined, "the second send walks");
+});
+
+test("a creature with no kept place is marked with the others, and one told creature does not silence an untold one", async () => {
+  const runtime = knowing([facts("leather", { item: true })]);
+  runtime.mobDrops = { leather: [{ mob: "cow", chance: 1, hostile: false, spawnsInDimension: true }, { mob: "horse", chance: 1, hostile: false, spawnsInDimension: true }] };
+  runtime.whereabouts = { cow: whereaboutsOf("cow", [place(100, 0, 100)]), horse: whereaboutsOf("horse", []) };
+  const told = new Set<string>();
+  assert.equal(toldOf(await exploreTold(runtime, told, "leather")), true);
+  assert.deepEqual([...told].sort(), ["cow", "horse"]);
+  runtime.whereabouts = { cow: whereaboutsOf("cow", [place(100, 0, 100)]), horse: whereaboutsOf("horse", [place(-60, 10, 60)]) };
+  assert.equal(toldOf(await exploreTold(runtime, told, "leather")), undefined, "a herd seen later does not refuse the explore again");
+  assert.equal(toldOf(await exploreTold(runtime, new Set(["cow"]), "leather")), true, "an untold creature is still told");
+});
+
+test("a deep-water place keeps its boat note right after it in a several-place answer", async () => {
+  const runtime = sheepKept([place(1158, -2335, 128), place(400, 40, 180, 9)]);
+  runtime.water = { "0,-1": 0.9, "0,-2": 0.9 };
+  const text = textOf(await exploreTold(runtime, new Set<string>(), "sheep"));
+  assert.match(text, /^not walked: go_to 1158 -2335 first, or this explore sent again walks its own way; known places: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you \(deep water on the way needs a boat: get_items oak_boat\); a sheep went out of sight 9 minutes ago at 400 40, 180 blocks from you$/u);
 });
 
 test("with no kept sighting, a context with no told set, a failed read or a species loaded, the explore walks as today", async () => {

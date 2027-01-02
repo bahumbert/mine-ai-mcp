@@ -1,6 +1,6 @@
 /** What a search was allowed to spend, and the evidence it returns about progress. */
 import type { BlockPosition } from "../world/world.js";
-import type { RefusedDrop } from "../movements/catalogue.js";
+import type { RefusedDrop, RefusedRisk } from "../movements/catalogue.js";
 
 export interface SearchLimits {
   /**
@@ -64,20 +64,26 @@ export interface PartialRouteCheckpoint {
 /** What one search left out that a later one might allow, as the catalogue tells it and the evidence reports it. */
 export class SearchRefusals {
   #drop: RefusedDrop | undefined;
+  #risk: RefusedRisk | undefined;
   #farmland = false;
   /** The least damaging drop the search saw and refused. */
   readonly refusedDrop = (drop: RefusedDrop): void => {
     if (!this.#drop || drop.damage < this.#drop.damage) this.#drop = drop;
   };
+  /** The least damaging jump or drop the search left out for what a miss would cost, kept apart from the certain drop. */
+  readonly refusedRisk = (risk: RefusedRisk): void => {
+    if (!this.#risk || risk.damage < this.#risk.damage) this.#risk = risk;
+  };
   readonly refusedFarmland = (): void => { this.#farmland = true; };
 
-  evidence(): Pick<SearchEvidence, "refusedDrop" | "refusedFarmland"> {
-    return { ...(this.#drop && { refusedDrop: this.#drop }), ...(this.#farmland && { refusedFarmland: true }) };
+  evidence(): Pick<SearchEvidence, "refusedDrop" | "refusedRisk" | "refusedFarmland"> {
+    return { ...(this.#drop && { refusedDrop: this.#drop }), ...(this.#risk && { refusedRisk: this.#risk }), ...(this.#farmland && { refusedFarmland: true }) };
   }
 }
 
 export interface SearchEvidence {
   readonly refusedDrop?: RefusedDrop;
+  readonly refusedRisk?: RefusedRisk;
   /** Set when a move was left out because it would land on farmland. */
   readonly refusedFarmland?: true;
   readonly queued: number;

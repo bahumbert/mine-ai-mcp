@@ -74,7 +74,7 @@ test("vertical water edges require scoped air admission and retain asymmetric tr
       allowDigging: false, allowPlacing: false,
       ...(air === undefined ? {} : { dive: { origin: feet, airTicks: air } }),
     }),
-  }, { submergedAtEyes: true, onGround: false, aquaAffinity: false, effects: {} }).toArray();
+  }, { submergedAtEyes: true, onGround: false, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }).toArray();
   assert.equal(generate().some(({ to }) => to.y === 61), false);
   const edges = generate(300);
   const down = edges.find(({ to }) => to.x === 0 && to.y === 61 && to.z === 0);

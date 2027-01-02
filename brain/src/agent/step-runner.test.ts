@@ -24,6 +24,9 @@ import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { recordOf, StepRunner } from "./step-runner.ts";
+import { partLeft } from "./order-end.ts";
+import { orderCheckRuns, workGoesOn } from "../order-end-check.ts";
+import { orderCheckLine } from "../order-check.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import { errandOf, give, LOG, MIN } from "../village/errand-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
@@ -238,7 +241,7 @@ test("a home whose asked-for sign hangs right after its build is recorded whole;
 test("a skill's context carries claims", async () => {
   const runtime = new FakeRuntime();
   const { runner, memory } = stepRunnerFor(runtime);
-  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {}, wants: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
   const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null }, step: LOOK }, () => undefined);
   assert.deepEqual(context.claims, []);
@@ -251,7 +254,7 @@ test("a skill's context carries claims", async () => {
 
 test("a skill's context gives the wall step the board and the watch's own memo; with no village board it gives neither", async () => {
   const runtime = new FakeRuntime();
-  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {}, wants: () => {} };
   const contextOf = (villageBoard: VillageBoard | undefined) => {
     const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, ...(villageBoard !== undefined && { villageBoard }) };
     const body = new Body(runtime, () => {}, INSTANT_TYPING);
@@ -1019,6 +1022,27 @@ test("the step runner gives the skill the objective's told places: the first exp
   assert.equal(other.result.status === "done" ? other.result.told : null, true, "a new objective keeps no told place");
 });
 
+test("after a several-place answer, the go_to the first named place runs and walks there", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const sighting = (x: number, z: number, distance: number, minutesAgo: number) => ({ x, y: 64, z, distance, minutesAgo, count: 1 });
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [sighting(400, 40, 180, 9), sighting(1158, -2335, 128, 3)] } };
+  const { runner } = stepRunnerFor(runtime);
+  const play = async (work: Work, step: Step) => clock.settle(runner.runChosenStep(work, decision(step), await runtime.status()), 1_000);
+  const navigations = () => runtime.submitted.filter((call) => call.tool === "navigate");
+
+  const work = ownWork();
+  const answer = await play(work, { skill: "explore", toward: "east", chunks: 2, for: "sheep" });
+  assert.equal(answer.result.status === "done" ? answer.result.told : null, true);
+  assert.equal(answer.result.status === "done" ? answer.result.detail : "", "not walked: go_to 1158 -2335 first, or this explore sent again walks its own way; known places: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 400 40, 180 blocks from you");
+  assert.equal(navigations().length, 0, "the answer names the places and walks nowhere");
+  await play(work, { skill: "go_to", x: 1158, z: -2335 });
+  assert.equal(navigations().at(-1)?.input.x, 1158, "the go_to the first named place walks there");
+  assert.equal(navigations().at(-1)?.input.z, -2335);
+});
+
 test("the step runner gives an own objective's explore the animals' uses: it stops once for sheep that give food, a new objective stops again, an order's and a situation's explore never does", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -1658,4 +1682,86 @@ test("an ask of a player whose words the runner's family check refuses is not wh
   assert.equal(run.result.status, "failed", JSON.stringify(run.result));
   assert.match(JSON.stringify(run.result), /not fit for children/u);
   assert.deepEqual(runtime.said, []);
+});
+
+/** A runner whose bot stands at 0 0 with a hurt recorded 5 minutes ago at 100 100, on an installed mocked clock. */
+function runnerByDanger() {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 },
+    dangers: [{ dimension: null, position: { x: 100, y: 64, z: 100 }, at: new Date(Date.now() - 5 * MIN).toISOString(), died: false, reach: 16, threats: [{ name: "pillager", count: 1 }] }] };
+  return { runtime, ...stepRunnerFor(runtime) };
+}
+const WALK_THERE: Step = { skill: "go_to", x: 100, z: 100 };
+const navigationsOf = (runtime: FakeRuntime): number => runtime.submitted.filter((call) => call.tool === "navigate").length;
+
+test("a walk into a dangerous place is told once and nothing runs; sent again it walks, with no memory of a failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, failedSteps } = runnerByDanger();
+  const work = newWork({ text: "go there", requester: null, purpose: "exploring" });
+  const send = async () => {
+    const snapshot = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, decision(WALK_THERE), snapshot), 5_000);
+    return { run, record: await clock.settle(runner.recordStep(work, decision(WALK_THERE), run, snapshot), 5_000) };
+  };
+  const first = await send();
+  assert.equal(first.record?.outcome, "done");
+  assert.equal(first.record?.told, true);
+  assert.equal(first.record?.detail, "not started: at 100 100, where a pillager hurt you 5 min ago; this step sent again starts");
+  assert.equal(navigationsOf(runtime), 0);
+  assert.deepEqual([work.doneSteps, work.doneLabels], [0, []]);
+  assert.deepEqual(failedSteps.earlier(await runtime.status()), []);
+
+  const second = await send();
+  assert.equal(second.record?.told, undefined, second.record?.detail ?? "");
+  assert.ok(navigationsOf(runtime) > 0);
+});
+
+test("a held build keeps its bill and the wanted items", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner } = runnerByDanger();
+  const build: Step = { skill: "build", structure: "house", size: "small", x: 100, y: 64, z: 100 };
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  work.billed.add("oak_planks");
+  work.wanted.set("oak_log", 3);
+  const snapshot = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, decision(build), snapshot), 5_000);
+  const record = await clock.settle(runner.recordStep(work, decision(build), run, snapshot), 5_000);
+  assert.equal(record?.told, true, record?.detail ?? "");
+  assert.deepEqual([...work.billed], ["oak_planks"]);
+  assert.equal(work.wanted.get("oak_log"), 3);
+});
+
+for (const kind of ["night", "low_health"] as const) test(`a ${kind} menu's step is never held`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner } = runnerByDanger();
+  const own = newWork({ text: "build a house", requester: null, purpose: "building" });
+  const situation = pushSituation([own], { info: { kind, cause: "dusk", raisedAt: 0 }, order: null, told: false }, kind, decision(WALK_THERE));
+  const run = await clock.settle(runner.runChosenStep(situation, decision(WALK_THERE), await runtime.status()), 5_000);
+  assert.ok(run.result.status !== "stopped" && !run.result.detail.startsWith("not started:"), JSON.stringify(run.result));
+  assert.ok(navigationsOf(runtime) > 0);
+});
+
+test("a held build is no done step at an order's end: a part-built build stays open and no check or end line is asked", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner } = runnerByDanger();
+  const build: Step = { skill: "build", structure: "house", size: "small", x: 100, y: 64, z: 100 };
+  const work = newWork({ text: "build me a house", requester: "Tester", purpose: "building" });
+  work.steps.push({ step: "build house", skill: "build", outcome: "done", detail: "stage 1 of 4 built", goesOn: "stages 2-4 left" });
+  work.carried.push(null);
+  const snapshot = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, decision(build), snapshot), 5_000);
+  await clock.settle(runner.recordStep(work, decision(build), run, snapshot), 5_000);
+  const held = work.steps.at(-1);
+  assert.equal(held?.held, true, JSON.stringify(held));
+  assert.equal(workGoesOn(work.steps), true);
+  assert.equal(orderCheckRuns(work.objective, false, held), false);
+  assert.equal(orderCheckLine(work.objective, held, false), "");
+  // The check said "goes on" before the hold: a held step does not lose that.
+  work.steps.splice(0, 1, { step: "go there", outcome: "done", detail: "arrived" });
+  work.saidLeft = work.steps[0]!;
+  assert.equal(partLeft(work), true);
 });

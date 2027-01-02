@@ -326,7 +326,7 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   assert.match(request, /Things that could use doing, by what they are for: \n- \(/u);
   assert.match(request, /- \(caring\) your stone_pickaxe has 5 uses left/u);
   // With no house of its own the small home's blocks are one count, and the step names the starter (spec 2026-12-24-small-homes D2).
-  assert.match(request, /- \(caring\) you have no house of your own yet: a small home takes 25 full blocks of any kind, you carry \d+: fetch \d+ more \(soil or stone\), then \{"skill":"build","template":"small-home-europe","own":true\}/u);
+  assert.match(request, /- \(caring\) you have no house of your own yet: a small home takes 26 full blocks of any kind, you carry \d+: fetch \d+ more \(soil or stone\), then \{"skill":"build","template":"small-home-europe","own":true\}/u);
   assert.doesNotMatch(request, /a house of your own needs/u);
   assert.doesNotMatch(request, /- \(farming\) you have no farm yet/u);
 });
@@ -550,7 +550,7 @@ test("with no house the goal tier is told what a small one takes and how many fu
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
   // The dirt and cobblestone she carries (214) are the full blocks counted; the door, food and tools are not (spec D2).
-  assert.match(request, /- \(caring\) you have no house of your own yet, and you carry the 25 full blocks a small home takes \(214 usable\): \{"skill":"build","template":"small-home-europe","own":true\} builds it, for safe nights on land of your own\n/u);
+  assert.match(request, /- \(caring\) you have no house of your own yet, and you carry the 26 full blocks a small home takes \(214 usable\): \{"skill":"build","template":"small-home-europe","own":true\} builds it, for safe nights on land of your own\n/u);
 });
 
 test("a temporary own house is a home: the goal tier sees what is temporary and what improving it needs", async (t) => {

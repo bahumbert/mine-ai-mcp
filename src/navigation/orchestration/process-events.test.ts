@@ -62,6 +62,46 @@ test("an exhausted search whose nearest node is within 3 blocks of the start is 
   assert.match(text, /closest node was 3,63,0; the node nearest the goal is within 5 blocks of where the bot stands, so no route found gets it more than 5 blocks nearer; every reachable place was searched, so this direction is a dead end from here$/);
 });
 
+const REFUSED_RISK = { blocks: 8, damage: 6, landing: { x: 3, y: 69, z: 0 }, kind: "fall" as const };
+const refusedJump = (risk: { kind?: "fall" | "lava"; blocks?: number } = {}, acceptsRisk?: true) => describeCalculationFailure({
+  kind: "no_path",
+  search: { ...search, refusedRisk: { ...REFUSED_RISK, ...risk } },
+  closest: { ...closest, withinStartBlocks: 5 },
+  ...(acceptsRisk && { acceptsRisk }),
+});
+
+test("a walk that cannot take a refused jump is told it was not taken, as a fall or lava, and never that the direction is a dead end", () => {
+  // No period of its own: the callers add one.
+  for (const [risk, words] of [[{}, "over a fall of 8 blocks"], [{ kind: "lava", blocks: 2 }, "over lava"], [{ kind: "lava", blocks: 0 }, "beside lava"]] as const) {
+    const text = refusedJump(risk);
+    assert.ok(text.endsWith(`nearer. One jump ${words} (landing 3 69 0) was not taken; go_to 3 69 0 tells what it costs`), text);
+    assert.doesNotMatch(text, /dead end/u);
+  }
+});
+
+test("a refused jump told before what was replanned around leaves no stray period", () => {
+  const text = describeCalculationFailure({
+    kind: "no_path",
+    search: { ...search, refusedRisk: REFUSED_RISK },
+    closest,
+    after: { kind: "operation_failed", stepId: "s", phase: "breaking", observation: "The pickaxe is gone." },
+  });
+  assert.match(text, /was not taken; go_to 3 69 0 tells what it costs, while replanning after a movement failure: The pickaxe is gone\.$/u);
+});
+
+test("a walk that can accept a jump gets neither sentence from the failure text", () => {
+  assert.doesNotMatch(refusedJump({}, true), /was not taken|dead end/u);
+});
+
+test("a search that ran out of time says nothing of a refused jump", () => {
+  const text = describeCalculationFailure({
+    kind: "search_limit",
+    search: { ...search, refusedRisk: REFUSED_RISK },
+    limit: { kind: "search_time", limit: 2000, observed: 2001, closest },
+  });
+  assert.doesNotMatch(text, /was not taken/u);
+});
+
 test("a calculation failure that followed a movement failure says what it was replanning around", () => {
   const after = {
     kind: "operation_failed" as const,

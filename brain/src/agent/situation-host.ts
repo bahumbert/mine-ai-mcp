@@ -13,37 +13,19 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
 import type { BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import { sleepMs } from "../wall-timers.ts";
-import { HungerFoods, hungerObjective } from "./hunger-watch.ts";
+import { HungerFoods } from "./hunger-watch.ts";
+import { objectiveText } from "./situation-objective.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import type { DecisionsHost, PendingDecision, PendingStop } from "./pending-decision.ts";
 import { checkShelterOffer, coveredForNight } from "./shelter-ground.ts";
 import { eventEvidence, evidence, journalEvidence } from "./situation-evidence.ts";
-import { situationView, type SituationView } from "./situation-options.ts";
+import { situationView, withStay, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, isHomeShutIn, restsOnLand, sleepsItself, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { handoffController, objectiveWork, pushSituation, workUnderQuestion } from "./stack.ts";
 import { AwaitedLineChecks } from "../second-look.ts";
 import { refreshRefusal, refuseWithheld, type PickJournal } from "./withheld-pick.ts";
+import { inBedShelterPhase, inSleepShelter, wayOutLine } from "./way-out.ts";
 import { runningWords, type Work } from "./work.ts";
-
-/** A `sleep` step in the shelter it dug for its bed (spec 2026-12-07-l4b-shelter-bed D5). */
-function inBedShelterPhase(running: Work["running"] | undefined): boolean {
-  return running?.step.skill === "sleep" && running.shelterPhase === true;
-}
-
-/** In that shelter and not asleep: the step is then treated as a running `dig_shelter`. */
-function inSleepShelter(running: Work["running"], snapshot: BotSnapshot): boolean {
-  return inBedShelterPhase(running) && snapshot.clock?.sleeping !== true;
-}
-
-/** The event objective tells the model what it is deciding, without choosing its response. */
-export function objectiveText(info: SituationInfo): string {
-  if (info.kind === "bedtime") return "beds work now: decide what to do until day";
-  if (info.kind === "night") return "night has fallen: decide what to do until day";
-  if (info.kind === "respawn") return "you died and respawned: decide what to do now";
-  if (info.kind === "hungry") return hungerObjective({ food: info.food ?? 0 });
-  if (info.kind === "hit") return "someone hit you: decide what to do now";
-  return `your health is low (${info.health}/20): decide what to do now`;
-}
 
 export class SituationDecisions implements SituationHost {
   readonly watch: SituationWatch;
@@ -58,6 +40,7 @@ export class SituationDecisions implements SituationHost {
   private deathId: string | null = null;
   private observations = 0;
   private stopped = 0;
+  private keptShuts = 0;
   private latest: BotSnapshot | null = null;
   private readonly foods = new HungerFoods(() => this.host.options.runtime, () => this.host.options.persona.username);
   readonly lineChecks = new AwaitedLineChecks(); // of an order's line, in the work loop: a situation's step ends it
@@ -274,14 +257,19 @@ export class SituationDecisions implements SituationHost {
         this.refreshChosen(pending);
         await this.checkGround(pending, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
+        const keptBefore = this.keptShuts; // read before the way out is: a hole kept shut from here on is not in the line
+        const wayOut = await wayOutLine(this.host.options.runtime, { shelter: this.host.shelter() }, this.latest ?? pending.input.snapshot, this.host.stack.findLast((work) => work.running !== null)?.running ?? null);
+        if (!this.isCurrent(pending) || signal.aborted) return;
+        pending.input = { ...pending.input, wayOut, farmOffered: this.host.farmOffered(), ...(wayOut !== undefined && { situation: { ...pending.input.situation!, view: withStay(pending.input.situation!.view, this.latest ?? pending.input.snapshot) } }) };
         refreshRefusal(pending);
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
         this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
-        pending.input = { ...pending.input, farmOffered: this.host.farmOffered() };
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
-        if (!refuseWithheld(pending, answer, this.pickJournal(pending))) { await this.apply(pending, answer); return; }
+        const blind = () => wayOut === undefined && keptBefore !== this.keptShuts;
+        if (blind()) { this.describeRunning(pending, this.latest ?? pending.input.snapshot); continue; } // kept shut while it thought: asked again
+        if (!refuseWithheld(pending, answer, this.pickJournal(pending))) { await this.apply(pending, answer, blind); return; }
         if (++unusable >= 2) { this.decided(pending, "no usable answer"); return; }
       } catch (error) {
         if (!this.isCurrent(pending) || signal.aborted) return;
@@ -341,12 +329,17 @@ export class SituationDecisions implements SituationHost {
     const info = { ...pending.info, cause: bedtimeCause(snapshot) };
     evidence.set(info, evidence.get(pending.info)!);
     pending.info = info;
+    this.describeRunning(pending, snapshot);
+    return true;
+  }
+
+  /** Describes the question by what runs now: the work and step under it, and their menu. */
+  private describeRunning(pending: PendingDecision, snapshot: BotSnapshot): void {
     pending.running = this.host.stack.at(-1); pending.runningStep = pending.running?.running ?? null;
     pending.ordinary = objectiveWork(this.host.stack); pending.order = pending.ordinary?.objective.requester != null ? pending.ordinary : null;
     const combatStance = this.host.combatStanceView?.(snapshot);
     pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), paused: this.host.stack.map((work) => work.objective), situation: { info: pending.info, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance), objective: pending.running?.objective ?? null, running: pending.runningStep === null ? null : runningWords(pending.runningStep), deciding: true } };
     pending.offered = pending.input.situation!.view;
-    return true;
   }
 
   /** Eligible by the status just read and by the newest observation. */
@@ -367,7 +360,7 @@ export class SituationDecisions implements SituationHost {
     void this.host.options.mind.mayBeSaid(this.persona, say, signal).then((fit) => { if (fit && !signal.aborted) this.host.speak(say); });
   }
 
-  private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
+  private async apply(pending: PendingDecision, answer: WorkDecision, blind: () => boolean): Promise<void> {
     if (pending.info.kind === "bedtime") {
       const snapshot = await this.readStatus();
       if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
@@ -390,7 +383,7 @@ export class SituationDecisions implements SituationHost {
     // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();
     const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);
-    const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
+    const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told, wayOutShown: pending.input.wayOut !== undefined }, pending.input.objective.text, answer);
     situation.lastSnapshot = this.latest ?? pending.input.snapshot; // its planned step is judged by it before it begins (a hide by day or by night)
     this.lineChecks.stop(new Error("[LINE_CHECK_STOPPED] a situation's step waits"));
     const stopped = this.stopped;
@@ -403,6 +396,7 @@ export class SituationDecisions implements SituationHost {
       ? pending.running !== undefined && this.host.stack.includes(pending.running) ? pending.running.running?.controller : undefined
       : pending.runningStep?.controller;
     for (const toStop of new Set([...handedOver, controller, handoffController(this.host.stack)])) if (toStop !== undefined) this.stopAtSafePoint(situation, toStop); // a hand-off started since the raise: its controller is read now
+    if (blind() && situation.planned !== null) this.dropChoice(situation, "the mob at the way out"); // kept shut while the status was read
     for (const work of replacedHits(this.host.stack, situation)) this.endWork(work, "replaced by a newer hit by the same player");
     this.finishEndings();
     this.host.wake();
@@ -423,6 +417,13 @@ export class SituationDecisions implements SituationHost {
     this.host.journal({ kind: "situation", event: "dropped", situation: info.kind, text: info.cause, eventId: evidence.get(info)?.eventId, answer: describeStep(work.planned!.step), detail: `replaced by ${by}` });
     work.planned = null;
     delete work.situation!.canStart;
+  }
+
+  /** A shelter kept its hole shut: a waiting choice whose question named no mob at the way out is dropped and asked again (D4.4). */
+  shelterKeptShut(): void {
+    this.keptShuts++;
+    const waiting = this.waitingChoice();
+    if (waiting !== undefined && waiting.situation!.wayOutShown !== true) this.dropChoice(waiting, "the mob at the way out");
   }
 
   /** A player's order replaces a waiting choice of every kind but bedtime; a waiting bedtime ends by its own fence at the next observation (a3). */
@@ -580,7 +581,8 @@ export class SituationDecisions implements SituationHost {
     await this.foods.read(work.situation.info, snapshot, this.host.runSignal(), new AbortController().signal);
     const offered = this.view(work.situation.info, snapshot, running, objectiveWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
     const view = await this.checkDigOffer(offered, this.host.runSignal());
-    return { info: this.newestInfo(work.situation.info, snapshot), view, objective: running?.objective ?? null, running: null, deciding: false };
+    const stay = await wayOutLine(this.host.options.runtime, { shelter: this.host.shelter() }, snapshot, running?.running ?? null) !== undefined;
+    return { info: this.newestInfo(work.situation.info, snapshot), view: stay ? withStay(view, snapshot) : view, objective: running?.objective ?? null, running: null, deciding: false };
   }
 
   /** A respawn's cause is read again from the newest snapshot: its pile may have changed since the raise (spec D4); the arrival stays as it was at the raise. */

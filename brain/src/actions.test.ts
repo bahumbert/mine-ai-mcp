@@ -495,6 +495,7 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.doesNotMatch(usage("drop_item"), /what you drop is lost/u);
   assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
+  assert.ok(usage("level_area").includes("floor of dirt (or spare stone)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
   // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.

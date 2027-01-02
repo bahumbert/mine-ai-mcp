@@ -9,6 +9,7 @@ import type { MovementKind } from "./movement.js";
 import type { DiveAdmission } from "../world/swimming.js";
 import type { FallRule } from "../../world/fall-damage.js";
 import type { DarkStepPriceProvider } from "../step-field.js";
+import type { BodyHarm } from "./step-harm.js";
 
 export interface ToolSelection {
   readonly itemType: number | null;
@@ -25,6 +26,10 @@ export interface DigContext {
   readonly onGround: boolean;
   readonly aquaAffinity: boolean;
   readonly effects: Readonly<Record<string, number>>;
+  /** Water Breathing or Conduit Power is active: the body's breath lasts no limit a route must respect (`movement-candidates` `offer`). */
+  readonly breathesUnderWater: boolean;
+  /** The standing body's eyes are under water at its feet (`eyesWetStandingAt`): a dig it starts is priced under water, the eyes' rule. */
+  readonly eyesWetStanding: boolean;
 }
 
 export interface DigTimeEstimator {
@@ -115,6 +120,7 @@ export interface HurtingDropSnapshot {
   readonly criticalHealth: number;
   readonly budget: number | null;
   readonly rule: FallRule;
+  readonly maxHealth: number;
 }
 
 export interface MovementPolicy {
@@ -127,6 +133,13 @@ export interface MovementPolicy {
    * the production policy; an escape leg lets such a break through (see `NavigationRun`), a normal search never asks.
    */
   opensOnlyIntoFlowingWater?(x: number, y: number, z: number, world: WorldView): boolean;
+  /**
+   * Whether the block at this cell may be dug with liquid on top of it: a roof, or a floor under feet standing in water.
+   * Set only by an escape leg (`relaxedForEscape`, as `opensOnlyIntoFlowingWater`), so the ordinary policy never digs
+   * under liquid. A flooded hole under a dirt roof has no way out otherwise (plan 2026-12-28-fix-water-body, D1);
+   * `settleClearance` asks it once the cell above is wet, and the target must not fall.
+   */
+  opensUnderLiquid?(x: number, y: number, z: number, world: WorldView): boolean;
   readonly allowDigging: boolean;
   readonly allowPlacing: boolean;
   readonly allowDoors: boolean;
@@ -181,6 +194,8 @@ export interface MovementPolicy {
    */
   readonly heuristicWeight: number;
   readonly digTimeEstimator: DigTimeEstimator;
+  /** The ticks of a dry, grounded dig of this block with the quickest tool the game has, carried or not. */
+  quickestToolTicks?(block: BlockObservation): number;
   /** Whether this block may be broken at this cell, given its neighbours in `world`, and with what. */
   evaluateBreak(block: BlockObservation, position: BlockPosition, world: WorldView): BreakEvaluation;
   /**
@@ -198,6 +213,17 @@ export interface MovementPolicy {
   decideStep(x: number, y: number, z: number, world: WorldView): PolicyDecision;
   /** Optional hazard check for the actual transition, such as a jump through an overhead cloud. */
   decideMovement?(kind: MovementKind, from: BlockPosition, to: BlockPosition): PolicyDecision;
+  /**
+   * Whether a body standing with its feet at (x, y, z) touches lava at rest (`lavaTouchesBody`: lava beside the feet or head cell,
+   * or under a side cell the body can slide into). The search prices the first step into such a stretch (`step-harm.ts`). Absent: nothing is priced.
+   */
+  touchesLava?(x: number, y: number, z: number, world: WorldView): boolean;
+  /** One search's reading of `touchesLava`, set only while the body's harm is weighed: the catalogue walks such cells and marks their steps. */
+  besideLava?(cell: BlockPosition): boolean;
+  /** The body one search weighs a missed jump or drop against (`step-harm.ts`). Absent: no fall is weighed. */
+  readonly bodyHarm?: BodyHarm;
+  /** The ticks a missed jump into lava costs in this search (nothing where the price is waived); absent: `lavaPrice`. */
+  riskLavaPrice?(): number;
   /** Whether the route may place a scaffold in this cell, and at what penalty. */
   decidePlace(x: number, y: number, z: number, world: WorldView): PolicyDecision;
 }

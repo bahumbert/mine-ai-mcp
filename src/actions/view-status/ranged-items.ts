@@ -1,10 +1,8 @@
 // Registry-derived item names for the status readout: the ranged items and the bed a player would craft.
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Recipe as RecipeType } from "prismarine-recipe";
 import { familyIndexOf, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
 
-const require = createRequire(import.meta.url);
 const cache = new WeakMap<Bot["registry"], WeakMap<FamilyIndex, Map<ItemFamily, string | null>>>();
 
 /** The first member whose recipe consumes no member of its own family. */

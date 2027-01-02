@@ -20,7 +20,8 @@ export type RouteExecutionResult =
   | { readonly kind: "goal_satisfied"; readonly arrival: BlockPosition }
   | { readonly kind: "goal_revised" }
   | { readonly kind: "invalidated" }
-  | { readonly kind: "failed"; readonly step: PlannedStep; readonly failure: MovementFailure }
+  /** `refusedTakeoff`: the body's health refused the step's risk, which says nothing about the move: it is no failed edge. */
+  | { readonly kind: "failed"; readonly step: PlannedStep; readonly failure: MovementFailure; readonly refusedTakeoff?: true }
   | { readonly kind: "cancelled" }
   | WalkRefusal;
 
@@ -55,18 +56,22 @@ export interface RouteExecutionRequest {
   readonly stepCompleted: (step: PlannedStep, arrival: BlockPosition) => StepDecision;
   readonly hurtingDropNow?: () => HurtingDropSnapshot;
   readonly hurtingDropLanded?: (receipt: { readonly blocks: number; readonly damage: number }) => void;
+  /** A step that needed the caller's consent left the ground. */
+  readonly riskTaken?: () => void;
+  /** The damage the unspent consent accepts now (Infinity for a proof, 0 with none): what a consented step's risk is checked against at takeoff. */
+  readonly riskAccepted?: () => number;
 }
 
 export type MovementResult =
   | { readonly kind: "completed"; readonly arrival: BlockPosition }
-  | { readonly kind: "failed"; readonly observation: string; readonly preconditionChanged?: true }
+  | { readonly kind: "failed"; readonly observation: string; readonly preconditionChanged?: true; readonly refusedTakeoff?: true }
   | { readonly kind: "invalidated" }
   | { readonly kind: "cancelled" }
   | WalkRefusal;
 
 export type StepResult =
   | { readonly kind: "completed"; readonly arrival: BlockPosition }
-  | { readonly kind: "failed"; readonly failure: MovementFailure }
+  | { readonly kind: "failed"; readonly failure: MovementFailure; readonly refusedTakeoff?: true }
   | { readonly kind: "invalidated" }
   | { readonly kind: "cancelled" }
   | WalkRefusal;

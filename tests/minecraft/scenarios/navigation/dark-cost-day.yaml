@@ -6,7 +6,7 @@ description: >-
   high) through a stone block (z -10..10, four high): sky light falls by one a cell from each mouth, so the 36 cells x
   14..49 read sky 0 and block 0 (the driver counts them through the bot's own light reader and needs 30). Leg 1: from
   the west of the block to the east of it, y -60 given. The tunnel is the short way; the open way round the block is
-  longer (see costs: the model's cheapest walk, 4 ticks a block, 4 more for a dark cell after the price). Before the
+  longer (see costs: the model's cheapest walk, 4 ticks a block, 8 more for a covered dark cell after the price: the actor wears no gear). Before the
   price the tunnel is cheaper, after it the open way: red before (the walk takes the tunnel), green after. Leg 2 (the
   control, a price and not a ban): the driver has the server build two stone fins at x 64 (z 3..78 and -78..-3, three
   high), the way back to the west from the east end then costs about 2.7 times the tunnel's: the tunnel is still taken,
@@ -43,16 +43,17 @@ params:
     open:
       - { from: [20, -60, 11], to: [44, -60, 200] }
       - { from: [20, -60, -200], to: [44, -60, -11] }
-  # The model's cheapest walk (ticks: 4 a block, times 1.41 on a diagonal, 4 more for a dark cell after the price; tests/minecraft/drivers/nav-scene-model.ts).
-  # Leg 1: the tunnel is the short way (276); the open way is 28 % longer (355); the price makes the tunnel 420, so the open way wins.
-  # Leg 2: the open way is 751 (172 % longer): the tunnel (276, 420 after the price) is taken.
+  # The model's cheapest walk (ticks: 4 a block, times 1.41 on a diagonal, 8 more for a covered dark cell after the price, for an actor with no gear;
+  # tests/minecraft/drivers/nav-scene-model.ts). The 36 tunnel cells are covered (sky 0, block 0).
+  # Leg 1: the tunnel is the short way (276); the open way is 28 % longer (355); the price makes the tunnel 564, so the open way wins.
+  # Leg 2: the open way is 751 (172 % longer): the tunnel (276, 564 after the price) is taken.
   costs:
     open-after-price:
       before: { tunnel: 276, open: 355 }
-      after: { tunnel: 420, open: 355 }
+      after: { tunnel: 564, open: 355 }
     tunnel-kept-when-the-open-way-is-much-longer:
       before: { tunnel: 276, open: 751 }
-      after: { tunnel: 420, open: 751 }
+      after: { tunnel: 564, open: 751 }
   settleTicks: 200
   legs:
     - name: open-after-price

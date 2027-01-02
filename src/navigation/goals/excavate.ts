@@ -21,8 +21,19 @@ export interface ExcavationStance {
 
 type PreparedExcavation = Extract<Excavation, { readonly kind: "prepared" }>;
 
+/**
+ * What the breath limit said of one stance: null when it can dig, else why its dig outlasts a breath. A failed route
+ * gives that cause only when no stance it met could dig.
+ */
+export type StanceBreathReport = (refusal: string | null) => void;
+
 /** The excavation of `target` from this stance, or null when the stance may not dig it. */
-export function excavationFromStance(stance: ExcavationStance, target: BlockPosition, policy: MovementPolicy): PreparedExcavation | null {
+export function excavationFromStance(
+  stance: ExcavationStance,
+  target: BlockPosition,
+  policy: MovementPolicy,
+  report?: StanceBreathReport,
+): PreparedExcavation | null {
   const { feet, stand, world, digContext } = stance;
   // A stationary completion keeps its support. Underfoot excavation is
   // already a priced downward movement in the catalogue.
@@ -40,11 +51,16 @@ export function excavationFromStance(stance: ExcavationStance, target: BlockPosi
   if (body.kind === "loaded" && body.traits.liquid === "water" &&
     !waterMiningStance((x, y, z) => world.blockAt(x, y, z), feet, digContext.onGround)) return null;
   const excavation = prepareExcavation({ world, policy, position: target, standing: stand, digContext });
-  return excavation.kind === "unavailable" ? null : excavation;
+  if (excavation.kind !== "unavailable") {
+    report?.(null);
+    return excavation;
+  }
+  if (excavation.outlastsBreath) report?.(excavation.reason);
+  return null;
 }
 
 /** Reaching a block is not completion: search must also pay for its excavation. */
-export function excavateGoal(target: BlockPosition): Goal {
+export function excavateGoal(target: BlockPosition, report?: StanceBreathReport): Goal {
   const approach = nearGoal(target, DIG_REACH);
   return {
     resolve: (observation) => {
@@ -63,7 +79,7 @@ export function excavateGoal(target: BlockPosition): Goal {
             feet, stand, world, digContext,
             floating: actualStart ? actualStart.stance === "swimming" : !digContext.onGround,
             supportWorld: actualStart ? context.world : world,
-          }, target, context.policy);
+          }, target, context.policy, report);
           return excavation === null ? null : stationaryExcavation(state, excavation, stand);
         },
       };

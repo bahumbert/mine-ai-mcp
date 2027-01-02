@@ -9,6 +9,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { type FakeHarness, createFakeBot } from "./fake-bot.js";
 import { BURN_AFTER_FIRE_BLOCK_TICKS, BURN_AFTER_LAVA_TICKS, FIRE_BLOCK_LIGHTS_AFTER_TICKS } from "./fake-bot-fire.js";
+import { LAVA_HIT_DAMAGE } from "../../survival/perception/burn.js";
 import type { FakeCell } from "./fake-world.js";
 
 const TICK_MS = 50;
@@ -41,11 +42,11 @@ async function burnAfter(harness: FakeHarness, contact: FakeCell, stay: number, 
   return null;
 }
 
-test("a body leaving lava burns on for 300 ticks and takes 14 hurts of on_fire, one each 20 ticks", async () => {
+test("a body leaving lava burns on for 300 ticks and takes 14 hurts of on_fire, one each 20 ticks, after the lava hit of 4", async () => {
   const harness = scene();
   const out = await burnAfter(harness, { name: "lava", properties: { level: 0 } }, 1);
   assert.equal(out, BURN_AFTER_LAVA_TICKS + READ_LATE, "read as the contract check reads it: 301");
-  assert.equal(harness.bot.health, 20 - 14);
+  assert.equal(harness.bot.health, 20 - LAVA_HIT_DAMAGE - 14);
 });
 
 test("a body leaving a fire block or a soul fire block burns on for its 176 ticks and takes 8 hurts, at 20 tps and at 10 tps", async () => {
@@ -68,10 +69,10 @@ test("a fire block lights a body only after 20 ticks in it, as the server did (c
   }
 });
 
-test("lava burns at 10 tps as at 20: 300 ticks and 14 hurts", async () => {
+test("lava burns at 10 tps as at 20: 300 ticks and 14 hurts, after the lava hit of 4", async () => {
   const harness = scene(10);
   assert.equal(await burnAfter(harness, { name: "lava", properties: { level: 0 } }, 1), BURN_AFTER_LAVA_TICKS + READ_LATE);
-  assert.equal(harness.bot.health, 20 - 14);
+  assert.equal(harness.bot.health, 20 - LAVA_HIT_DAMAGE - 14);
 });
 
 test("a second contact never shortens the burn: lava then fire keeps lava's end, fire then lava takes lava's", async () => {

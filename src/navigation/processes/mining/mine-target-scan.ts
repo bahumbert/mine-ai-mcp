@@ -7,6 +7,8 @@ import { droppedItemName } from "../../../world/item-pickup.js";
 import { botEyesInWater } from "../../../world/eyes-in-water.js";
 import { findLoadedBlockPositions } from "../../../world/loaded-block-scan.js";
 import { excavationFromStance } from "../../goals/excavate.js";
+import { breathesUnderWater } from "../../mineflayer/observed-player.js";
+import { eyesWetStandingAt } from "../../search/dig-context.js";
 import { navigationFeet } from "../../world/block-geometry.js";
 import type { BlockPosition } from "../../index.js";
 import { breaksFromHere, targetInSight, waterStanceNeedsPreparation, workingCells } from "./mine-target-goal.js";
@@ -109,13 +111,20 @@ function admitMineTarget(bot: Bot, request: MineAdmissionRequest, blacklist: Min
   const target: MineBlockTarget = { position: block.position, kind: "block", routeMayBreak: decision.routeMayBreak, excludedStances,
     ...(decision.drained && { drained: true as const }) };
   // Refuse only this scan: a later world change can open a stance (t00780, 2026-11-27).
-  if (!target.routeMayBreak && workingCells(bot, target, request.movements).length === 0) {
-    const refused = blacklist.stanceRefusals.get(key);
-    const reason = refused === undefined ? "no working stance beside it is open" : `every working stance was refused: ${refused}`;
-    recordRejection(scan, { reason, kind: "other" });
+  const closed = target.routeMayBreak ? null : noWorkingStance(bot, target, request.movements, blacklist.stanceRefusals.get(key));
+  if (closed !== null) {
+    recordRejection(scan, { reason: closed, kind: "other" });
     return;
   }
   scan.blocks.push(target);
+}
+
+/** Why no working cell of a target the route may not break is left, or null while one is. */
+function noWorkingStance(bot: Bot, target: MineBlockTarget, movements: MineRequest["movements"], refused: string | undefined): string | null {
+  let breath: string | null = null;
+  if (workingCells(bot, target, movements, (reason) => { breath = reason; }).length > 0) return null;
+  if (refused !== undefined) return `every working stance was refused: ${refused}`;
+  return breath ?? "no working stance beside it is open";
 }
 
 /** Whether an admitted target's dig can start from where the body stands, by the rule of the work that would take it. */
@@ -128,7 +137,10 @@ function isWorkableFromStance(bot: Bot, request: MineAdmissionRequest, target: M
   const swimming = !bot.entity.onGround && Reflect.get(bot.entity, "isInWater") === true;
   return excavationFromStance({
     feet, stand: bot.entity.position, floating: swimming, world, supportWorld: world,
-    digContext: { submergedAtEyes: botEyesInWater(bot), onGround: bot.entity.onGround, aquaAffinity: false, effects: {} },
+    digContext: {
+      submergedAtEyes: botEyesInWater(bot), onGround: bot.entity.onGround, aquaAffinity: false, effects: {},
+      breathesUnderWater: breathesUnderWater(bot), eyesWetStanding: eyesWetStandingAt(world.blockAt, bot.entity.position),
+    },
   }, target.position, request.movements) !== null;
 }
 

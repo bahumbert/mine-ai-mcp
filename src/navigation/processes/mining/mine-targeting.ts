@@ -59,6 +59,8 @@ export class MineTargeting {
   readonly #blockStances = new Map<string, ReadonlySet<string>>();
   /** Why the last stance of each block target was refused, for the scan's refusal once none is left. */
   readonly #stanceRefusals = new Map<string, string>();
+  /** What this route leg's stances said of each block target: null once one could dig it, else the breath refusal. */
+  readonly #breathRefusals = new Map<string, string | null>();
   readonly #casts: CastTargets;
   /** Sources beside a target already poured on once; a second look seals them. */
   readonly #touchingCasts = new Set<string>();
@@ -365,7 +367,7 @@ export class MineTargeting {
     }
     if (this.#water.kind === "pending") this.#targets = [this.#water.target];
     if (this.#water.kind === "failed") this.#targets = [];
-    this.#goal = this.#targets.length === 0 ? null : anyGoal(this.#targets.map((target) => mineTargetGoal(this.bot, target, this.request.movements)));
+    this.#goal = this.#targets.length === 0 ? null : anyGoal(this.#targets.map((target) => this.#targetGoal(target)));
     if (this.#targets.length === 0 && this.request.explore && this.#branchGoal === null) {
       const feet = this.bot.entity.position.floored();
       this.#branchGoal = branchMiningGoal({ x: feet.x, y: feet.y, z: feet.z });
@@ -376,6 +378,24 @@ export class MineTargeting {
     this.#refreshedAtMs = this.#now();
     this.announce();
     return this.#targets;
+  }
+
+  /** One target's goal, keeping what its stances say of the breath limit. */
+  #targetGoal(target: MineTarget): Goal {
+    return mineTargetGoal(this.bot, target, this.request.movements, (refusal) => {
+      const key = cellKey(target.position);
+      if (refusal === null || this.#breathRefusals.get(key) !== null) this.#breathRefusals.set(key, refusal);
+    });
+  }
+
+  /** A new route leg: what earlier stances said of the breath is not the cause of what fails next. */
+  forgetBreathRefusals(): void {
+    this.#breathRefusals.clear();
+  }
+
+  /** The cause to add to a failed route's words: every stance this leg met that was judged for `target` lacked the breath. */
+  breathRefusal(target: MineTarget): string | null {
+    return target.kind === "block" ? (this.#breathRefusals.get(cellKey(target.position)) ?? null) : null;
   }
 
   /** Notify from the refresh itself, so route-time changes cannot leave observers stale. */

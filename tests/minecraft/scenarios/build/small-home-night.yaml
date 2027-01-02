@@ -4,7 +4,7 @@ name: small-home-night
 tags: [acceptance, exclusive]
 description: >-
   The real Agent builds a small home on grass (the build skill, template small-home-europe, asked by a scripted model) from the
-  26 full blocks it carries, with a bed in the room and 4 dirt given. At night the scripted model asks for the shut-in (dig_shelter
+  27 full blocks it carries, with a bed in the room and 4 dirt given. At night the scripted model asks for the shut-in (dig_shelter
   home, no minutes). Witnesses: N1 both doorway cells are solid; N2 the bot is asleep in the room; N3 in the morning the step ends
   done and both doorway cells are empty again. Not proven: the model's own choice to shut in (it is scripted).
 
@@ -22,12 +22,12 @@ players:
     op: true
     pos: [0.5, -60, 0.5]
     inventory:
-      # The first item is held. The 26 full blocks of the home: 12 dirt, 8 cobblestone, 6 netherrack. The tools of the site's
+      # The first item is held. The 27 full blocks of the home (one spare): 13 dirt, 8 cobblestone, 6 netherrack. The tools of the site's
       # levelling are carried as in small-home-at-hand.yaml.
       - { item: iron_shovel, count: 1 }
       - { item: iron_hoe, count: 1 }
       - { item: iron_axe, count: 1 }
-      - { item: dirt, count: 12 }
+      - { item: dirt, count: 13 }
       - { item: cobblestone, count: 8 }
       - { item: netherrack, count: 6 }
 

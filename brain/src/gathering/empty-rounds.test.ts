@@ -409,7 +409,7 @@ test("a waiting tool that nothing can supply ends on the tool's own stall reason
   assert.doesNotMatch(detail, /cannot work out how to get/u, detail);
 });
 
-const NOTHING: Round = { collect: new Map(), forItems: new Map(), recipeLeaves: new Map(), hunt: new Map(), tableFirst: false, toolFirst: null, toolFirstKind: null, replacement: null, craft: [], smelt: [] };
+const NOTHING: Round = { collect: new Map(), forItems: new Map(), recipeLeaves: new Map(), hunt: new Map(), tableFirst: false, toolFirst: null, toolFirstKind: null, replacement: null, craft: [], intermediates: [], smelt: [] };
 const GLASS: SmeltJob = { output: "glass", count: 3, input: "sand", fuel: "coal", fuelCount: 1, fuelWorth: 8 };
 const FURNACE_STOCK = [{ name: "furnace", count: 1 }, { name: "sand", count: 3 }, { name: "coal", count: 1 }];
 const REMAKE: NonNullable<Round["replacement"]> = { kind: "pickaxe", tool: "stone_pickaxe", need: [], required: false, candidate: "stone_pickaxe" };

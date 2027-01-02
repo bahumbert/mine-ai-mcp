@@ -3,10 +3,11 @@ import test, { type TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import { installNativeDigClock, longestBreakDurationMs } from "../../navigation/index.js";
 import type { ActionRunnerOptions } from "../../session/action-runner.js";
-import { type FakeClock, type FakeWorld, createFakeClock, itemOf } from "../../test-support/fake-bot/index.js";
-import { AIR_TICKS_PER_POINT, setAir, setAirTicks, type WaterFixtureOptions, waterFixture } from "../../test-support/water.js";
+import { type FakeClock, type FakeWorld, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { AIR_TICKS_PER_POINT, setAir, type WaterFixtureOptions, waterFixture } from "../../test-support/water.js";
 import { LETHAL_REFLEX_RETRY_TICKS, type SurvivalTransition } from "../control/contract.js";
 import { watchAirHistory } from "../../world/air-supply.js";
+import { standingEyesInWater } from "../../world/eyes-in-water.js";
 import { attachBreathReflex } from "./breath.js";
 
 /** A bot at (0, 64, 0) in the shared fake with a reflex driver, its clock and the controls it set in order. */
@@ -15,10 +16,19 @@ function diver(t: TestContext, runnerOptions: ActionRunnerOptions = {}, clock: F
   return { ...fixture, clock };
 }
 
+/**
+ * Sinks the bot at (0, 64, 0) in source water from its feet to two cells over its eyes, so rising gives no air. The
+ * server's meter is held at `airTicks`: its own count would replace the value a test writes.
+ */
+function submerge(fixture: ReturnType<typeof diver>, airTicks: number): void {
+  for (const y of [64, 65, 66, 67]) fixture.harness.world.setCell(new Vec3(0, y, 0), "water");
+  fixture.harness.breath.hold(airTicks);
+  fixture.entity.isInWater = true;
+}
+
 test("an owned dive uses its escape floor and preserves the failed budget after ownership transfers", async (t) => {
   const fixture = diver(t);
-  setAir(fixture.bot, 10);
-  fixture.entity.isInWater = true;
+  submerge(fixture, 10 * AIR_TICKS_PER_POINT);
   let floor: number | null = 70;
   const outcomes: SurvivalTransition[] = [];
   fixture.reflex.onTransition((event) => { if (event.kind === "outcome") outcomes.push(event); });
@@ -50,8 +60,7 @@ test("missing own air cannot claim the body using stale oxygenLevel", async (t) 
 
 test("closing a breath takeover releases it even after physics stops", async (t) => {
   const fixture = diver(t);
-  setAir(fixture.bot, 8);
-  fixture.entity.isInWater = true;
+  submerge(fixture, 8 * AIR_TICKS_PER_POINT);
   const control = attachBreathReflex(fixture.bot, fixture.reflex);
   await fixture.clock.advance(250);
   assert.equal(fixture.reflex.runner.status().owner, "takeover");
@@ -61,8 +70,7 @@ test("closing a breath takeover releases it even after physics stops", async (t)
 
 test("lost own-air metadata ends surfacing without resuming the interrupted action", async (t) => {
   const fixture = diver(t);
-  setAir(fixture.bot, 8);
-  fixture.entity.isInWater = true;
+  submerge(fixture, 8 * AIR_TICKS_PER_POINT);
   let decision: Promise<{ value: unknown; continuation: import("../../session/abort.js").Continuation }> | undefined;
   const runner = fixture.reflex.runner;
   const claim = runner.claim;
@@ -116,7 +124,6 @@ test("close cancels roof digging and waits for its controls to settle", async (t
 
 test("claims the body at half air and records the surfacing", async (t) => {
   const fixture = diver(t);
-  setAir(fixture.bot, 8);
   const recorded: SurvivalTransition[] = [];
   fixture.reflex.onTransition((transition) => {
     if (transition.kind === "outcome") recorded.push(transition);
@@ -141,7 +148,7 @@ test("claims the body at half air and records the surfacing", async (t) => {
   });
   const control = attachBreathReflex(fixture.bot, fixture.reflex);
 
-  fixture.entity.isInWater = true;
+  submerge(fixture, 8 * AIR_TICKS_PER_POINT);
   await fixture.clock.advance(250);
   assert.deepEqual(claims, ["breath_reflex [BREATH] surface at air 8 of 20: the bot rises to breathe; work that keeps its head under water here is cut again each time the air runs short, so do it from a spot with air above the head."]);
   setAir(fixture.bot, 20);
@@ -261,6 +268,128 @@ test("a dry bot under the same roof is left alone by the breath reflex", async (
   await control[Symbol.asyncDispose]();
 });
 
+/**
+ * A body in water at (0, 67, 0) under a dirt roof at (0, 69, 0): the head cell (0, 68, 0) is water with `headLevel` (1 is
+ * flowing, its surface at 68.78; 0 a source, full to 69). Rising from feet 67 the eyes (1.62 up) clear the flowing surface
+ * at 0.16 and the roof stops the body at 0.20, so the last free height is clear by 0.04.
+ */
+function risingHole(t: TestContext, headLevel: number, ticks: number) {
+  const fixture = diver(t);
+  const { harness, entity } = fixture;
+  entity.position.set(0.5, 67, 0.5);
+  harness.world.setCell(new Vec3(0, 67, 0), { name: "water", properties: { level: 0 } });
+  harness.world.setCell(new Vec3(0, 68, 0), { name: "water", properties: { level: headLevel } });
+  harness.world.setCell(new Vec3(0, 69, 0), "dirt");
+  // The server's air is held (as `sealedPocket` does): the fake would refill or drain it from its own eye rule.
+  harness.breath.hold(ticks);
+  entity.isInWater = true;
+  return fixture;
+}
+
+for (const { name, headLevel, ticks, floor, claimed } of [
+  { name: "a flowing head cell the rise clears does not claim at 66 air ticks, above the reserve", headLevel: 1, ticks: 66, floor: null, claimed: [] },
+  { name: "a flowing head cell the rise clears claims at 65 air ticks, the reserve", headLevel: 1, ticks: 65, floor: null, claimed: ["claim"] },
+  { name: "source water up to a sealed roof claims at 270 air ticks: rising gives no air there", headLevel: 0, ticks: 270, floor: null, claimed: ["claim"] },
+  { name: "a flowing hole the rise clears ignores its owned dive floor of 300 ticks: no claim at 270", headLevel: 1, ticks: 270, floor: 300, claimed: [] },
+]) {
+  test(name, async (t) => {
+    const fixture = risingHole(t, headLevel, ticks);
+    const claims: string[] = [];
+    fixture.reflex.onTransition((event) => {
+      if (event.kind === "claim") claims.push(event.kind);
+    });
+    const control = attachBreathReflex(fixture.bot, fixture.reflex, () => floor);
+    await fixture.clock.advance(500);
+    await control[Symbol.asyncDispose]();
+    assert.deepEqual(claims, claimed);
+  });
+}
+
+// The body is Mineflayer's own physics in the flowing hole, walled in: holding and releasing jump bobs it, so its eyes are
+// out of the water under the roof part of the time. 200 air ticks are 13 points, under the roof rule's 18.
+test("a body bobbing in a flowing hole under a roof, its eyes out on each rise, is not claimed above the reserve", async (t) => {
+  const clock = createFakeClock({ mode: "manual" });
+  const { bot, harness, reflex, entity } = waterFixture(t, {}, { clock }, { clock, simulatePhysics: true });
+  for (const x of [-1, 0, 1]) for (const z of [-1, 0, 1]) for (const y of [66, 67, 68]) harness.world.setCell(new Vec3(x, y, z), "stone");
+  harness.world.setCell(new Vec3(0, 67, 0), { name: "water", properties: { level: 0 } });
+  harness.world.setCell(new Vec3(0, 68, 0), { name: "water", properties: { level: 1 } });
+  harness.world.setCell(new Vec3(0, 69, 0), "dirt");
+  entity.position.set(0.5, 67, 0.5);
+  harness.breath.hold(200);
+  let claims = 0;
+  reflex.onTransition((event) => { if (event.kind === "claim") claims++; });
+  let rises = 0, wet = true;
+  bot.on("physicsTick", () => {
+    const now = standingEyesInWater(bot, bot.entity.position);
+    if (wet && !now) rises++;
+    wet = now;
+  });
+  const control = attachBreathReflex(bot, reflex);
+  for (let cycle = 0; cycle < 4; cycle++) {
+    bot.setControlState("jump", true);
+    await clock.advance(1_000);
+    bot.setControlState("jump", false);
+    await clock.advance(1_000);
+  }
+  assert.ok(rises >= 3, `the eyes came out ${rises} times`);
+  assert.equal(claims, 0);
+  await control[Symbol.asyncDispose]();
+});
+
+/** Server ticks from 110 air ticks to the hand-back: 45 down to the reserve, the rise, and 59 to fill the bar. */
+const OPEN_POOL_TICKS = 160;
+
+// The body is Mineflayer's own physics in a two-deep basin with nothing above: the reflex's surfacing swims it up.
+for (const ticksPerSecond of [20, 10]) {
+  test(`in an open pool the reflex claims at the reserve, surfaces to full air and hands the body back (${ticksPerSecond} tps)`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot, harness, reflex, entity } = waterFixture(t, {}, { clock }, { clock, server: { ticksPerSecond }, simulatePhysics: true });
+    entity.position.set(0.5, 64, 0.5);
+    for (const y of [64, 65]) {
+      harness.world.setCell(new Vec3(0, y, 0), { name: "water", properties: { level: 0 } });
+      for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) harness.world.setCell(new Vec3(x, y, z), "stone");
+    }
+    harness.breath.setAirSupply(110);
+    const claimedAtAir: number[] = [];
+    const outcomes: string[] = [];
+    reflex.onTransition((event) => {
+      if (event.kind === "claim") claimedAtAir.push(harness.breath.airSupply);
+      if (event.kind === "outcome") outcomes.push((event.evidence as { outcome: { kind: string } }).outcome.kind);
+    });
+    const control = attachBreathReflex(bot, reflex);
+    const added = listenersAddedSince(bot), timers = clock.pendingGlobalTimers();
+    await clock.advance(OPEN_POOL_TICKS * (1_000 / ticksPerSecond));
+    assert.equal(claimedAtAir.length, 1);
+    // Sensed every 5 physics ticks, so the claim comes at the reserve (65) or at most 5 ticks of air under it.
+    assert.ok(claimedAtAir[0]! <= 65 && claimedAtAir[0]! >= 60, `claimed at ${claimedAtAir[0]} air ticks`);
+    assert.deepEqual(outcomes, ["air_full"]);
+    assert.equal(reflex.runner.status().owner, "idle");
+    assert.ok(Object.values(bot.controlState).every((held) => !held), "no control is left held");
+    for (const event of ["physicsTick", "death", "respawn", "diggingCompleted"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), timers, "the surfacing left no timer");
+    await control[Symbol.asyncDispose]();
+  });
+}
+
+// Source water from 63 to 66 (the surface at 66.89) and the eyes 1.62 up: from feet 64.3 the eyes are 0.97 under it,
+// from 64.25 they are 1.02 under it, past the one block rising counts.
+for (const [feet, expected] of [[64.3, []], [64.25, ["claim"]]] as const) {
+  test(`open water, feet ${feet}: rising counts up to one block`, async (t) => {
+    const fixture = diver(t);
+    fixture.entity.position.set(0.5, feet, 0.5);
+    for (let y = 63; y <= 66; y++) fixture.harness.world.setCell(new Vec3(0, y, 0), { name: "water", properties: { level: 0 } });
+    fixture.harness.breath.hold(180);
+    fixture.entity.isInWater = true;
+    const claims: string[] = [];
+    fixture.reflex.onTransition((event) => { if (event.kind === "claim") claims.push(event.kind); });
+    const control = attachBreathReflex(fixture.bot, fixture.reflex);
+    await fixture.clock.advance(500);
+    await control[Symbol.asyncDispose]();
+    assert.deepEqual(claims, expected);
+  });
+}
+
 /** The reflex's continuation after a full-air surfacing, driven at chosen positions and times. */
 function breathContinuations(t: TestContext, installedClock?: FakeClock) {
   const fixture = diver(t, {}, installedClock);
@@ -286,7 +415,8 @@ test("the third breath reflex at the same place within three minutes ends the ac
   assert.equal((await surfaceAt(1, 19_000)).kind, "resume");
   const third = await surfaceAt(2, 38_000);
   assert.equal(third.kind, "return");
-  assert.match(third.reason ?? "", /Out of air three times here/);
+  // The one test of the whole text; the other counting cases match its opening.
+  assert.match(third.reason ?? "", /The air ran short three times at this spot: the head goes under water here for longer than one breath lasts\./);
 });
 
 test("an owned-dive rescue that reached full air resumes the action", async (t) => {
@@ -300,14 +430,14 @@ test("the third owned-dive rescue at one place within three minutes ends the act
   assert.equal((await surfaceAt(1, 19_000, true)).kind, "resume");
   const third = await surfaceAt(2, 38_000, true);
   assert.equal(third.kind, "return");
-  assert.match(third.reason ?? "", /Out of air three times here/);
+  assert.match(third.reason ?? "", /The air ran short three times/);
 });
 
 test("owned and unowned rescues at one place count together", async (t) => {
   const { surfaceAt } = breathContinuations(t);
   assert.equal((await surfaceAt(0, 0, true)).kind, "resume");
   assert.equal((await surfaceAt(1, 19_000, false)).kind, "resume");
-  assert.match((await surfaceAt(2, 38_000, true)).reason ?? "", /Out of air three times here/);
+  assert.match((await surfaceAt(2, 38_000, true)).reason ?? "", /The air ran short three times/);
 });
 
 test("a rescue that did not observe full air still returns, owned or not", async (t) => {
@@ -361,8 +491,7 @@ for (const [wallStepMs, thirdAfterMs, kind, why] of REPEAT_WINDOW_ROWS)
 /** "takeover" when the breath reflex fired within 10 ticks, else "idle": an owned dive whose backstop asks `floor` ticks, `air` ticks on the server's meter. */
 async function reflexOutcome(t: TestContext, floor: number | null, air: number) {
   const fixture = diver(t);
-  setAirTicks(fixture.bot, air);
-  fixture.entity.isInWater = true;
+  submerge(fixture, air);
   const fired: string[] = [];
   fixture.reflex.onTransition((event) => { if (event.kind === "claim") fired.push(event.kind); });
   const control = attachBreathReflex(fixture.bot, fixture.reflex, () => floor);

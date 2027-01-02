@@ -29,10 +29,12 @@ const STILT_LAYERS = [
   [".....", "rrrrr", "rrrrr", "rrrrr", "rrrrr", "rrrrr"],
 ];
 
-/** A house of floor and door only: the door stands on the floor, nothing walls it. */
+/** A house of floor and door with no wall round it: only the block over its door, as every house has, hung from a column beside it. */
 const FLOOR_AND_DOOR_LAYERS = [
   [".....", "fffff", "fFFFf", "fFFFf", "fFFFf", "fffff"],
-  [".....", ".....", "..D..", ".....", ".....", "....."],
+  [".....", ".....", ".wD..", ".....", ".....", "....."],
+  [".....", ".....", ".w...", ".....", ".....", "....."],
+  [".....", ".....", ".ww..", ".....", ".....", "....."],
 ];
 
 /** The sign cell beside the doorstep of `layers`: the door's layer, one row in front, the column right of it. */
@@ -133,6 +135,23 @@ test("every shipped template declares a sign cell beside its doorstep, outside i
   }
 });
 
+test("every shipped house template has a block two above its door's lower cell", () => {
+  for (const { id, blueprint } of [...TEMPLATES.values()].filter((template) => template.structure === "house")) {
+    const door = blueprint.cells.find((cell) => cell.role === "door")!;
+    const cover = blueprint.cells.find((cell) => cell.x === door.x && cell.y === door.y + 2 && cell.z === door.z);
+    assert.ok(cover !== undefined && cover.role !== "air", `${id}: no block over its door`);
+  }
+});
+
+test("a house with no block over its door is refused, naming the cell, whether the cell is left out or declared air", () => {
+  // The hut's door is at (2, 1, 1): the cell over the doorway is (2, 3, 1).
+  for (const row of ["rr.rr", "rr_rr"]) {
+    const open = HUT_LAYERS.map((layer, y) => (y === 3 ? layer.map((old, z) => (z === 1 ? row : old)) : layer));
+    withFolder({ "hut.json": templateFile("hut", {}, open) }, (directory) =>
+      assert.throws(() => loadTemplates(directory), { message: "[TEMPLATE_INVALID] hut.json: no block over the door: the door is at (2,1,1), and cell (2,3,1), two above it, takes a block." }));
+  }
+});
+
 test("the six classic houses are registered", () => {
   // The registry also holds the regional templates (Task 6): the classic six are the ones that carry `classic`.
   const classics = new Map([...TEMPLATES].filter(([, template]) => template.classic !== undefined));
@@ -230,10 +249,9 @@ test("derived stages of a classic small house are floor, walls, roof, finish, co
   plan.stages.slice(1).forEach((stage, index) => assert.equal(stage.first, plan.stages[index]!.last + 1));
 });
 
-test("a hand-written house of floor and door only builds in one stage, and that stage is not the finish", () => {
+test("a hand-written house of floor, door and the block over it has no closing stage", () => {
   const plan = planTemplate(loadOne({}, FLOOR_AND_DOOR_LAYERS).get("hut")!, site);
-  assert.equal(plan.stages.length, 1);
-  assert.notEqual(plan.stages[0]!.name, "finish");
+  assert.deepEqual(plan.stages.map((stage) => stage.name), ["floor", "walls"]);
 });
 
 test("an empty stage is dropped: a house on pillars has no floor stage", () => {
@@ -278,6 +296,8 @@ test("the hand door's call is floor work only when it is at most one call past a
   const stages = (batches: WorldCell[][]) => stagesOf(bareTemplate(), batches, new Map()).map((stage) => `${stage.name}:${stage.first}-${stage.last}`);
   assert.deepEqual(stages([[cellOf("floor", "oak_planks", 0, 0)], wall(1, 1), wall(2, 1), door, roof]), ["floor:0-0", "walls:1-3", "roof:4-4"]);
   assert.deepEqual(stages([wall(1, 0), door, roof]), ["walls:0-1", "roof:2-2"]);
+  // A hand's door with the block it stands on is no closing pass, even as the last call.
+  assert.deepEqual(stages([[cellOf("floor", "oak_planks", 1, 0)], [cellOf("floor", "oak_planks", 0, 0), ...door]]), ["floor:0-1"]);
 });
 
 test("a stage counts each cell once: the stage bills add up to the house's bill", () => {

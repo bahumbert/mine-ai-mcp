@@ -326,28 +326,36 @@ export async function unknownItem(runtime: BotRuntime, item: string): Promise<st
   return `${period === "" ? answer : answer.slice(0, -1)}${PEN_BRING}${period}`;
 }
 
+/** How many kills the asked count takes, in words, for a drop a kill may not give; "" for a sure drop. */
+export function killsWords(count: number, chance: number): string {
+  if (chance >= 1) return "";
+  const kills = Math.max(1, Math.round(count / chance));
+  return `, about ${kills} ${kills === 1 ? "kill" : "kills"} for ${count}`;
+}
+
 /**
  * Where the first one of a crop that is its own seed (carrot, potato) comes from, in the game's data: no wild block
  * drops it, a farm plants the ones carried, so a mob's drop or a find starts the farm. Null for any other item (a
- * crop with a seed of its own, or a wild source, is fetched or farmed as usual).
+ * crop with a seed of its own, or a wild source, is fetched or farmed as usual). `count`: how many were asked for.
  */
-export async function firstOfOwnSeed(runtime: BotRuntime, item: string): Promise<string | null> {
+export async function firstOfOwnSeed(runtime: BotRuntime, item: string, count = 1): Promise<string | null> {
   const sources = (await runtime.blockSources([item]).catch(() => ({})))[item] ?? [];
   if (sources.some((source) => !source.planted) || !sources.some((source) => source.planted && source.seed === item)) return null;
   const mobs = ((await runtime.mobSources([item]).catch(() => ({})))[item] ?? []).slice().sort((a, b) => Number(a.hostile) - Number(b.hostile) || b.chance - a.chance);
   const first = mobs[0];
   const from = first === undefined
     ? "no mob drops it"
-    : `a ${first.mob} drops it ${(first.chance * 100).toFixed(1)}% of the time (hunt ${first.mob} for ${item}${mobs.length > 1 ? `; others: ${mobs.slice(1).map((mob) => mob.mob).join(", ")}` : ""})`;
+    : `a ${first.mob} drops it ${(first.chance * 100).toFixed(1)}% of the time${killsWords(count, first.chance)} (hunt ${first.mob} for ${item}${mobs.length > 1 ? `; others: ${mobs.slice(1).map((mob) => mob.mob).join(", ")}` : ""})`;
   return `${item} is its own seed, so no block gives it and a farm plants the ones you carry (one per cell): a first one comes from ${from}, or a chest, a village or another player; with one in hand, farm ${item}`;
 }
 
-export async function notDropped(runtime: BotRuntime, item: string, knowledge: Knowledge): Promise<string> {
+/** Why `item` comes from no block to gather and no mob to hunt, and what gets it; `count`: how many were asked for. */
+export async function notDropped(runtime: BotRuntime, item: string, knowledge: Knowledge, count = 1): Promise<string> {
   const failed = knowledge.huntFailed.get(item);
   if (failed?.status === "failed") return failed.detail;
   // A farm's crops are someone's work, and routes never break them: gathering would only fail at them.
   if (knowledge.cropOnly.has(item)) {
-    const first = await firstOfOwnSeed(runtime, item);
+    const first = await firstOfOwnSeed(runtime, item, count);
     if (first !== null) return `${item} grows as a crop: ${first}`;
     // A crop with a seed of its own is planted from it: the farm step takes the seed, never a fetch of the crop (live 2026-12-20: Ayla's wheat farm read as "get wheat").
     const seed = ((await runtime.blockSources([item]).catch(() => ({})))[item] ?? []).find((source) => source.planted && source.seed !== undefined && source.seed !== item)?.seed;

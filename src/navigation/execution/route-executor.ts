@@ -1,18 +1,17 @@
 /** Execute one route with confirmed world effects and one physics-tick owner. */
-import type { MovementPreparation, NavigationBot } from "../bot.js";
+import type { MovementPreparation } from "../bot.js";
 
 import { admissible, fallDamage } from "../../world/fall-damage.js";
 import { DEFAULT_POLL_MS, serverTickDeadline } from "../../world/world-age.js";
 import {
   type PlannedOperation,
   type PlannedStep,
-
-  type BlockMatcher,
+  type StepRisk,
   airMatcher,
   stateMatcher,
 } from "../movements/movement.js";
 import { canReleaseOnObservedGround, safeSupportingCell, navigationFeet } from "../world/block-geometry.js";
-import { type BlockPosition, type WorldView, activationGroupAt, samePosition } from "../world/world.js";
+import { type BlockPosition, samePosition } from "../world/world.js";
 import { proposedMovementYaw, type MovementController, type MovementExecution, type MovementSnapshot } from "./movement-controller.js";
 import type { AttemptToken, MutationResult } from "./mutations.js";
 import { markPhase } from "../../diagnostics/freeze-watch.js";
@@ -28,29 +27,8 @@ import { awaitLanding, LANDING_WALL_MS } from "../orchestration/landing-wait.js"
 
 import type { RouteExecutionRequest, RouteExecutionResult, WalkRefusal, MovementResult, StepResult } from "./route-execution-contract.js";
 export type { RouteContext, RouteExecutionRequest, RouteExecutionResult, StepDecision } from "./route-execution-contract.js";
-
-/** The longest the body can take to dig a break operation from its state now (0 for any other operation, an unloaded block or a bot that cannot tell). */
-function longestDigTime(bot: NavigationBot, operation: PlannedOperation): number {
-  return operation.kind === "break" ? (bot.longestBreakDurationMs?.(operation) ?? 0) : 0;
-}
-
-/** Track a whole activated passage or the single mutation and its falling column. */
-function mutationTargets(world: WorldView, step: PlannedStep, operation: Exclude<PlannedOperation, { kind: "move" }>, position: BlockPosition, before: BlockMatcher, after: BlockMatcher) {
-  const activationGroup = operation.kind === "activate"
-    ? activationGroupAt(world.blockAt(position.x, position.y, position.z), position)
-    : null;
-  if (operation.kind === "activate" && activationGroup) return step.effects.flatMap((effect) => {
-    if (effect.kind !== "activate") return [];
-    return activationGroupAt(world.blockAt(effect.position.x, effect.position.y, effect.position.z), effect.position) === activationGroup
-      ? [{ position: effect.position, before: stateMatcher(effect.stateId), after }]
-      : [];
-  });
-  return [{
-    position, before, after,
-    ...(operation.kind === "break" && operation.brings.length > 0 && { owned: [position, ...operation.brings] }),
-  }];
-}
-
+import { canHandoffToInteraction, longestDigTime, mutationTargets } from "./route-step-shapes.js";
+import { BrakeController, decideRefusedTakeoff, riskRefusedAt } from "./refused-takeoff.js";
 
 
 
@@ -67,20 +45,9 @@ type RouteExecutionState =
     }
   | { readonly kind: "settled" };
 
-function canHandoffToInteraction(step: PlannedStep, next: PlannedStep | undefined): boolean {
-  return Boolean(
-    next &&
-    (step.kind === "walk" || step.kind === "sprint") &&
-    step.validArrivals.length === 1 &&
-    samePosition(step.validArrivals[0]!, step.to) &&
-    samePosition(step.to, next.from) &&
-    next.operations.some((operation) => operation.kind !== "move"),
-  );
-}
-
-/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first. */
+/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first, away from lava. */
 export function carriesSprintToNext(step: PlannedStep, next: PlannedStep | undefined): boolean {
-  if (step.kind !== "step_up" || !next || next.hurtingDrop) return false;
+  if (step.kind !== "step_up" || step.besideLava || !next || next.hurtingDrop || next.besideLava) return false;
   if (next.kind !== "walk" && next.kind !== "sprint" && next.kind !== "step_up") return false;
   if (next.operations.some((operation) => operation.kind !== "move")) return false;
   const [dx, dz] = [step.to.x - step.from.x, step.to.z - step.from.z];
@@ -160,7 +127,7 @@ export class RouteExecutor {
       }
       this.request.stepStarted(step);
       const result = await this.#executeStep(stepIndex, step);
-      if (result.kind === "failed") return { kind: "failed", step, failure: result.failure };
+      if (result.kind === "failed") return { ...result, step };
       if (result.kind !== "completed") return result;
       arrival = result.arrival;
       if (this.request.passages.hasOpened) {
@@ -242,6 +209,7 @@ export class RouteExecutor {
         if (movement.kind !== "failed") return movement;
         return {
           kind: "failed",
+          ...(movement.refusedTakeoff && { refusedTakeoff: true as const }),
           failure: { kind: movement.preconditionChanged ? "precondition_changed" : "no_progress", stepId: step.id, phase: "moving", observation: movement.observation },
         };
       }
@@ -405,7 +373,7 @@ export class RouteExecutor {
        step.to.y - step.from.y !== next.to.y - next.from.y ||
        step.to.z - step.from.z !== next.to.z - next.from.z);
     const execution: MovementExecution = {
-      end: next && !next.hurtingDrop && !turnsAfterDrop && !turnsInWater ? "continuous" : "settled",
+      end: next && !next.hurtingDrop && !turnsAfterDrop && !turnsInWater && !this.#refusedNow(next.risk) ? "continuous" : "settled",
       ...(this.request.allowSprinting && carriesSprintToNext(step, next) && { carry: true }),
       ...(this.#walkRefusal && { supportedWalkGuard: (yaw) => this.#checkWalk(this.#movementSnapshot(), yaw)?.observation ?? null }),
     };
@@ -430,19 +398,23 @@ export class RouteExecutor {
     const hurtingDrop = step.hurtingDrop ? this.#admitHurtingDrop(step) : undefined;
     if (this.#stoppedMovement()) return this.#stoppedMovement()!;
     if (step.hurtingDrop && !hurtingDrop) { bot.clearOwnedControls(); return this.#staleHurtingDrop(); }
+    const refused = this.#refusedJump(step);
+    if (refused && !refused.brake) { bot.clearOwnedControls(); return refused.result; }
+    const controller = refused?.brake ?? preparation.controller;
     const snapshot = this.#walkRefusal || step.hurtingDrop ? this.#refreshPreparedSnapshot() : this.#movementSnapshot();
     if (this.#stoppedMovement()) return this.#stoppedMovement()!;
     return new Promise<MovementResult>((settle) => {
       this.#state = {
         kind: "moving",
         stepIndex,
-        controller: preparation.controller,
-        execution,
-        settle,
+        controller,
+        execution: refused ? { end: "settled" } : execution,
+        // A brake that ends, at rest or at its bound, ends the step with the refusal; a cancel or an invalidation keeps its own word.
+        settle: refused ? (ended) => settle(ended.kind === "completed" || ended.kind === "failed" ? refused.result : ended) : settle,
         airborneObserved: !snapshot.onGround,
         ...(hurtingDrop && { hurtingDrop }),
       };
-      if (!this.#stopGuardedWalk(snapshot, snapshot.yaw)) bot.applyMovementControls(preparation.controller.initialControls);
+      if (!this.#stopGuardedWalk(snapshot, snapshot.yaw)) bot.applyMovementControls(controller.initialControls);
     });
   }
 
@@ -454,6 +426,29 @@ export class RouteExecutor {
 
   #staleHurtingDrop(): MovementResult {
     return { kind: "failed", preconditionChanged: true, observation: "The escape drop is no longer admitted; replan from current health and fall attributes." };
+  }
+
+  /** Whether the body as it is now refuses a step's risk. A step with no risk, or no live read, is never refused. */
+  #refusedNow(risk: StepRisk | undefined): boolean {
+    return risk !== undefined && riskRefusedAt(this.request.hurtingDropNow?.(), risk, this.request.riskAccepted?.() ?? 0);
+  }
+
+  /** A risky jump the body now refuses: its result, and the brake that stops the body first. Nothing for a body too fast to stop (`decideRefusedTakeoff`). */
+  #refusedJump(step: PlannedStep): { readonly result: MovementResult; readonly brake?: MovementController } | undefined {
+    if (!this.#refusedNow(step.risk)) return undefined;
+    const takeoff = decideRefusedTakeoff(step, this.#movementSnapshot(), this.request.context.world, this.#coastTicksAt(step),
+      this.request.context.bot.floorCoastTicks?.bind(this.request.context.bot));
+    if (takeoff.kind === "jumps") return undefined;
+    const observation = "This jump is no longer admitted at this health; replan.";
+    return { result: { kind: "failed", preconditionChanged: true, refusedTakeoff: true, observation }, brake: takeoff.brake };
+  }
+
+  /** The longer coast of the floor under the body and of the takeoff cell's, which the body slides on next. */
+  #coastTicksAt({ from }: PlannedStep): number | undefined {
+    const { bot } = this.request.context;
+    if (!bot.floorCoastTicks) return undefined;
+    return Math.max(bot.floorCoastTicks(this.#movementSnapshot().position),
+      bot.floorCoastTicks({ x: from.x + 0.5, y: from.y, z: from.z + 0.5 }));
   }
 
   async #prepareMovement(step: PlannedStep, token: AttemptToken, execution: MovementExecution): Promise<MovementPreparation | undefined> {
@@ -484,7 +479,7 @@ export class RouteExecutor {
     if (this.#state.kind !== "moving") return;
     const running = this.request.plan.steps[this.#state.stepIndex];
     markPhase(`physicsTick: ${running?.kind} ${running?.id}`);
-    if (!snapshot.onGround) this.#state.airborneObserved = true;
+    if (!snapshot.onGround) { this.#state.airborneObserved = true; if (running?.risk?.needsAccepted) this.request.riskTaken?.(); }
     try {
       if (snapshot.onGround && this.#state.airborneObserved && this.#state.hurtingDrop &&
         running!.validArrivals.some(arrival => samePosition(arrival, navigationFeet(snapshot.position, true)))) {
@@ -562,7 +557,8 @@ export class RouteExecutor {
     const { world } = this.request.context;
     // The coast check can fail on a ledge even after touchdown. Brake without turning the head.
     if (snapshot.onGround && (this.#state.airborneObserved || this.#walkRefusal) &&
-      !(this.#state.controller instanceof SupportedPositionController) && safeSupportingCell(world, snapshot.position))
+      !(this.#state.controller instanceof SupportedPositionController) && !(this.#state.controller instanceof BrakeController) &&
+      safeSupportingCell(world, snapshot.position))
       this.#state = { ...this.#state, controller: new SupportedPositionController(world, snapshot) };
     return false;
   }
@@ -585,7 +581,8 @@ export class RouteExecutor {
 
   #canReleaseMovement(snapshot: MovementSnapshot): boolean {
     return this.#state.kind === "moving" &&
-      (canReleaseOnObservedGround(this.request.context.world, snapshot) ||
+      // A brake knows its floor's slide; the observed-ground check takes an ordinary floor's coast.
+      ((!(this.#state.controller instanceof BrakeController) && canReleaseOnObservedGround(this.request.context.world, snapshot)) ||
         this.#state.controller.cancel(snapshot) === "stopped");
   }
 

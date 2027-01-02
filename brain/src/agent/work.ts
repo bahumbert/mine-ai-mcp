@@ -2,6 +2,7 @@
 import { describeStep, type Step, targetItems } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
+import type { LastDeath } from "../last-death.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -16,6 +17,8 @@ export interface SituationState {
   readonly order: Work | null;
   /** Whether the model was told this situation's latest decision (a decision per situation, not per poll). */
   told: boolean;
+  /** Whether the question of its chosen step held the way-out line (`agent/way-out.ts`). */
+  wayOutShown?: boolean;
   /** Bedtime's exact life/order guard, checked with the final fresh status before skill dispatch. */
   canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
@@ -130,7 +133,7 @@ export interface Work {
   seen: { readonly totals: ReadonlyMap<string, number>; readonly mark: number } | null;
   /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
   readonly misses: Misses;
-  /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
+  /** The creatures an explore of this objective already told the kept places of (by name, `sheep`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
   readonly toldPlaces: Set<string>;
   /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
   readonly animalsOffered: Set<string>;
@@ -191,6 +194,8 @@ export interface StepRun {
   readonly stalled: string | null;
   /** Why the death watch ended the step (`you died during this step at x y z ("cause")`), or null. */
   readonly died: string | null;
+  /** The death the watch ended the step for; absent when it did not. */
+  readonly death?: LastDeath;
   /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
   readonly leftOpen?: string;
   /** The door of a house whose sign was hung at the step's end, after its result was told. */

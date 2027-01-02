@@ -127,3 +127,66 @@ test("a block with an empty table drops nothing, and entity tables are not block
   assert.equal(drops.zombie, undefined);
   assert.deepEqual(Object.keys(drops), Object.keys(drops).toSorted());
 });
+
+// Pools of the 1.21.4 server jar's entity loot tables, copied whole; the functions many entries repeat are named once.
+const uniform = (min: number, max: number) => ({ type: "minecraft:uniform", max, min });
+const SET_UP_TO_TWO = { add: false, count: uniform(0, 2), function: "minecraft:set_count" };
+const LOOTING = { count: uniform(0, 1), enchantment: "minecraft:looting", function: "minecraft:enchanted_count_increase" };
+const SMELT = { conditions: [{ condition: "minecraft:any_of", terms: [
+  { condition: "minecraft:entity_properties", entity: "this", predicate: { flags: { is_on_fire: true } } },
+  { condition: "minecraft:entity_properties", entity: "direct_attacker", predicate: { equipment: { mainhand: { predicates: { "minecraft:enchantments": [{ enchantments: "#minecraft:smelts_loot" }] } } } } },
+] }], function: "minecraft:furnace_smelt" };
+const entry = (name: string, functions: unknown[], weight?: number) => ({ type: "minecraft:item", functions, name: `minecraft:${name}`, ...(weight !== undefined && { weight }) });
+
+const ZOMBIE_RARE = {
+  bonus_rolls: 0,
+  conditions: [{ condition: "minecraft:killed_by_player" }, { condition: "minecraft:random_chance_with_enchanted_bonus", enchanted_chance: { type: "minecraft:linear", base: 0.035, per_level_above_first: 0.01 }, enchantment: "minecraft:looting", unenchanted_chance: 0.025 }],
+  entries: [item("iron_ingot"), item("carrot"), entry("potato", [SMELT])],
+  rolls: 1,
+};
+const GUARDIAN_FISH = { bonus_rolls: 0, entries: [entry("cod", [LOOTING, SMELT], 2), entry("prismarine_crystals", [LOOTING], 2), { type: "minecraft:empty" }], rolls: 1 };
+const ELDER_TEMPLATE = { bonus_rolls: 0, entries: [{ type: "minecraft:empty", weight: 4 }, item("tide_armor_trim_smithing_template")], rolls: 1 };
+const WITCH_FIRST = {
+  bonus_rolls: 0,
+  entries: [...["glowstone_dust", "sugar", "spider_eye", "glass_bottle", "gunpowder"].map((name) => entry(name, [SET_UP_TO_TWO, LOOTING])), entry("stick", [SET_UP_TO_TWO, LOOTING], 2)],
+  rolls: uniform(1, 3),
+};
+const byFrog = (variant: string) => ({ condition: "minecraft:damage_source_properties", predicate: { source_entity: { type: "minecraft:frog", type_specific: { type: "minecraft:frog", variant: `minecraft:${variant}` } } } });
+const froglight = (name: string, variant: string) => ({ ...entry(name, [{ add: false, count: 1, function: "minecraft:set_count" }]), conditions: [byFrog(variant)] });
+const MAGMA_CUBE = {
+  bonus_rolls: 0,
+  entries: [
+    { ...entry("magma_cream", [{ add: false, count: uniform(-2, 1), function: "minecraft:set_count" }, LOOTING]), conditions: [
+      { condition: "minecraft:inverted", term: { condition: "minecraft:damage_source_properties", predicate: { source_entity: { type: "minecraft:frog" } } } },
+      { condition: "minecraft:entity_properties", entity: "this", predicate: { type_specific: { type: "minecraft:slime", size: { min: 2 } } } },
+    ] },
+    froglight("pearlescent_froglight", "warm"),
+    froglight("verdant_froglight", "cold"),
+    froglight("ochre_froglight", "temperate"),
+  ],
+  rolls: 1,
+};
+
+const chancesOf = (...pools: unknown[]) => Object.fromEntries(tableDrops(JSON.stringify({ type: "minecraft:entity", pools })).map((drop) => [drop.item, drop.chance]));
+
+test("a pool of several entries draws one by weight: each item's chance is the pool's chance times its share", () => {
+  assert.deepEqual(chancesOf(ZOMBIE_RARE), { iron_ingot: 0.008333, carrot: 0.008333, potato: 0.008333 });
+  assert.deepEqual(chancesOf(GUARDIAN_FISH), { cod: 0.4, prismarine_crystals: 0.4 }, "the empty entry counts");
+  assert.deepEqual(chancesOf(ELDER_TEMPLATE), { tide_armor_trim_smithing_template: 0.2 }, "an empty entry's weight counts");
+});
+
+test("a pool rolled a range of times gives an item in at least one roll: the mean over the range", () => {
+  assert.deepEqual(chancesOf(WITCH_FIRST), { glowstone_dust: 0.259475, sugar: 0.259475, spider_eye: 0.259475, glass_bottle: 0.259475, gunpowder: 0.259475, stick: 0.47036 });
+});
+
+test("entries with their own condition do not share with each other, and a pool of one entry is drawn whatever its rolls", () => {
+  assert.deepEqual(chancesOf(MAGMA_CUBE), { magma_cream: 1, pearlescent_froglight: 1, verdant_froglight: 1, ochre_froglight: 1 });
+  assert.deepEqual(chancesOf({ rolls: 2, entries: [item("bone", [{ condition: "minecraft:random_chance", chance: 0.5 }])] }), { bone: 0.5 });
+  assert.deepEqual(chancesOf({ rolls: uniform(0, 2), entries: [item("bone", [{ condition: "minecraft:random_chance", chance: 0.5 }])] }), { bone: 0.5 }, "a roll count from 0 is no share of one entry");
+});
+
+test("a fixed number of rolls gives n draws at a share, and an alternative's children take the share of the entry they are in", () => {
+  assert.deepEqual(chancesOf({ rolls: 2, entries: [item("bone"), item("string")] }), { bone: 0.75, string: 0.75 });
+  const either = alternatives([item("flint", [{ condition: "minecraft:random_chance", chance: 0.5 }]), item("gravel")]);
+  assert.deepEqual(chancesOf({ rolls: 1, entries: [either, { type: "minecraft:empty", weight: 3 }] }), { flint: 0.125, gravel: 0.25 });
+});

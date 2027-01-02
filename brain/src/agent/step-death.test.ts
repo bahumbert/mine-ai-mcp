@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, steppedClocks, testPersona, until } from "../testing.ts";
-import { say, agentFor, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+import { say, agentFor, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
+import { newWork } from "./work.ts";
 
 const COLLECT = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
 
@@ -119,7 +120,75 @@ test("a death is not a failure, and the same step runs again to its end from the
   await until(() => outcomes().length === 2, 5_000);
   assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 2, "the second try ran: it was not refused");
   assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`, "done: collected 16 oak_log"]);
-  assert.doesNotMatch(action.requests[2]?.[1]?.content ?? "", /failed lately/u, "an interrupted step is not remembered as a failed one");
+  // One death is shown to the model and refuses nothing (plan 2027-01-01-p5-orders Task 1).
+  assert.match(action.requests[2]?.[1]?.content ?? "", /- collect 16 oak_log, 1 minute ago: you died doing this once \("Zombie"\), at 0 64 0/u);
+  assert.doesNotMatch(action.requests[2]?.[1]?.content ?? "", /refused now/u);
+});
+
+const WALK = { step: { skill: "go_to", x: 100, y: 64, z: 0 } };
+/** The answer to the respawn event a death raises: the objective goes on. */
+const CARRY_ON = { done: "carry on" };
+
+/** The bot dies under the step it runs, once its `sent`th action of `tool` is sent, and respawns at `respawn`. */
+async function dieUnder(runtime: FakeRuntime, tool: "navigate" | "collect_block" | "pick_up_items", sent: number, respawn: { x: number; y: number; z: number }): Promise<void> {
+  await until(() => runtime.submitted.filter((call) => call.tool === tool).length === sent);
+  runtime.die("Zombie");
+  runtime.snapshot = { ...runtime.snapshot, position: respawn };
+}
+
+test("two deaths under a walk to one place: refused, and the next step runs to its end from the respawn point", async (t) => {
+  const { runtime, agent, action, outcomes } = collectingBot(t);
+  runtime.durations.navigate = 100_000;
+  runtime.durations.collect_block = 0;
+  // Carried when each walk begins, and still after it: no new kind of item, so the refusal holds.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "stone", count: 1 }] };
+  action.reply(WALK, CARRY_ON, WALK, CARRY_ON, WALK, COLLECT, { done: "got the logs" });
+  await agent.handle(say("Steve", "collect logs"));
+  await dieUnder(runtime, "navigate", 1, { x: 100, y: 70, z: 100 });
+  await dieUnder(runtime, "navigate", 2, { x: 200, y: 70, z: 200 });
+  await until(() => outcomes().length === 3, 5_000);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 2, "the third walk sent no action");
+  assert.deepEqual(outcomes(), [
+    `interrupted: ${DIED_AT_ORIGIN} ("Zombie")`,
+    `interrupted: you died during this step at 100 70 100 ("Zombie"); you have died doing this 2 times in the last 30 min`,
+    "done: collected 16 oak_log",
+  ]);
+  const refusal = action.requests.flatMap((request) => request.map((turn) => turn.content)).find((content) => content.includes("It is refused until")) ?? "";
+  assert.match(refusal, /failed 2 times, 2 of them by your death, .*It is refused until you carry a new kind of item/u);
+});
+
+test("two deaths under a step that names no place, respawned elsewhere: it is sent again, beside both deaths", async (t) => {
+  const { runtime, agent, action, outcomes } = collectingBot(t);
+  action.reply(COLLECT, CARRY_ON, COLLECT, CARRY_ON, COLLECT, { done: "got the logs" });
+  await agent.handle(say("Steve", "collect logs"));
+  await dieUnder(runtime, "collect_block", 1, { x: 100, y: 70, z: 100 });
+  await dieUnder(runtime, "collect_block", 2, { x: 200, y: 70, z: 200 });
+  runtime.durations.collect_block = 0;
+  await until(() => outcomes().length === 3, 5_000);
+  assert.equal(outcomes()[2], "done: collected 16 oak_log", "sent again, it ran: no send-back");
+  const prompt = action.requests[4]?.[1]?.content ?? "";
+  assert.match(prompt, /- collect 16 oak_log, 1 minute ago: you died doing this 2 times \("Zombie" x2\), the last at 100 70 100/u);
+  assert.doesNotMatch(prompt, /refused now/u);
+});
+
+test("two deaths on a pile trip refuse no step: one key covers all piles, and each pile has its own rule", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, lastDeath: null };
+  runtime.die("Zombie");
+  runtime.durations.pick_up_items = 100_000;
+  const { runner, failedSteps } = stepRunnerFor(runtime);
+  const work = newWork({ text: "get my things back", requester: null, purpose: null });
+  const decision = { kind: "step", thought: "", step: { skill: "recover_items" } } as const;
+  for (const sent of [1, 2]) {
+    const before = await runtime.status();
+    const running = runner.runChosenStep(work, decision, before);
+    await dieUnder(runtime, "pick_up_items", sent, { x: 100 * sent, y: 70, z: 0 });
+    const run = await running;
+    assert.match(run.died ?? "", /^you died during this step/u);
+    const record = await runner.recordStep(work, decision, run, before);
+    assert.doesNotMatch(record?.detail ?? "", /you have died doing this/u);
+  }
+  assert.deepEqual(failedSteps.earlier(await runtime.status()), []);
 });
 
 test("a death before the step starts (during the model call) does not fire, even at a sample while the step runs", async (t) => {

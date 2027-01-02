@@ -16,7 +16,8 @@ import { recoverCombatHealth } from "../control/combat/recovery.js";
 import { CombatItemUse } from "../weapons/item-use.js";
 import { hideInPlace, enclosedInPlace } from "./hide.js";
 import { centerShelterCell, type ShelterBuild } from "./shelter-build.js";
-import { constructShelterPass, sealMarginCells } from "./shelter-construction.js";
+import { constructShelterPass } from "./shelter-construction.js";
+import { sealMarginCells } from "./shelter-margin.js";
 
 /** A construction attempt shared by centering and pass-bound tests. */
 function createTestShelterBuild(bot: FakeBot, clock: FakeClock): ShelterBuild {
@@ -45,6 +46,21 @@ for (const cause of ["hazard", "constrained"] as const) test(`construction recor
   assert.equal(result.refusal?.cause, cause);
   assert.equal(result.refusal?.hazard, cause === "hazard" ? "danger" : null);
   assert.ok(result.refusal?.shell.some((entry) => entry.block === "air"));
+});
+
+for (const ticksPerSecond of [20, 10]) test(`a ring that is closed when the deadline has passed is built, not failed, at ${ticksPerSecond} tps`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  // The ring and its cap are all standing: the last side landed just before the deadline ended the pass (a ring's side is
+  // not placed once the deadline has passed, `constructionChanged`, so the closed ring is what the next pass meets).
+  const { bot } = createFakeBot({ clock, server: { ticksPerSecond }, health: 7, carried: { cobblestone: 1 }, position: { x: 0.5, y: 64, z: 0.5 },
+    cells: { "1,64,0": "stone", "0,64,1": "stone", "0,64,-1": "stone", "-1,64,0": "stone", "1,65,0": "stone", "0,65,1": "stone",
+      "0,65,-1": "stone", "-1,65,0": "stone", "0,66,0": "stone" } });
+  using _installed = clock.install();
+  const build = { ...createTestShelterBuild(bot, clock), constructionDeadline: clock.now() };
+  bot.entity.onGround = true;
+  const result = await clock.settle(constructShelterPass(build), 6_000);
+  assert.equal(result, "built", JSON.stringify(result));
+  assert.equal(clock.pendingGlobalTimers(), 0, "no timer is left after the ring is built");
 });
 
 for (const ticksPerSecond of [20, 10]) for (const change of ["depart", "move", "replace"] as const)

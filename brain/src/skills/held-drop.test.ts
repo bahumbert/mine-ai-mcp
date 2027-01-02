@@ -14,6 +14,7 @@ import { shippedFoods } from "../testing-foods.ts";
 import { carriedOf } from "../agent/work.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { STEP_DETAIL_CHARS } from "../prompt-parts.ts";
+import { heldDropLead, stepErrorCode } from "./held-drop.ts";
 
 const CARRIED = "No block carried to build with. In reach for collect_block: no block to build with.";
 const STOPPED = "[NAVIGATION_STOPPED] Pathfinder stopped: no path.";
@@ -343,4 +344,190 @@ test("a go_to whose status cannot be read is told no drop and sends no number", 
   };
   assert.deepEqual(await runStep(GO, contextFor(runtime, { pileTrips: failed, requester: "Tom" })), { status: "failed", detail: STOPPED });
   assert.deepEqual(numbers(runtime), [undefined]);
+});
+
+// A held jump over a fall, the only way on (plan 2027-01-01-p5-routes Task 4): told as a jump with the damage if missed, taken by the same go_to.
+const RISK = { kind: "fall" as const, landing: { x: -6, y: 63, z: 0 }, held: true as const };
+const RISK_TOLD = `You are held here: the only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20). Send this same go_to again to take it. ${CARRIED} `;
+const RISK_UNTAKEN = `You are held here: a jump over a fall of 6 blocks (about 3 health if missed, you have 20), could not be taken this time. ${CARRIED} `;
+
+test("a held jump over a fall says it is the only way on, with the damage if missed, and the same go_to takes it", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK });
+  assert.equal(detailOf(await go(runtime, failed)), `${RISK_TOLD}${STOPPED}`);
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, 3]);
+});
+
+const RISK_WORDS: readonly { readonly name: string; readonly risk: { kind: "fall" | "lava"; landing: Position; held: true }; readonly blocks: number; readonly lead: string }[] = [
+  { name: "a jump over lava", risk: { kind: "lava", landing: HERE, held: true }, blocks: 1, lead: "the only way on is a jump over lava (about 3 health if missed, you have 20)" },
+  { name: "a jump beside lava", risk: { kind: "lava", landing: HERE, held: true }, blocks: 0, lead: "the only way on is a jump beside lava (about 3 health if missed, you have 20)" },
+  { name: "a jump over a fall of one block", risk: { kind: "fall", landing: HERE, held: true }, blocks: 1, lead: "the only way on is a jump over a fall of 1 block (about 3 health if missed, you have 20)" },
+];
+
+const MOVE_WORDS = [
+  { how: { stepDown: 2 }, words: "a step down of 2 blocks with a fall of 4 past it" },
+  { how: { stepDown: 0 }, words: "a step beside a fall of 4 blocks" },
+  { how: { orLava: true as const }, words: "a jump over a fall of 4 blocks or into lava" },
+] as const;
+
+for (const { how, words } of MOVE_WORDS) test(`${words} is worded so in the held lead`, () => {
+  const lead = heldDropLead({ blocks: 4, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk: { kind: "fall" as const, landing: HERE, held: true as const, ...how } }, false);
+  assert.ok(lead.startsWith(`You are held here: the only way on is ${words} (`), lead);
+});
+
+test("a jump past the reach of one search is told with its landing to walk to first, and no go_to takes it from here", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const far = { kind: "fall", landing: { x: 3, y: 69, z: 0 }, held: true as const, goFirst: true as const };
+  runtime.failNext.navigate = held({ risk: far });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `You are held here: the only way found goes over a jump over a fall of 6 blocks (about 3 health if missed, you have 20). go_to 3 69 0 first: the jump is asked about there, and the same go_to again takes it. ${CARRIED} ${STOPPED}`);
+  assert.ok(detail.indexOf("go_to 3 69 0") < STEP_DETAIL_CHARS, "the next step survives the cut of older steps");
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, undefined]);
+});
+
+test("a third go_to after an untaken jump sends no number", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, 3, undefined]);
+});
+
+for (const { name, risk, blocks, lead } of RISK_WORDS) test(`${name} is named so in the held lead`, () => {
+  assert.equal(heldDropLead({ blocks, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk }, false), `You are held here: ${lead}. Send this same go_to again to take it. ${CARRIED} `);
+});
+
+test("a jump sent and not taken, then held again, is told it could not be taken this time", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK });
+  assert.equal(detailOf(await go(runtime, failed)), `${RISK_UNTAKEN}${STOPPED}`);
+});
+
+test("a walk that took the jump and is held again on another drop is told afresh: the same go_to takes it", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = { error: STOPPED, result: { status: "failed", error: STOPPED, navigation: { end: HERE, endDimension: "overworld", toolsLost: [], tookRisk: true, heldDrop: { ...heldDrop({ risk: RISK }), at: HERE } } } };
+  assert.equal(detailOf(await go(runtime, failed)), `${RISK_TOLD}${STOPPED}`);
+});
+
+test("a go_to whose walk took the risk jump and whose next walk is held on a jump: that walk sends no number and is told afresh", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, { name: "oak_planks", count: 49 }, { name: "dirt", count: 5 }], policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt"] } };
+  const house = { style: "medieval", building: UNFINISHED_HOUSE, templates: TEMPLATES_WITH_HIGH_ROOF };
+  runtime.failNext.navigate = { ...held({ risk: RISK }), effect: () => { runtime.failNext.navigate = held({ risk: RISK }); } };
+  await go(runtime, failed, GO, house);
+  // The second call's first walk takes the jump (`tookRisk`) and is held again; the walk after it is held on another jump.
+  const tookHeld = { error: STOPPED, result: { status: "failed", error: STOPPED, navigation: { end: HERE, endDimension: "overworld", toolsLost: [], tookRisk: true, heldDrop: { ...heldDrop({ risk: RISK }), at: HERE } } } };
+  runtime.failNext.navigate = { ...tookHeld, effect: () => { runtime.failNext.navigate = held({ risk: RISK }); } };
+  const result = await go(runtime, failed, GO, house);
+  assert.deepEqual(numbers(runtime).slice(2), [3, undefined]);
+  assert.ok(detailOf(result).startsWith(RISK_TOLD), detailOf(result));
+});
+
+const FAR = stepSchema.parse({ skill: "go_to", x: 60, y: 64, z: 0 });
+const refused = (runtime: FakeRuntime, failed: FailedSteps) => failed.earlier(runtime.snapshot).some((f) => f.key === stepKey(FAR) && f.count >= MAX_STEP_FAILURES && !f.changed);
+
+for (const { name, landings, expected } of [
+  { name: "one landing each time", landings: [0, 0, 0], expected: [false, true, true] },
+  { name: "two landings in turn", landings: [0, 1, 0], expected: [false, false, true] },
+] as const) test(`a far go_to that names ${name} is refused, though the bot stands in another cell each time`, async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const seen: boolean[] = [];
+  for (const [i, x] of [0.9, 1.1, 2.1].entries()) {
+    runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } };
+    runtime.failNext.navigate = held({ risk: { kind: "fall", landing: { x: 4, y: 64, z: landings[i]! }, held: true, goFirst: true } }, { x, y: 64, z: 0 });
+    await go(runtime, failed, FAR);
+    seen.push(refused(runtime, failed));
+  }
+  assert.deepEqual(seen, expected);
+});
+
+test("a drop that led nowhere: the go_to may be sent again after the told walk to its landing, and is refused when the same landing is named again", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const drop = { blocks: 13, damage: 10 };
+  const ledNowhere = { ...drop, goByLanding: { x: 3, y: 69, z: 0 } };
+  const goTo = async (over: Record<string, unknown>) => {
+    runtime.failNext.navigate = held(over);
+    await go(runtime, failed);
+    return countOf(runtime, failed);
+  };
+  // Told the drop, sent, and it led nowhere: the step is told where to go, so its next failure is not the second.
+  assert.equal(await goTo(drop), 1);
+  assert.equal(await goTo(ledNowhere), 1);
+  // The told walk to that landing is its own step: its failures are not the go_to's.
+  runtime.failNext.navigate = held(drop);
+  await go(runtime, failed, stepSchema.parse({ skill: "go_to", x: 3, y: 69, z: 0 }));
+  assert.equal(countOf(runtime, failed), 1);
+  // Sent again: the same drop, then the same landing.
+  assert.equal(await goTo(drop), 1);
+  assert.equal(await goTo(ledNowhere), MAX_STEP_FAILURES);
+});
+
+test("two near pits on the way to a far goal: after each told jump the far go_to may be sent again, and is refused when told the same landing again", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const at = (x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; return { x, y: 64, z: 0 }; };
+  const jumpAt = (landing: number, from: number) => held({ risk: { kind: "fall", landing: { x: landing, y: 64, z: 0 }, held: true, goFirst: true } }, at(from));
+  for (const [from, landing] of [[0, 3], [3, 7]] as const) {
+    runtime.failNext.navigate = jumpAt(landing, from);
+    await go(runtime, failed, FAR);
+    assert.equal(refused(runtime, failed), false, `after the jump to ${landing}`);
+  }
+  // The same far go_to again, told the same landing: refused.
+  runtime.failNext.navigate = jumpAt(7, 3);
+  await go(runtime, failed, FAR);
+  assert.equal(refused(runtime, failed), true);
+});
+
+/** A risk jump of a walk the runtime did not find held. */
+const RISK_FREE = { kind: "fall", landing: { x: -6, y: 63, z: 0 } };
+const FREE_OPENINGS = [
+  { name: "a jump on the only way", risk: RISK_FREE, lead: "The only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20). Send this same go_to again to take it." },
+  { name: "a jump past one search", risk: { ...RISK_FREE, goFirst: true }, lead: "The only way found goes over a jump over a fall of 6 blocks (about 3 health if missed, you have 20). go_to -6 63 0 first: the jump is asked about there, and the same go_to again takes it." },
+];
+
+for (const { name, risk, lead } of FREE_OPENINGS) test(`${name} of a walk that is not held is not told it is held here, and its error code is still read`, async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `${lead} ${CARRIED} ${STOPPED}`);
+  assert.equal(stepErrorCode(detail), "NAVIGATION_STOPPED");
+});
+
+test("a jump of a walk that is not held, sent and not taken, is told so in the runtime's opening", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK_FREE });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK_FREE });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `The only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20), and it could not be taken this time. ${CARRIED} ${STOPPED}`);
+  assert.equal(stepErrorCode(detail), "NAVIGATION_STOPPED");
+});
+
+test("a held jump at health 3, line 8, damage 4: the second go_to sends 4", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.snapshot = { ...runtime.snapshot, health: 3 };
+  runtime.failNext.navigate = held({ risk: RISK, health: 3, criticalHealth: 8, damage: 4 });
+  await go(runtime, failed);
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, 4]);
 });

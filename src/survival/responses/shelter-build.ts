@@ -11,7 +11,7 @@ import { serverPacedWallMs } from "../../world/world-age.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
 import { isInLava, isInWater } from "../perception/body.js";
 import { isThreat } from "../perception/combat/threats.js";
-import { buildProtection, fullProtectionBlock } from "../positioning/combat/build-protection.js";
+import { buildProtection, protects } from "../positioning/combat/build-protection.js";
 import { countCapBlocks } from "../positioning/combat/hide-blocks.js";
 import { protectionShell } from "../positioning/combat/planner.js";
 import { occupiedCell } from "../../world/placement.js";
@@ -61,6 +61,16 @@ export interface HideProgress {
   capped: boolean;
   swings: number;
   knocks: number;
+  /** Blocks of the cover toward the shooters; absent when none was placed. */
+  covered?: number;
+}
+
+/**
+ * The blocks placed around the bot that the ring or a lid's support needs: `walled` less the cover toward the shooters,
+ * which stands at feet and head height and never turns a shaft into a ring (D1).
+ */
+export function ringWalled(build: ShelterBuild): number {
+  return build.walled - (build.covered ?? 0);
 }
 
 /** A progress record of a hide that built nothing. */
@@ -88,6 +98,8 @@ export interface ShelterBuild {
   readonly blockedCells: Map<string, { pass: number; count: number; reason: string }>;
   /** Footing recoveries inside this build; absent reads as none. */
   knocks?: number;
+  /** Blocks of the cover toward the shooters (D1), a part of `walled`; absent reads as none. */
+  covered?: number;
   /** The shaft this build excavated, kept across passes; absent or null before the first observed landing. */
   shaft?: ShelterShaft | null;
   /** The first placement the server refused or left unplaced: its cell and reason, kept for the receipt; absent until one fails. */
@@ -345,7 +357,7 @@ export async function sealShelterCell(build: ShelterBuild, cell: Vec3): Promise<
   const policy = options.threatContext.policy;
   try {
     const existing = bot.blockAt(cell);
-    if (fullProtectionBlock(existing) && (!options.blockNames || options.blockNames.includes(existing!.name))) {
+    if (protects(existing, options.blockNames)) {
       build.blockedCells.delete(`${cell.x},${cell.y},${cell.z}`);
       return false;
     }

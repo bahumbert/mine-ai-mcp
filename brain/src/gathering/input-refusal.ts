@@ -1,7 +1,18 @@
 // What a gathering keeps when a source refuses mid-round: the refused furnace inputs the rest of it smelts, and the setback that goes on.
-import { errorCode } from "../runtime-client.ts";
+import { describeMaterials } from "../building/blueprint.ts";
+import { errorCode, type ItemCount } from "../runtime-client.ts";
 import type { FailedGather, RoundOutcome, RoundState } from "./gather-materials.ts";
+import { type Knowledge } from "./how-to-get.ts";
+import { itemsNeeding } from "./made-from.ts";
 import { carried, type Stacks } from "./stacks.ts";
+
+/** Connect a failed source block to the asked crafts, using the drops learned during this gathering. */
+export function unavailableItemsNote(block: string | undefined, bill: readonly ItemCount[], knowledge: Knowledge): string {
+  if (block === undefined) return "";
+  const inputs = [block, ...[...knowledge.source].filter(([, source]) => source === block).map(([item]) => item)];
+  const needed = itemsNeeding(inputs, bill);
+  return needed.length === 0 ? "" : `; ${block} is for ${describeMaterials(needed)}`;
+}
 
 /** Notes a failed round the gathering goes on from; its refusal heads a later failure, a hostile contact's never does. */
 export function setback(state: RoundState, step: FailedGather, push = true, refused = errorCode(step.detail) !== "HOSTILE_CONTACT"): void {

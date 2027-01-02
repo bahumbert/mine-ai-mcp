@@ -17,7 +17,7 @@ import { usableWarehouse } from "../village/warehouse.ts";
 import { HOSTILE_CONTACT_RANGE } from "#src/survival/perception/combat/threats.js";
 import { distanceBetween } from "./positions.ts";
 import { bedToStand, standAfter, standOnly, type ChestPart } from "./store-bed.ts";
-import { depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, storedWords, walkToDoor, type Ledger, type Placement, type StoreResult, type ToStore } from "./store-deposit.ts";
+import { chestStepWords, depositAndPlace, describeOutcome, itemsToStore, ledgerOf, listItems, placeOnSpot, remainingOf, storedWords, walkToDoor, type Ledger, type Placement, type StoreResult, type ToStore } from "./store-deposit.ts";
 
 const NO_HOME = "you have no home: build your own house or set_home first (drop_item buries instead)";
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
@@ -71,7 +71,7 @@ async function claimLack(context: SkillContext, home: HomeRecord, chests: HomeCh
   if (roomChestSpots(home, home.door, home.facing, chests.all, area).length === 0) return { words: NO_ROOM_CELL, noCell: true };
   const { inventory, chestItem } = await context.runtime.status();
   if (inventory.some((stack) => stack.families?.includes(STORAGE_FAMILY))) return null;
-  return { words: `you carry none${chestItem ? `: get_items ${chestItem} makes one` : ""}` };
+  return { words: `you carry none${chestStepWords(chestItem)}` };
 }
 
 /**
@@ -199,7 +199,7 @@ async function storeInChests(context: SkillContext, home: HomeRecord, load: Home
     if (refused !== null) return refused;
   } else if (planned.usable.length === 0 && container === undefined) {
     context.foundRoom?.(false);
-    const refusal: StoreResult = { status: "failed", detail: `no chest in your home has room and you carry none${chestItem ? `: get_items ${chestItem} makes one` : ""}` };
+    const refusal: StoreResult = { status: "failed", detail: `no chest in your home has room and you carry none${chestStepWords(chestItem)}` };
     return nothingWent(withSetDownWords(refusal, inventory, target), true);
   }
   const unreached = await walkToDoor(context, home.door, "your home", why, retry);

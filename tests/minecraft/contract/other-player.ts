@@ -33,6 +33,11 @@ export interface OtherPlayer {
    * on the server with no click of its own, as a floor pick-up does. The check waits for what the bot hears.
    */
   giveToBot(slot: number, stack: { readonly name: string; readonly count: number }): Promise<void>;
+  /**
+   * The player lies down in the bed whose foot block is at `cell` (a world position, within reach of where the player stands): the real client's
+   * `sleep`, the server seats the player and the others hear of it. The check waits for what the bot hears.
+   */
+  sleepInBed(cell: Vec3): Promise<void>;
 }
 
 /** The first of the main inventory's 27 slots in the player's own window. */
@@ -67,6 +72,8 @@ export async function joinOnFake({ bot, clock, server, otherPlayers, combat, win
       ),
     giveToBot: (slot, { name: item, count }) =>
       act(() => server.answer(() => windows.setPlayerSlot(MAIN_SLOTS_START + slot, itemOf(bot.registry, item, count)))),
+    // Measured by `sleep-status-line` (the line); the seat's other answers are unmeasured (`seatOtherPlayer` in `fake-bot-sleep.ts`).
+    sleepInBed: (cell) => act(() => joined!.sleepInBed(cell)),
   };
 }
 
@@ -89,8 +96,11 @@ export async function joinOnServer(bot: Bot, name: string): Promise<OtherPlayer>
     player.end();
     throw new Error(`${name} did not join within ${JOIN_WALL_MS} ms: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
+  // the last place the check moved the player to (null until it moves it)
+  let standing: Vec3 | null = null;
   return {
     async moveTo(position: Vec3) {
+      standing = position;
       bot.chat(`/tp ${name} ${position.x} ${position.y} ${position.z}`);
     },
     async setGameMode(mode) {
@@ -109,7 +119,36 @@ export async function joinOnServer(bot: Bot, name: string): Promise<OtherPlayer>
     async giveToBot(slot, { name: item, count }) {
       bot.chat(`/item replace entity ${bot.username} inventory.${slot} with minecraft:${item} ${count}`);
     },
+    sleepInBed: (cell) => sleepOnServer(player, cell, standing),
   };
+}
+
+/** The real second player's bed use: waits until the bed stands in reach and holds its chunk, then `sleep` (Mineflayer's own checks and packet). */
+async function sleepOnServer(player: Bot, cell: Vec3, standing: Vec3 | null): Promise<void> {
+  // a spectator's bed use is ignored by the server, so the sleep waits for survival too (as the take does); and for the
+  // teleport to the stand point: until then the client still has the spawn position, which may be within reach of the bed
+  const ready = () =>
+    player.game.gameMode === "survival" &&
+    (standing === null || player.entity.position.distanceTo(standing) < 0.5) &&
+    player.entity.position.distanceTo(cell) <= REACH_BLOCKS &&
+    (player.blockAt(cell)?.name ?? "air") !== "air";
+  // the game mode, the teleport and the chunk send are the server's work: counted in its ticks, with the stall bound of a stopped one
+  const waited = await waitServerTicks(player, SEE_CONTAINER_TICKS, { until: ready });
+  if (!ready()) throw new Error(`${player.username} (${player.game.gameMode}) could not reach the bed at ${cell} within ${SEE_CONTAINER_TICKS} server ticks (${waited}): put it in survival and move it there`);
+  // what the server tells the sleeper about its bed use (chat and action bar), so a refusal names its reason
+  const said: string[] = [];
+  const onMessage = (message: { toString(): string }): void => {
+    said.push(message.toString());
+  };
+  player.on("message", onMessage);
+  try {
+    await player.sleep(player.blockAt(cell)!);
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`${player.username} (${player.game.gameMode}) could not sleep in the bed at ${cell}: ${reason}; it heard: ${said.join(" | ") || "nothing"}`);
+  } finally {
+    player.off("message", onMessage);
+  }
 }
 
 /** The real second player's take: waits until it stands by the container and holds its chunk, then opens, shift-clicks and closes. */

@@ -400,3 +400,10 @@ export class MineflayerWorldView implements WorldView {
     this.#lastColumn = null;
   };
 }
+
+/** The name of a block the surface returned, or null when it returned nothing or something nameless. */
+export function blockName(value: unknown): string | null {
+  return typeof value === "object" && value !== null && "name" in value && typeof value.name === "string"
+    ? value.name
+    : null;
+}

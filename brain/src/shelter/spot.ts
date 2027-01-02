@@ -1,13 +1,16 @@
 // The night shelter's ground: where a closed hole can be dug, why a column cannot hold one, which carried block roofs it.
 import { isCanopy } from "../block-kinds.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { areaKey, type BlockArea, type BlockKind, type BotRuntime, type CarriedStack, type Position, type ProtectedArea } from "../runtime-client.ts";
 
 /** Cells dug under her feet: she ends with her head two blocks under the ground and the roof a block above it. */
 export const DEPTH = 3;
+/** How far beside the hole's column a bed pocket reaches. */
+export const POCKET_LENGTH = 2;
 /** How far around her (blocks) a column fit for the hole is looked for: 13 x 13 = 169 columns. */
 export const SEARCH_RADIUS = 6;
 /** The best spots returned, cheapest first: the flow tries them in turn. */
-const MAX_CANDIDATES = 3;
+export const MAX_CANDIDATES = 3;
 /** A column whose estimated dig is longer than this is skipped: obsidian by hand is 3 x 250 s. */
 const MAX_DIG_SECONDS = 60;
 // Game knowledge, unmeasured here: the walking speed in blocks a second, and the bare-hand breaking rule (seconds =
@@ -40,6 +43,8 @@ export interface SpotOptions {
   readonly bed?: boolean;
   /** The column under the bot comes first when a hole fits it (a bot in a walled cell: the one spot that takes no walk out). */
   readonly ownColumnFirst?: boolean;
+  /** Where the walk to a spot is counted from, when the search is centred elsewhere: the bot's place. */
+  readonly walkFrom?: Position;
 }
 
 export interface ShelterSpot extends Position {
@@ -271,6 +276,7 @@ function failedRule(column: Column, input: SearchInput, bed?: BedDirection): Spo
 interface SearchInput {
   readonly area: BlockArea;
   readonly from: Position;
+  readonly walkFrom: Position;
   readonly areas: readonly ProtectedArea[];
   readonly occupants: readonly Position[];
 }
@@ -302,7 +308,7 @@ function spotOrReason(input: SearchInput, x: number, z: number, bed: boolean): S
   const feet = bestFeetHeight(area, x, z, Math.floor(from.y));
   if (feet === null) return standingCellUnknown(area, x, z, Math.floor(from.y)) ? "unknown_cells" : "no_room";
   const column: Column = { area, x, z, feet };
-  const walk = Math.hypot(x - Math.floor(from.x), z - Math.floor(from.z)) / WALK_BLOCKS_PER_SECOND;
+  const walk = Math.hypot(x - Math.floor(input.walkFrom.x), z - Math.floor(input.walkFrom.z)) / WALK_BLOCKS_PER_SECOND;
   const reasons: SpotReason[] = [];
   for (const direction of bed ? BED_DIRECTIONS : [undefined]) {
     const reason = failedRule(column, input, direction);
@@ -326,7 +332,7 @@ export function shelterSpots(
   occupants: readonly Position[] = [],
   options: SpotOptions = {},
 ): SpotSearch {
-  const input: SearchInput = { area, from, areas, occupants };
+  const input: SearchInput = { area, from, walkFrom: options.walkFrom ?? from, areas, occupants };
   const reasons: Record<SpotReason, number> = { open_walls: 0, open_floor: 0, too_hard: 0, unknown_cells: 0, protected: 0, occupied: 0, no_support: 0, no_room: 0, no_bed_room: 0 };
   const spots: ShelterSpot[] = [];
   const [fx, fz] = [Math.floor(from.x), Math.floor(from.z)];
@@ -447,6 +453,92 @@ function isUnderSurface(position: Position, surface: Position): boolean {
  */
 export function isInShaft(position: Position, surface: Position, depth: number): boolean {
   return isUnderSurface(position, surface) && position.y > surface.y - depth - 1;
+}
+
+/** The dimension of a remembered hole whose record names none: a record saved before it was kept. */
+const UNRECORDED_DIMENSION = "overworld";
+
+/** A hole the memory holds: its surface cell, the depth dug and the dimension it is in. */
+export interface HeldHole extends Position {
+  readonly depth: number;
+  readonly dimension?: string;
+}
+
+/** Whether `dimension` is the one `hole` was dug in: the same coordinates in another dimension are another place. */
+export const isInHoleDimension = (dimension: string, hole: HeldHole): boolean => sameDimension(dimension, hole.dimension ?? UNRECORDED_DIMENSION);
+
+/** Her remembered hole as read now, whole and closed below its roof. */
+export interface MyHole {
+  /** The solid wall of the roof cell a roof is set against, and which face of it. */
+  readonly support: Position;
+  readonly face: Face;
+  /** The solid block over the shaft; null when it is open. */
+  readonly roof: string | null;
+  /** The direction of the bed pocket her feet are in; absent on the shaft floor. */
+  readonly pocket?: BedDirection;
+}
+
+/** `shaft` on the hole's floor, the direction of the bed pocket (full depth only) whose floor row her feet are on, else null. */
+function placeInHole(position: Position, hole: HeldHole): "shaft" | BedDirection | null {
+  const feet = feetCell(position);
+  if (feet.y !== hole.y - hole.depth) return null;
+  const [dx, dz] = [feet.x - hole.x, feet.z - hole.z];
+  if (dx === 0 && dz === 0) return "shaft";
+  if (hole.depth < DEPTH || (dx !== 0 && dz !== 0) || Math.max(Math.abs(dx), Math.abs(dz)) > POCKET_LENGTH) return null;
+  return { dx: Math.sign(dx), dz: Math.sign(dz) };
+}
+
+/** The cells around a bed pocket toward `way`: under and over its two cells, beside both rows, and beyond its far end. */
+function pocketShell(hole: Position, way: BedDirection): Position[] {
+  const rows = [hole.y - DEPTH, hole.y - DEPTH + 1];
+  const at = (along: number, side: number, y: number): Position => ({ x: hole.x + along * way.dx + side * way.dz, y, z: hole.z + along * way.dz + side * way.dx });
+  const around = [1, 2].flatMap((along) => [at(along, 0, hole.y - DEPTH - 1), at(along, 0, hole.y - 1), ...rows.flatMap((y) => [at(along, 1, y), at(along, -1, y)])]);
+  return [...around, ...rows.map((y) => at(POCKET_LENGTH + 1, 0, y))];
+}
+
+/** Each cell as `solid`, `open`, or `unsafe` (unloaded, water or another fluid), with its block's name; null when the read failed. */
+async function readHoleCells(runtime: Pick<BotRuntime, "cellsAt" | "blockKinds">, cells: readonly Position[]): Promise<readonly { readonly name: string; readonly state: "solid" | "open" | "unsafe" }[] | null> {
+  const read = await runtime.cellsAt(cells).catch(() => null);
+  if (read === null) return null;
+  const kinds = await runtime.blockKinds(read.map((cell) => cell.name)).catch(() => null);
+  if (kinds === null) return null;
+  return read.map(({ name, loaded, holdsWater }) => {
+    const unsafe = !loaded || holdsWater === true || kinds[name]?.fluid === true;
+    return { name, state: unsafe ? "unsafe" : kinds[name]?.solid === true ? "solid" : "open" };
+  });
+}
+
+/** Whether the bed pocket toward `way` is closed all round; its own two cells may hold a bed or air, never a fluid. */
+async function isClosedPocket(runtime: Pick<BotRuntime, "cellsAt" | "blockKinds">, hole: Position, way: BedDirection): Promise<boolean> {
+  const shell = pocketShell(hole, way);
+  const cells = await readHoleCells(runtime, [...shell, ...pocketCellsOf(hole.x, hole.y, hole.z, way)]);
+  return cells !== null && cells.every((cell, index) => cell.state !== "unsafe" && (index >= shell.length || cell.state === "solid"));
+}
+
+/**
+ * Her remembered hole when her feet are on its floor (the shaft's, or a bed pocket's) and it is still whole: every cell
+ * read is loaded and dry, a wall of the roof cell is solid, and each side of the two lower cells is solid or opens on a
+ * closed bed pocket. Null otherwise, a failed read included. The one test of `dig_shelter` and the way-out line.
+ */
+export async function readMyHole(runtime: Pick<BotRuntime, "cellsAt" | "blockKinds">, status: { readonly position: Position; readonly dimension: string }, hole: HeldHole): Promise<MyHole | null> {
+  if (hole.depth < 1 || !isInHoleDimension(status.dimension, hole)) return null;
+  const place = placeInHole(status.position, hole);
+  if (place === null) return null;
+  const top = hole.y - 1;
+  const walls = NEIGHBOURS.map(([dx, dz, face]) => ({ cell: { x: hole.x + dx, y: top, z: hole.z + dz }, face }));
+  const sides = BED_DIRECTIONS.flatMap(({ dx, dz }) => [0, 1].map((up) => ({ x: hole.x + dx, y: hole.y - DEPTH + up, z: hole.z + dz })));
+  const cells = await readHoleCells(runtime, [{ x: hole.x, y: top, z: hole.z }, ...walls.map((wall) => wall.cell), ...sides]);
+  if (cells === null || cells.some((cell) => cell.state === "unsafe")) return null;
+  const wall = walls.find((_, index) => cells[1 + index]!.state === "solid");
+  if (wall === undefined) return null;
+  const firstSide = 1 + walls.length;
+  const isOpened = (way: BedDirection, index: number) =>
+    (place !== "shaft" && place.dx === way.dx && place.dz === way.dz) || [0, 1].some((up) => cells[firstSide + 2 * index + up]!.state === "open");
+  for (const way of BED_DIRECTIONS.filter(isOpened)) {
+    if (!await isClosedPocket(runtime, hole, way)) return null;
+  }
+  const roof = cells[0]!.state === "solid" ? cells[0]!.name : null;
+  return { support: wall.cell, face: wall.face, roof, ...(place !== "shaft" && { pocket: place }) };
 }
 
 /** Whether `position` is on the floor row of the bed pocket (the cells she lies in, not its head row). */

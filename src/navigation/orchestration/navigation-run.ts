@@ -6,7 +6,7 @@
  * Cleanup releases controls, the subscription and plan-ahead work before
  * evidence measures the resources left behind.
  */
-import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
+import { CHANGE_COUNTER, type Counters, countPassed } from "./run-counters.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
 import { DoorwayStepOut, stepOutCompleted } from "./doorway-step-out.js";
 import { RouteProgress } from "./route-progress.js";
@@ -16,9 +16,10 @@ import {
   type PlannedStep,
   type RoutePlan,
 } from "../movements/movement.js";
-import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
+import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals } from "./escape-policy.js";
+import { LavaPriceWaiver, bodyHarmOf, searchPolicyOf } from "./search-policy.js";
 
-import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
+import type { MovementPolicy } from "../movements/policy.js";
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
@@ -35,7 +36,7 @@ import { ArrivalRepeat } from "./arrival-repeat.js";
 import { describeAbort } from "./describe-abort.js";
 import { provenEndpoints } from "./endpoint-proof.js";
 import { PlanningStall } from "./planning-stall.js";
-import { searchFinishedEvent } from "./search-events.js";
+import { calculationFailureOf, searchFinishedEvent } from "./search-events.js";
 import { awaitLanding } from "./landing-wait.js";
 import { routeMayEndAt } from "../search/route-end.js";
 import {
@@ -80,9 +81,6 @@ export type { NavigationRunDependencies, RunContext } from "./navigation-run-con
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
 const PIN_RELEASE_LIMIT = 3;
 
-const FAILED_EDGE_STEP: PolicyDecision = { kind: "prohibited", reason: "this move failed twice at this place a short while ago" };
-const ALLOWED_MOVEMENT: PolicyDecision = { kind: "allowed" };
-
 export class NavigationRun {
   readonly context: RunContext;
   readonly request: NavigationRequest;
@@ -98,7 +96,7 @@ export class NavigationRun {
     plans: 0,
     continuations: 0,
     replans: 0,
-    movementAttempts: {},
+    movementAttempts: {}, besideLavaSteps: 0,
     breaks: 0,
     placements: 0,
     activations: 0,
@@ -143,6 +141,7 @@ export class NavigationRun {
   /** Whether the bot's own protected regions were opened to this run after a search found no route. */
   #ownRegionsOpened = false;
   readonly #farmland = new FarmlandLastResort();
+  readonly #lava = new LavaPriceWaiver();
   /** The style rules set aside for this run only so that the bot can leave a pocket; the request's own policy is never changed. */
   #relaxedRules: readonly string[] = [];
   /** The relaxed rules the committed routes used in fact: the result names what the escape dug, not what it was allowed to. */
@@ -425,9 +424,11 @@ export class NavigationRun {
       const planning = carried ? { kind: "plan" as const, latestGoal: goal, ...carried } : await this.#planFromHere(goal, node, searchReason);
       if (planning.kind === "outcome") return planning.outcome;
       if (planning.kind === "retry") {
-        searchReason = planning.reason;
+        searchReason = this.#drops.dropProofIfChanged(planning.reason);
         continue;
       }
+      const proven = this.#drops.provenFailure(planning.plan); // a jump proven to be the way on is told, never walked
+      if (proven) return this.#failed(proven);
       this.#farmland.planned(planning.plan, this.request.policy, this.context.world);
       if (this.#drops.routeFound(planning.plan)) this.#policy = this.#snapshotPolicy(this.request.policy); // before the plan-ahead search reads it
       // Baritone plans its next segment while walking the current one, under a
@@ -531,7 +532,7 @@ export class NavigationRun {
           this.#searchIdentities.delete(answer.identity);
           return { kind: "retry", reason: "calculation_failure" };
         }
-        return this.#resolveCalculationFailure(answer.failure, answer.observation);
+        return this.#resolveCalculationFailure(answer.failure, answer.observation, answer.paidLava);
       case "plan": {
         // Speculative calculation is not physical admission. Its endpoint may
         // no longer be occupied when the foreground comes to use this result.
@@ -597,9 +598,10 @@ export class NavigationRun {
   }
   /** Key the resolved goal and root the search uses, including support changes within one feet cell. */
   #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
+    const harm = this.#bodyHarm(this.#policy);
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#drops.fingerprint}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#drops.fingerprint}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}${this.#lava.owed ? "|lava-waived" : ""}|harm:${harm ? `${harm.margin},${harm.accepted}` : "none"}`;
   }
   /**
    * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
@@ -612,7 +614,7 @@ export class NavigationRun {
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */
   async #advanceSearch(
-    started: { readonly search: IncrementalSearch; readonly searchId: string; readonly census: UnharvestableCensus },
+    started: { readonly search: IncrementalSearch; readonly searchId: string; readonly census: UnharvestableCensus; readonly paidLava: () => boolean },
     goal: ActiveGoal,
     node: PlanningNode,
     searchStart: NavigationObservation,
@@ -654,18 +656,12 @@ export class NavigationRun {
       const { observation } = judged;
       if (update.kind === "progress") continue;
       if (update.kind === "stale") return { kind: "stale" };
+      this.#lava.answered();
       // The calculation is terminal now and its classification final: charged once, here, never when a speculative result is consumed.
       this.#noteSearchSettled(searchId, update.kind === "complete" ? "complete" : update.kind === "segment_ready" ? "partial" : "failed", census);
       if (update.kind === "no_path" || update.kind === "limit") {
         const after = this.#lastMovementFailure ? { after: this.#lastMovementFailure } : {};
-        return {
-          kind: "calculation_failed",
-          observation,
-          failure:
-            update.kind === "no_path"
-              ? { kind: "no_path", search: update.evidence, closest: update.closest, ...after }
-              : { kind: "search_limit", search: update.evidence, limit: update.limit, ...after },
-        };
+        return { kind: "calculation_failed", observation, paidLava: started.paidLava(), failure: { ...calculationFailureOf(update, after), ...(search.consentCut && { cutBefore: search.consentCut }) } };
       }
       if (update.kind === "segment_ready" && this.#drops.owesLandingCheck(update.evidence.queued, update.plan)) {
         const pit = await this.#landsInPit(goal, update.plan, observation, signal);
@@ -678,7 +674,7 @@ export class NavigationRun {
   /** Whether a drop's landing is a pit: a search from it that admits no drop stays held there and sees no drop further down. */
   async #landsInPit(goal: ActiveGoal, plan: RoutePlan, observation: NavigationObservation, signal: AbortSignal): Promise<boolean> {
     const policy = this.#policy;
-    this.#policy = Object.freeze({ ...policy, hurtingDrop: { budget: 0, rule: policy.hurtingDrop!.rule } });
+    this.#policy = this.#drops.pitPolicy(policy, plan);
     try {
       const node: PlanningNode = { ...plan.endNode, hurtDrops: 0 }, ahead = { effects: plan.steps.flatMap((step) => step.effects) };
       const started = this.#beginSearch(goal, node, "segment_continuation", this.context.stepField?.() ?? null, null, ahead, observation);
@@ -740,7 +736,7 @@ export class NavigationRun {
       limits: { ...(ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits), ...(this.#stepOut.active && { maximumRadius: 2 }) },
     });
     this.status({ kind: "planning", runId: this.context.runId, goalRevision: goal.revision, searchId });
-    return { search, searchId, census };
+    return { search, searchId, census, paidLava: this.#lava.searchStarts() };
   }
   /** Tell the caller a search's terminal calculation, once. Synchronous: no wait, and nothing it returns is read. */
   #noteSearchSettled(searchId: string, kind: NavigationSearchSettled["kind"], census: UnharvestableCensus): void {
@@ -835,7 +831,7 @@ export class NavigationRun {
         });
         const held = await this.#releaseOverheadPin(plan);
         if (held) return held;
-        const repeated = this.#movementFailureRepeated(goal, result.step);
+        const repeated = !result.refusedTakeoff && this.#movementFailureRepeated(goal, result.step);
         if (repeated) this.context.failedEdges?.record(result.step.kind, result.step.from, result.step.to, blockPosition(this.context.bot.observe().position));
         return repeated
           ? {
@@ -860,8 +856,7 @@ export class NavigationRun {
       passages: this.#passages,
       allowDoors: this.#policy.allowDoors,
       allowSprinting: this.#policy.allowSprinting,
-      hurtingDropNow: this.#drops.reader,
-      hurtingDropLanded: receipt => { this.#drops.landed(receipt); this.#relaxedRulesUsed.noteExecutedHurtingDrop(); },
+      ...this.#drops.executorHooks(() => this.#relaxedRulesUsed.noteExecutedHurtingDrop()),
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
       plan,
       stepStarted: (step) => this.#onStepStarted(plan, step),
@@ -876,7 +871,7 @@ export class NavigationRun {
         } else this.#counters.activations += 1;
       },
       placementCutAfterClick: ({ placement }) => this.request.onPlacement?.({ position: placement.position, stateId: placement.stateId }),
-      stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
+      stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, countPassed(this.#counters, step), arrival),
     });
   }
   #onStepStarted(plan: RoutePlan, step: PlannedStep): void {
@@ -916,7 +911,8 @@ export class NavigationRun {
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);
     // One landing on farmland a run: a route that holds a second is planned again without it.
-    if (this.#farmland.landsAgain(remaining, this.request.policy, this.context.world)) return "goal_revised";
+    // Nor does one consent take two jumps: a route that holds another, once spent, is planned again.
+    if (this.#farmland.landsAgain(remaining, this.request.policy, this.context.world) || this.#drops.unconsented(remaining)) return "goal_revised";
     if (remaining.length > 0) {
       this.#boundaryRefusal = this.#admissionRefusal(arrival, remaining);
       if (this.#boundaryRefusal !== null) return "goal_revised";
@@ -1014,6 +1010,7 @@ export class NavigationRun {
   async #resolveCalculationFailure(
     searched: NavigationCalculationFailure,
     observation: NavigationObservation,
+    paidLava = false,
   ): Promise<PlanningResult> {
     // A step-out's one step found no route: the ordinary loop decides from where the bot stands.
     if (this.#stepOut.active) return { kind: "retry", reason: "calculation_failure" };
@@ -1024,6 +1021,7 @@ export class NavigationRun {
       this.#events.emit({ kind: "farmland_landing_opened", start: { x: feet.x, y: feet.y, z: feet.z } });
       return { kind: "retry", reason: "calculation_failure" };
     }
+    if (this.#lava.openFor(paidLava, feet, this.#goalRevision, this.context.world.revision)) return { kind: "retry", reason: "calculation_failure" };
     // Shut in by blocks inside a region of its own (live 2026-10-11, Theo in his house's scaffold): one more search
     // with the bot's own regions open, once per run. Other owners' regions stay forbidden.
     if (failure.kind === "no_path" && this.#openOwnRegionsAt(feet)) return { kind: "retry", reason: "calculation_failure" };
@@ -1060,21 +1058,16 @@ export class NavigationRun {
   }
   /** The request's policy as one search reads it, with the escape's relaxations applied on top. */
   #snapshotPolicy(policy: MovementPolicy): MovementPolicy {
-    const failedEdges = this.context.failedEdges;
-    const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
-    const guarded = this.request.supportedWalkGuard !== undefined;
-    const snapshot = Object.freeze<MovementPolicy>({
-      ...base,
-      ...(this.#farmland.open && { noLandingOn: new Set<number>() }),
+    return this.#stepOut.policy(searchPolicyOf(policy, {
+      relaxed: this.#relaxedRules.length > 0, guarded: this.request.supportedWalkGuard !== undefined,
+      opensFarmland: this.#farmland.open,
       hurtingDrop: this.#drops.forSearch(),
-      ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
-      ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
-        if (guarded && kind !== "walk") return { kind: "prohibited", reason: "The guarded route requires a supported walk." };
-        return failedEdges?.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT);
-      } }),
-    });
-    return this.#stepOut.policy(snapshot);
+      failedEdges: this.context.failedEdges,
+      harm: this.#bodyHarm(policy), world: this.context.world, waiver: this.#lava, unpriced: this.#drops.proving,
+    }));
   }
+  /** The body's harm this search weighs (see `bodyHarmOf`); health is read live, so the search identity keys on its margin. */
+  #bodyHarm(policy: MovementPolicy) { return bodyHarmOf(policy, this.request.darkCost !== false && !this.request.escape && this.#relaxedRules.length === 0, this.#drops.accepted); }
   /** Set the escape's rules aside for the rest of this run, saying so. */
   #relaxStyleRules(): void {
     this.#relaxedRules = ESCAPE_RELAXED_RULES.filter((rule) => rule !== RELAXED_FALL_DAMAGE);

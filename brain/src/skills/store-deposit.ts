@@ -47,6 +47,9 @@ export type StoreResult = Extract<SkillResult, { status: "done" | "failed" }>;
 /** What a step stores (each item and how many of it) and what its result says beside that. */
 export interface ToStore { readonly target: ReadonlyMap<string, number>; readonly notes: readonly string[] }
 
+/** What a refusal for want of a chest says makes one (`chestItem`, from game data), after its "you carry none"; empty when no item is named. */
+export const chestStepWords = (chestItem: string | null | undefined): string => chestItem ? `: craft_item makes one ${chestItem} from what you carry, get_items fetches what is short` : "";
+
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 /** The items with a count in words; empty when none has one. */
 export const listItems =(counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");

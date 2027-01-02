@@ -4,13 +4,10 @@ import { Vec3 } from "vec3";
 import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.js";
 import { nativeDigTicks } from "../../navigation/index.js";
 import { monotonicNow } from "../../utils/index.js";
-import { findPlacementSupport } from "../../world/index.js";
-import { occupiedCell } from "../../world/placement.js";
+import { findPlacementSupport, isReplaceableForPlacement } from "../../world/index.js";
 import { MS_PER_ON_TIME_TICK } from "../../world/world-age.js";
-import { isInFire, isInLava } from "../perception/body.js";
 import { recoveryAvailable } from "../perception/combat/recovery.js";
 import { permitsHide, permitsProtectiveHide } from "../policy/combat/permissions.js";
-import { buildProtection } from "../positioning/combat/build-protection.js";
 import {
   centerShelterCell,
   constructionChanged,
@@ -18,6 +15,7 @@ import {
   type KnockEnd,
   ownShelterFooting,
   repelShelterIntruder,
+  ringWalled,
   sealShelterCell,
   type ShelterBuild,
   type ShelterShaft,
@@ -29,12 +27,11 @@ import {
   type StepFailure,
   waitForShelterTicks,
 } from "./shelter-build.js";
+import { coverShooters } from "./shelter-cover.js";
 import {
   diggable,
   enclosedInPlace,
   floorHoldsCentre,
-  marginCells,
-  nearestThreatDirection,
   othersShaftNextStep,
   shelterFeet,
   shelterIntruder,
@@ -44,6 +41,7 @@ import {
   solid,
 } from "./shelter-cells.js";
 import { describeShelterRefusal } from "./shelter-refusal.js";
+import { besideLiquid, pitSideRefusal, shaftCells, shaftFill } from "./shelter-shaft.js";
 
 /** How far down the bot digs: three cells put its head below anything that walks, and out of a skeleton's line. */
 export const HIDE_DEPTH = 3;
@@ -179,7 +177,8 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   const standing = shelterFeet(bot);
   const below = bot.blockAt(standing.offset(0, -1, 0));
   const under = bot.blockAt(standing.offset(0, -2, 0));
-  if (!diggable(below) || !solid(under)) return "blocked";
+  // A cell beside water or lava is no shaft cell: the liquid would flow into the pit as its sides open (`shaftCells`).
+  if (!diggable(below) || !solid(under) || besideLiquid(bot, below.position)) return "blocked";
   const others = othersShaftCellFailure(build, below);
   if (others) return others;
   const centered = await centerShelterCell(build, standing);
@@ -259,7 +258,7 @@ function keptShaft(build: ShelterBuild): ShelterShaft | null | StepFailure {
  */
 async function digShelterShaft(build: ShelterBuild): Promise<number | StepEnd> {
   const { options } = build;
-  const wallFirst = shelterBlocks(build) >= WALL_IN_BLOCKS || build.walled > 0 || build.capped;
+  const wallFirst = shelterBlocks(build) >= WALL_IN_BLOCKS || ringWalled(build) > 0 || build.capped;
   // A build that walls first or may not dig keeps its old reading (no cell dug by this pass), unless its shaft stands:
   // the blocks the dig itself yielded or a later ban must not turn a finished shaft into a ring (the cap is tried again).
   if (!build.shaft?.complete && (wallFirst || !options.threatContext.policy.terrain.dig)) return 0;
@@ -392,82 +391,21 @@ async function capShelter(
   return null;
 }
 
-/** What the margin pass did after the shell stood: the blocks it placed, the world age it took, and each cell it left open with why. */
-export type MarginPass = {
-  readonly placed: number;
-  readonly ticks: number;
-  /**
-   * `occupied`, `no_support`, `reserve`, `refused: <the placement's reason>` or `stopped: <why>`. The cell is a plain point,
-   * not a `Vec3`: the hide result goes into the survival receipt, and its `Facts` schema refuses a class instance
-   * (`hostile.test.ts` failed with one).
-   */
-  readonly skipped: { readonly cell: { readonly x: number; readonly y: number; readonly z: number }; readonly reason: string }[];
-};
-
-/** Why the margin pass cannot place another block (a death, fire or lava on the body, a changed stance, the reserve, a ban, a hazard), or null. */
-function marginPassStop(build: ShelterBuild, feet: Vec3): string | null {
-  const { bot, options } = build;
-  if (bot.health <= 0) return "stopped: dead";
-  if (isInFire(bot)) return "stopped: fire";
-  if (isInLava(bot)) return "stopped: lava";
-  if (constructionChanged(build, feet)) return "stopped: construction changed";
-  if (shelterBlocks(build) <= WALL_IN_BLOCKS) return "reserve";
-  if (!options.threatContext.policy.terrain.place) return "stopped: placement prohibited by policy";
-  const hazard = shelterHazard(build);
-  return hazard ? `stopped: ${hazard}` : null;
-}
-
 /**
- * After the 10-cell shell stands, fill the open cells the body box expanded by `PROJECTILE_HIT_MARGIN` overlaps
- * (`marginCells`), so a projectile's path to the body is closed as the recovery reads it. Best effort: a spare shell's worth of
- * blocks stays carried (`WALL_IN_BLOCKS`), nothing is dug, the shell's own record (`walled`, `capped`, `refusal`,
- * `blockedCells`) is never touched, an occupied cell or one with no support is skipped, and the pass ends on the first
- * placement the server answered without the block, on a stop (`marginPassStop`) or on an abort (which throws).
+ * The open sides of a completed pit, once its lid stands: each side is closed from its own cell (`shaftFill`, the order the
+ * sides are sorted in). A side the server refuses stays open and is retried by `retryShaftCap`. Null when no side was left
+ * to place, or "again" after a change of the body or its cell.
  */
-export async function sealMarginCells(build: ShelterBuild): Promise<MarginPass> {
-  const { bot, options, itemUse } = build;
-  const feet = shelterFeet(bot);
-  const cells = marginCells(bot, feet, nearestThreatDirection(bot, options.threatContext));
-  const startAge = bot.time?.age ?? 0;
-  const skipped: { cell: { x: number; y: number; z: number }; reason: string }[] = [];
-  let placed = 0;
-  let ended: string | null = null;
-  for (const cell of cells) {
-    const skip = (reason: string) => skipped.push({ cell: { x: cell.x, y: cell.y, z: cell.z }, reason });
+async function sealShaftPit(build: ShelterBuild, feet: Vec3, sides: readonly Vec3[], descended: number): Promise<StepEnd | null> {
+  const { bot, options } = build;
+  if (descended < 2 || !build.shaft?.complete || bot.health <= 0 || !solid(bot.blockAt(feet.offset(0, 2, 0)))) return null;
+  for (const cell of shaftFill(bot, feet, sides)) {
     options.signal.throwIfAborted();
-    ended ??= marginPassStop(build, feet);
-    if (ended) {
-      skip(ended);
-      continue;
-    }
-    if (occupiedCell(bot, cell)) {
-      skip("occupied");
-      continue;
-    }
-    if (!findPlacementSupport(bot, cell)) {
-      skip("no_support");
-      continue;
-    }
-    itemUse.lowerShield();
-    try {
-      const built = await buildProtection(bot, [cell], {
-        signal: options.signal,
-        mayContinue: () => shelterHazard(build),
-        terrain: options.threatContext.policy.terrain,
-        blockNames: options.blockNames,
-      });
-      placed += built.placed.length;
-      if (built.kind === "blocked") {
-        ended = "stopped: refused";
-        skip(`refused: ${built.reason}`);
-      }
-    } catch (cause) {
-      options.signal.throwIfAborted();
-      ended = "stopped: refused";
-      skip(`refused: ${cause instanceof Error ? cause.message : String(cause)}`);
-    }
+    if (bot.health <= 0) return null;
+    if (constructionChanged(build, feet)) return "again";
+    if (await sealShelterCell(build, cell)) build.walled += 1;
   }
-  return { placed, ticks: (bot.time?.age ?? 0) - startAge, skipped };
+  return null;
 }
 
 /** A cover hide (no recovery source) needs the protective permission; every other hide, the healing one; read each pass. */
@@ -476,7 +414,10 @@ function hidePermitted({ bot, options }: ShelterBuild): boolean {
   return options.reason === "cover" ? permitsProtectiveHide(policy) : permitsHide(policy, recoveryAvailable(bot, food));
 }
 
-/** Why the hide must stop before another construction pass (a hazard, a ban, a liquid, the deadline), or null. */
+/**
+ * Why the hide must stop before another construction pass (a hazard, a ban, a liquid, the deadline), or null. The deadline
+ * fails an open cell only: a cell closed by the time it ends is built (`constructShelterPass`, `retryPitSide`; 2027-01-02).
+ */
 function constructionStopped(build: ShelterBuild): StepEnd | null {
   const { bot } = build;
   const hazard = shelterHazard(build);
@@ -485,7 +426,8 @@ function constructionStopped(build: ShelterBuild): StepEnd | null {
     return { kind: "failed", error: "[COMBAT_CONSTRAINED] Hiding is no longer permitted.", refusal: describeShelterRefusal(build, "constrained") };
   const liquid = shelterLiquidFailure(bot);
   if (liquid) return { ...liquid, refusal: describeShelterRefusal(build, "liquid") };
-  return monotonicNow() >= build.constructionDeadline ? shelterDeadlineFailure(build) : null;
+  if (monotonicNow() < build.constructionDeadline || enclosedInPlace(bot, build.options.blockNames)) return null;
+  return shelterDeadlineFailure(build);
 }
 
 /** Finish the other walls, but hand an open shelter back after three consecutive intruder-blocked passes. */
@@ -503,21 +445,38 @@ async function blockedShelterEnd(build: ShelterBuild): Promise<StepEnd | null> {
   return "again";
 }
 
+/**
+ * The cover toward the shooters (D1), before the shaft is dug; the pass calls it with the body on the ground. Only a build
+ * whose shaft is not started, with blocks under the ring's threshold, dig and place permitted and a shaft of two cells or
+ * more without a foreign region (`shaftCells`), covers. The budget keeps the blocks the pit's sides need after the lid.
+ */
+async function coverBeforeShaft(build: ShelterBuild, feet: Vec3): Promise<StepEnd | null> {
+  const { bot, options } = build;
+  const policy = options.threatContext.policy;
+  if (build.shaft || build.capped || ringWalled(build) > 0 || shelterBlocks(build) >= WALL_IN_BLOCKS) return null;
+  if (!policy.terrain.dig || !policy.terrain.place) return null;
+  const { cells, foreign } = shaftCells(bot, feet, HIDE_DEPTH);
+  if (foreign !== null || cells.length < 2) return null;
+  const budget = shelterBlocks(build) - 1 - shaftFill(bot, feet.offset(0, -cells.length, 0)).length;
+  return coverShooters(build, feet, budget, () => centerForShelterRing(build, feet), () => constructionStopped(build));
+}
+
 /** Whether a pass caps the shelter: the shaft is two cells deep or more, or a wall already stands to hold the cap. */
 function capAttempted(build: ShelterBuild, descended: number): boolean {
-  return descended >= 2 || build.walled > 0;
+  return descended >= 2 || ringWalled(build) > 0;
 }
 
 /**
  * The step end of a completed shaft whose cap is still open after the pass: "again" to try the cap once more from the
  * bot's cell, a failure when the hide must stop (the deadline, a hazard, a ban, a liquid, a body outside its shaft), or
  * null when it cannot go on (no live bot, no placement allowed, no carried cap block, no face to place against, the cell
- * closed) and the pass ends as it did before. The retry has no count of its own: the construction deadline bounds it,
- * and its wait counts server ticks.
+ * closed) and the pass ends as it did before. Once the cap is on, the same call retries a refused pit side
+ * (`retryPitSide`). The retry has no count of its own: the construction deadline bounds it, and its wait counts server ticks.
  */
 async function retryShaftCap(build: ShelterBuild): Promise<StepEnd | null> {
   const { bot, options } = build;
-  if (!build.shaft?.complete || build.capped || bot.health <= 0) return null;
+  if (!build.shaft?.complete || bot.health <= 0) return null;
+  if (build.capped) return retryPitSide(build);
   // Where the pass would not have tried a cap (a shaft of one cell, no eave), there is nothing to try again.
   if (!capAttempted(build, build.shaft.descended)) return null;
   const stopped = constructionStopped(build);
@@ -534,6 +493,38 @@ async function retryShaftCap(build: ShelterBuild): Promise<StepEnd | null> {
 }
 
 /**
+ * The retry of a refused side of a capped pit, from the same cell: "again" while a side is still open and a placement can
+ * still fill it (a refused placement leaves air, so a cell that is not replaceable, such as a chest, is not retried; nor is
+ * another owner's cell, `pitSideRefusal`, whose refusal stays) with a face to place against, and a block is carried; null when none is left to try, and the pass ends as it did before. As
+ * the lid's retry, the face is read only on the ground, so a body hit into the air waits for its landing; the wait is one
+ * tick of server time, bounded by the construction deadline (`constructionStopped`).
+ */
+async function retryPitSide(build: ShelterBuild): Promise<StepEnd | null> {
+  const { bot, options } = build;
+  options.signal.throwIfAborted();
+  const stopped = constructionStopped(build);
+  if (stopped) return stopped;
+  if (!options.threatContext.policy.terrain.place || shelterBlocks(build) === 0 || enclosedInPlace(bot, options.blockNames)) return null;
+  const kept = bot.entity.onGround ? keptShaft(build) : null;
+  if (kept && "kind" in kept) return kept;
+  const fillable = shaftFill(bot, shelterFeet(bot)).filter(
+    (cell) => isReplaceableForPlacement(bot.blockAt(cell), bot.version) && pitSideRefusal(bot, cell) === null,
+  );
+  if (fillable.length === 0) return null;
+  if (bot.entity.onGround && !fillable.some((cell) => findPlacementSupport(bot, cell))) return null;
+  await holdShelterGuard(build, 1, undefined, build.constructionDeadline);
+  return "again";
+}
+
+/** Why a pass that dug nothing and placed no ring ends the hide; the cover's blocks, when placed, are not the ring. */
+function nothingBuiltText({ refusal, covered }: ShelterBuild): string {
+  if (refusal) return `Nothing below the bot could be dug, and the first placement was refused at ${refusal}`;
+  return covered
+    ? "Nothing below the bot could be dug and no block beyond the cover toward the shooters could be placed around it: move to another spot or evade"
+    : "Nothing below the bot could be dug and no block could be placed around it";
+}
+
+/**
  * One pass of construction: repel, land, dig the shaft or raise the ring, cap.
  * "built" when the pass ends with nothing more to place; "again" when the body
  * moved and the pass starts over from the cell it landed in.
@@ -543,10 +534,12 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
   options.signal.throwIfAborted();
   const stopped = constructionStopped(build);
   if (stopped) return stopped;
+  // The last side landed after the deadline: the cell is closed, so it is built and nothing is left to place (2027-01-02).
+  if (monotonicNow() >= build.constructionDeadline && enclosedInPlace(bot, options.blockNames)) return "built";
   build.pass += 1;
   const intruder = shelterIntruder(bot, options.threatContext);
   if (intruder && (constructionChanged(build, shelterFeet(bot)) ||
-    (shelterBlocks(build) < WALL_IN_BLOCKS && build.walled === 0 && !build.capped))) {
+    (shelterBlocks(build) < WALL_IN_BLOCKS && ringWalled(build) === 0 && !build.capped))) {
     await repelShelterIntruder(build, intruder);
   }
   // Knockback can change both the occupied cell and its floor. Pick the
@@ -558,6 +551,8 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
   const sides = options.firstWallDirection
     ? [...SIDES].sort((a, b) => b.dot(options.firstWallDirection!) - a.dot(options.firstWallDirection!))
     : sidesByThreat(bot, options.threatContext);
+  const covered = await coverBeforeShaft(build, shelterFeet(bot));
+  if (covered) return covered;
   const descended = await digShelterShaft(build);
   if (typeof descended !== "number") return descended;
   const feet = shelterFeet(bot);
@@ -565,22 +560,20 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
   if (ringed) return ringed;
   const capped = capAttempted(build, descended) ? await capShelter(build, feet, sides, descended) : null;
   if (capped) return capped;
+  const sealed = await sealShaftPit(build, feet, sides, descended);
+  if (sealed) return sealed;
   const blocked = await blockedShelterEnd(build);
   if (blocked) return blocked;
-  if (descended === 0 && build.walled === 0 && !build.capped) {
-    return {
-      kind: "failed",
-      error: build.refusal
-        ? `Nothing below the bot could be dug, and the first placement was refused at ${build.refusal}`
-        : "Nothing below the bot could be dug and no block could be placed around it",
-    };
+  // The cover may have closed the last open side of a walled cell: that cell is hidden, and no failure.
+  if (descended === 0 && ringWalled(build) === 0 && !build.capped && !enclosedInPlace(bot, options.blockNames)) {
+    return { kind: "failed", error: nothingBuiltText(build) };
   }
   // A flying body can temporarily occupy the last wall cell. Keep the
   // observed partial shell and retry after a tick within the same attempt,
   // instead of opening it to escape or digging a new shaft underneath it.
   if (
     (options.holdWhile || [...build.blockedCells.values()].some((cell) => cell.pass === build.pass)) &&
-    (build.walled > 0 || build.capped) &&
+    (ringWalled(build) > 0 || build.capped) &&
     !enclosedInPlace(bot, options.blockNames) &&
     shelterHazard(build) === null &&
     monotonicNow() < build.constructionDeadline

@@ -1,0 +1,75 @@
+template: ../../templates/flat-single-action.yaml
+
+name: breath-flooded-hole-walk
+tags: [regression]
+description: >-
+  Water body (owner 2026-12-28, run vg7b): a bot in a one-column water hole under a dirt roof, with flowing water on the
+  roof, walked every two seconds into the breath reflex's cut ("[BREATH] Out of air three times here"): it never reached
+  the way out at the bedrock top, and no route dug the roof. Trigger: a navigate from a flooded hole whose only way out
+  is a roof dug under flowing water. Fixed when two navigates out of the hole both reach their cells, with no
+  [BREATH] cut and health at least 18.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -5 -63 -5 5 -50 5 air"
+
+geometry:
+  # The ground: bedrock up to y -55 (the bedrock top, feet at y -54 are the way out), air above it.
+  - fill: { block: bedrock, from: [-3, -63, -3], to: [4, -55, 3] }
+  - fill: { block: air, from: [-3, -54, -3], to: [4, -50, 3] }
+  # The hole: the Actor's two cells left air (flow fills them), the dirt roof over the head, dirt beside the feet.
+  - fill: { block: air, from: [0, -60, 0], to: [0, -59, 0] }
+  - fill: { block: dirt, from: [0, -58, 0], to: [0, -58, 0] }
+  - fill: { block: dirt, from: [1, -60, 0], to: [1, -60, 0] }
+  - fill: { block: dirt, from: [0, -59, 1], to: [0, -59, 1] }
+  # The incident's southern dig: stone beside the feet.
+  - fill: { block: stone, from: [0, -60, 1], to: [0, -60, 1] }
+  # Sources at the surface, and the air columns they fall through: over the roof, and beside the hole.
+  - fill: { block: air, from: [0, -57, 0], to: [0, -56, 0] }
+  - fill: { block: air, from: [1, -59, 0], to: [1, -56, 0] }
+  - fill: { block: water, from: [0, -55, 0], to: [1, -55, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/flooded-hole-walk.ts
+
+params:
+  # Arena-local feet cells, in order: the walk out to the east, then back west across the bedrock top.
+  walks:
+    - [3, -54, 0]
+    - [-2, -54, 0]
+  # Server ticks for the water to settle: 100, as the runs of 2026-12-29 and 2027-01-01 used it (the settle time itself is
+  # not measured), then the two cells the settled hole
+  # must show: the head at flowLevel (the incident's level 1, spec 2026-12-28-fix-water-body Evidence), the feet falling.
+  settleTicks: 100
+  flowLevel: 1
+  flowCell: { x: 0, y: -59, z: 0 }
+  fallingCell: { x: 0, y: -60, z: 0 }
+  minimumHealth: 18
+
+# Control (plan 2026-12-28-fix-water-body, the same exit on unchanged code): change the dirt line at y -58 above to `air`
+# and set flowLevel: 8, since with no roof the column falls straight through the head cell.
+
+goal:
+  kind: all
+  # Two walks, twice the 90 the other breath scenes use; the green 10 tps walk of 2026-12-29 took 29.5 s (.agent/reports/2026-12-29-flooded-hole-breath-cut.md:32).
+  timeout: 180
+  goals:
+    - { kind: health, who: Actor, health: 18 }
+    - { kind: completion, who: Actor }

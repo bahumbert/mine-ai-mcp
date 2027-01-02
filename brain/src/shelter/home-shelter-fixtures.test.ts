@@ -11,6 +11,7 @@ import { shelterNightOf } from "../agent/situations.ts";
 import { Body, INSTANT_TYPING, type ActOutcome } from "../body.ts";
 import { DIG_ROLE } from "../building/blueprint.ts";
 import { planTemplate, siteAt } from "../building/plan.ts";
+import { isOverDoor } from "../building/small-home.ts";
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
@@ -49,7 +50,8 @@ export const UPPER_KEY = cellKey(UPPER);
 const PLAN = planTemplate(HOME.template, siteAt(DOOR, null, HOUSE.facing), {}, {}, [], { door: false, sign: false });
 /** The dug cells off the door's column: the room. */
 export const ROOM = PLAN.cells.filter((cell) => cell.role === DIG_ROLE && (cell.x !== DOOR.x || cell.z !== DOOR.z)).map(({ x, y, z }) => ({ x, y, z }));
-export const WALLS = PLAN.cells.filter((cell) => cell.role !== DIG_ROLE);
+/** The standing rig's blocks. Not the cell over the door, whatever the file plans there: a test of a filled home sets it. */
+export const WALLS = PLAN.cells.filter((cell) => cell.role !== DIG_ROLE && !isOverDoor(cell, DOOR));
 /** A room cell at the floor other than the one beside the door: where a bed stands. */
 export const BED_CELL = ROOM.find((cell) => cell.y === DOOR.y && cellKey(cell) !== cellKey(INNER))!;
 

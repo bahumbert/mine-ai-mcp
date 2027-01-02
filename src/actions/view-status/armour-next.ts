@@ -1,5 +1,4 @@
 /** The first armour piece a bot with no armour worn could make, and what it lacks: the piece's own recipe step short of what is carried. */
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Item as PrismarineItem } from "prismarine-item";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
@@ -30,7 +29,6 @@ interface Smelt { item: string; count: number }
 type Planner = typeof planCraftingFromInventory;
 interface Option extends ArmourNext { readonly units: number; readonly gear: GearSlot; readonly stats: Parameters<typeof compareGear>[3] }
 const memo = new WeakMap<Bot, { key: string; planner: Planner; result: ArmourNext[] }>();
-const require = createRequire(import.meta.url);
 
 /**
  * The one armour piece to show for the empty slots: the fewest units short after the carried furnace inputs are smelted

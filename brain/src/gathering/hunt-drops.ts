@@ -198,7 +198,6 @@ function huntHeld(context: GatherContext, entry: Held, moved: boolean, purpose: 
     runtime: context.runtime,
     signal: context.signal,
     progress: context.progress,
-    heading: context.heading,
     walk: (place, rationale) => keptWalk(context, { x: place.x, z: place.z, near_y: Math.floor(place.y), range: 12 }, rationale),
   };
   return huntFarther(walk, { mob: entry.mob, drop: entry.item, purpose, scope, refusal: entry.refusal, resend: moved }, () => huntAttempt(context, entry.item, entry.mob, entry.count, purpose));

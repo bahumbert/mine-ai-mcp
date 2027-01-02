@@ -25,7 +25,7 @@ export function admissible(blocks: number, rule: FallRule, budget: number | null
 }
 
 /** The server's packet attribute (operations in `attributeValue`), or the version's registry default until it arrives. */
-function bodyAttribute(bot: Bot, name: string, key: string): number {
+export function bodyAttribute(bot: Bot, name: string, key: string): number {
   const definition = minecraftData(bot.version).attributesArray.find((attribute) => attribute.name === name)!;
   const attributes = (bot.entity as { attributes?: Record<string, Attribute> }).attributes;
   const attribute = attributes?.[key];

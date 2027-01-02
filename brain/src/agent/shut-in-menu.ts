@@ -37,13 +37,20 @@ export const HOME_STAY_LABEL = "go home, walk in and stay behind your shut door 
 /** The same offer when a carried bed finds no pair of the room and none stands there: it would be put outside. */
 export const HOME_STAY_NO_PAIR_LABEL = "go home, walk in and stay behind your shut door until day (you sleep there when a bed is in the room)";
 
+/** A "go home..." label with the home's danger clause (`dangerClause`, "" for none) right after those two words. */
+export function warnedGoHome(label: string, warning: string): string {
+  if (warning === "") return label;
+  const rest = label.slice("go home".length);
+  return `go home${warning}${rest === "" || rest.startsWith(",") ? "" : ","}${rest}`;
+}
+
 /**
  * The home's offer under its one form: behind its door when hung, else blocks close its doorway. `noBedPair`: the room has
- * no bed and no pair free for the carried one (`bedFitsRoom` says no).
+ * no bed and no pair free for the carried one (`bedFitsRoom` says no). `warning`: the home's danger clause.
  */
-export const homeShelterOption = (hung: boolean, noBedPair = false): { readonly label: string; readonly form: string } => {
+export const homeShelterOption = (hung: boolean, noBedPair = false, warning = ""): { readonly label: string; readonly form: string } => {
   const [usual, noPair] = hung ? [HOME_STAY_LABEL, HOME_STAY_NO_PAIR_LABEL] : [HOME_SHELTER_LABEL, HOME_SHELTER_NO_PAIR_LABEL];
-  return { label: noBedPair ? noPair : usual, form: HOME_SHELTER_FORM };
+  return { label: warnedGoHome(noBedPair ? noPair : usual, warning), form: HOME_SHELTER_FORM };
 };
 
 /** The menu with its listed shut-in or stay reworded as `option`. */
@@ -54,7 +61,7 @@ const reworded = (view: SituationView, option: ReturnType<typeof homeShelterOpti
  * cell reads shut and nobody is inside; else the plain dig and go home. A doorway not loaded keeps the stay.
  */
 export function atHungDoor(view: SituationView, layout: HomeLayout, home: HomeRead, snapshot: BotSnapshot, noBedPair: boolean): SituationView {
-  const stay = noBedPair ? reworded(view, homeShelterOption(true, true)) : view;
+  const stay = noBedPair ? reworded(view, homeShelterOption(true, true, view.homeCheck?.warning)) : view;
   if (!hasDoor(home)) return stay;
   if (doorShut(home)) return homeOccupant(layout, snapshot) === null ? stay : withPlainDig(view);
   const dug = withPlainDig(view);
@@ -67,7 +74,7 @@ export function atHungDoor(view: SituationView, layout: HomeLayout, home: HomeRe
  */
 export function withShutIn(view: SituationView, noBedPair: boolean): SituationView {
   const home = view.homeCheck;
-  const option = homeShelterOption(false, noBedPair);
+  const option = homeShelterOption(false, noBedPair, home?.warning);
   // The shut-in or the stay was offered: the doorless shut-in stands under the same form.
   if (home?.shutIn === true || home?.stay === true) return reworded(view, option);
   if (home?.gone === undefined) return view;

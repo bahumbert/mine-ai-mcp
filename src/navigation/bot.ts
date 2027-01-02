@@ -43,6 +43,8 @@ export interface NavigationBot {
   observe(): NavigationObservation;
   /** The per-physics-tick position and velocity sample that movement controllers steer by. */
   movementSnapshot(): MovementSnapshot;
+  /** Ticks of travel left to a released body on the floor under `feet` (`floorCoastTicks`). Optional so fakes need no change. */
+  floorCoastTicks?(feet: Position3): number;
   prepareMovement(
     step: PlannedStep,
     token: AttemptToken,

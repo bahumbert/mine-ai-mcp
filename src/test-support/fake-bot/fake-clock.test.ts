@@ -10,6 +10,19 @@ const realSetInterval = globalThis.setInterval;
 const realClearTimeout = globalThis.clearTimeout;
 const realClearInterval = globalThis.clearInterval;
 
+test("spent time moves now and performance.now at once and fires no timer until the next advance", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  let fired = 0;
+  setTimeout(() => (fired += 1), 1_000);
+  const [now, monotonic] = [clock.now(), performance.now()];
+  clock.spend(5_000);
+  assert.deepEqual([clock.now() - now, performance.now() - monotonic, fired], [5_000, 5_000, 0]);
+  await clock.advance(1_000);
+  assert.equal(fired, 1);
+  assert.throws(() => clock.spend(-1), RangeError);
+});
+
 test("a mocked clock runs a 1000 ms setTimeout once and moves Date.now and performance.now by 1000", async () => {
   const clock = createFakeClock({ mode: "mocked", startMs: 5_000 });
   using _installed = clock.install();

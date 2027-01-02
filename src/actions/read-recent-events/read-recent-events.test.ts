@@ -345,6 +345,44 @@ test("a death event with its context tells the model what the bot held, wore and
   assert.equal(markdown.match(/State at death/g)?.length, 3, "an old row without context prints no state line");
 });
 
+/** A hostile encounter row whose hide capped the hole and put `walled` wall blocks on it (two blocks may be cover on one side). */
+function hideEvent(eventId: number, walled: number): BotEvent {
+  return {
+    eventId,
+    botId: "MineAI",
+    type: "hostile_encounter",
+    observedAt: "2026-12-30T10:00:00.000Z",
+    summary: "MineAI hid from a Zombie",
+    payload: {
+      response: "hide",
+      outcome: "hidden",
+      reason: "cover",
+      interrupted: null,
+      threats: [{ id: 1, name: "Zombie" }],
+      healthBefore: 20,
+      healthAfter: 18,
+      killedTargetIds: [],
+      attacks: 0,
+      combatStyles: [],
+      weaponsUsed: [],
+      shieldRaisedSwings: 0,
+      projectileGuards: 0,
+      explosions: 0,
+      hide: { dug: 1, walled, capped: true, enclosed: false, ate: null, swings: 0, hungerAfter: 18 },
+      finalPosition: { x: 12.5, y: 64, z: -3.25 },
+      finalDistances: [],
+    },
+  };
+}
+
+test("a hide that put wall blocks on its hole says placed N wall blocks, in the singular for one", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const empty = await readRecentBotEvents(data, "MineAI", { limit: 50 });
+  const markdown = formatReadRecentEventsResult({ ...empty, events: [hideEvent(1, 2), hideEvent(2, 1)], readThroughEventId: 2, remainingEventCount: 0 });
+  assert.match(markdown, /- Hide: dug 1 down, placed 2 wall blocks, capped the hole/);
+  assert.match(markdown, /- Hide: dug 1 down, placed 1 wall block, capped the hole/);
+});
+
 test("a status recorded before dig_straight_down existed reads back with its default", async () => {
   // Live 2026-10-04: Tom's old survival receipts failed validation on his first read, and his brain stopped.
   const { withNavigationDefaults } = await import("./read-recent-events.js");

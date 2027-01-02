@@ -38,6 +38,8 @@ function lookingAt(bot: FakeBot): Vec3 {
 
 /** What other actors do to the bot and the creatures around her, each sending what the server sends. */
 export interface FakeCombat {
+  /** The bot is hurt by the lava in its feet cell for `amount` (`damage_event` of type `lava`, no source): the hurt window applies. */
+  hurtLava(amount: number): void;
   /** A creature on the client is hurt by `sourceId` (null: no source) for `amount`: the hurt window and the death apply. */
   hurt(entityId: number, sourceId: number | null, amount: number): void;
   /**
@@ -338,6 +340,7 @@ export function attachFakeCombat(bot: FakeBot, parts: CombatParts): FakeCombat {
   attachPlayerAttacks(bot, parts, { fireballs, sprint, knock, hurtCreature, afterTicks: sender.afterTicks });
 
   return {
+    hurtLava: (amount) => void hurtTheBot(amount, null, "lava", null),
     updateEntityHealth: (entityId, health) => updateEntityHealth(bot, entityId, health, { creatureOf, announceHealth }),
     hurt: (entityId, sourceId, amount) => {
       const entity = bot.entities[entityId];

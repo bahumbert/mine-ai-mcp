@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+name: idle-creeper-open
+tags: [regression]
+description: >-
+  A bot with no order, an iron sword and no armour, and one creeper walking to it from 12 blocks on flat ground.
+  Passes when the bot is alive once the creeper is dead or 36 blocks away; the detail records the survival
+  transitions (plan 2027-01-01-p5-nights, Task 6; control of idle-creeper-low-ground). No fix goes with this scene.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/idle-creeper.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -24 -63 -16 40 -62 16 dirt"
+  - "fill -24 -61 -16 40 -61 16 grass_block"
+  - "fill -24 -60 -16 40 -50 16 air"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], op: true, inventory: [{ item: iron_sword, count: 1 }] }
+params:
+  creeper: [12.5, -60, 0.5]
+  observeTicks: 600
+goal:
+  kind: all
+  timeout: 90
+  stillTicks: 1520 # no goal progress until the completion, at most 760 ticks (summon answer 40, creeper wait 40, observeTicks 600, last answer 40, the cleanup kill's answer 40); 1520 is twice that worst span (S1; the longest seen span, 360, doubled would be 720, below the worst span); Mine Labs' default of 520 is below both
+  goals:
+    - { kind: completion, who: Actor }

@@ -12,6 +12,7 @@ import type { BlockPosition, Position3 } from "../world/world.js";
 import { createMovementPolicy } from "./policy.js";
 import { blockClass, observeMineflayerBlock } from "../mineflayer/world.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createMineflayerMovementPolicy } from "../mineflayer/movement-policy.js";
 
 function excavationWorld() {
   const world = flatWorld();
@@ -20,7 +21,7 @@ function excavationWorld() {
   return world;
 }
 
-const dry = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} };
+const dry = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false };
 /** The stance every fixture digs from unless it names another. */
 const STANCE = { x: 0.5, y: 63, z: 0.5 };
 
@@ -397,4 +398,72 @@ test("the ray's known path agrees with the ray itself over random terrain", () =
         }
   }
   assert.ok(compared > 10_000);
+});
+
+// ── The breath limit on a dig made from a stance (plan 2026-12-28-fix-water-body, Task 3 correction) ──
+
+const wetEyes = { ...dry, submergedAtEyes: true, eyesWetStanding: true };
+const BESIDE = { x: 1, y: 63, z: 0 };
+
+/** A stone block beside the stance at feet height, with gravel on it when a falling column is asked for. */
+function breathWorld(column = false) {
+  const world = excavationWorld();
+  world.load(BESIDE, { stateId: 1 });
+  if (column) world.load({ x: 1, y: 64, z: 0 }, { stateId: 2, traits: { falling: true } });
+  return world;
+}
+
+/** Each dig takes `ticks` whatever the body's state; the quickest tool the game has would take `quickest`. */
+const timedDigs = (ticks: number, quickest = ticks) => createMovementPolicy({
+  digTimeEstimator: { estimate: (_block, tool) => tool.expectedTicks },
+  evaluateBreak: () => ({ decision: { kind: "allowed" }, tool: { itemType: null, expectedTicks: ticks } }),
+  quickestToolTicks: () => quickest,
+});
+
+const digFrom = (policy: ReturnType<typeof timedDigs>, digContext: typeof dry = wetEyes, column = false) =>
+  prepareExcavation({ world: breathWorld(column), policy, position: BESIDE, standing: STANCE, digContext });
+
+test("a dig over 195 ticks with the eyes under water is refused for that stance; dry eyes or Water Breathing take it", () => {
+  for (const [name, ticks, digContext, kind] of [
+    ["wet eyes, 195 ticks", 195, wetEyes, "prepared"],
+    ["wet eyes, 196 ticks", 196, wetEyes, "unavailable"],
+    ["dry eyes", 750, { ...wetEyes, eyesWetStanding: false }, "prepared"],
+    ["Water Breathing", 750, { ...wetEyes, breathesUnderWater: true }, "prepared"],
+  ] as const) assert.equal(digFrom(timedDigs(ticks), digContext).kind, kind, name);
+  const refused = digFrom(timedDigs(750));
+  assert.equal(refused.kind === "unavailable" && refused.cause, "stance", "another stance may still dig the block");
+  assert.equal(refused.kind === "unavailable" && refused.outlastsBreath, true);
+});
+
+test("a falling column dug from under water is one dig: two digs of 97 ticks are taken, two of 98 refused", () => {
+  assert.equal(digFrom(timedDigs(97), wetEyes, true).kind, "prepared");
+  assert.equal(digFrom(timedDigs(98), wetEyes, true).kind, "unavailable");
+});
+
+test("the breath refusal says how long the dig takes, and names a faster tool only when one would fit in a breath", () => {
+  const words = (ticks: number, quickest: number) => {
+    const excavation = digFrom(timedDigs(ticks, quickest));
+    return excavation.kind === "unavailable" ? excavation.reason : "";
+  };
+  assert.match(words(750, 195), /takes about 38 s with your head under water, longer than one breath lasts\. A faster tool than you carry digs it within one breath\./);
+  assert.doesNotMatch(words(750, 196), /faster tool/);
+  assert.match(words(750, 196), /longer than one breath lasts\. Dig a block that is out of the water instead\./);
+});
+
+/** The excavation of one block beside the stance by the game's policy, the bot carrying `carried`, its eyes wet. */
+function gameDig(block: string, carried: Record<string, number>) {
+  const { bot } = createFakeBot({ carried });
+  const world = excavationWorld();
+  const Block = blockClass(bot);
+  world.load(BESIDE, observeMineflayerBlock(Block.fromStateId(bot.registry.blocksByName[block]!.defaultState!, 0)));
+  return prepareExcavation({ world, policy: createMineflayerMovementPolicy(bot), position: BESIDE, standing: STANCE, digContext: wetEyes });
+}
+
+test("the game's tools decide the advice: stone by hand under water has a faster tool, obsidian has none that fits a breath", () => {
+  const stone = gameDig("stone", {});
+  assert.match(stone.kind === "unavailable" ? stone.reason : "", /faster tool/);
+  assert.equal(gameDig("stone", { diamond_pickaxe: 1 }).kind, "prepared", "the carried pickaxe digs it within a breath");
+  const obsidian = gameDig("obsidian", { diamond_pickaxe: 1 });
+  assert.equal(obsidian.kind, "unavailable");
+  assert.doesNotMatch(obsidian.kind === "unavailable" ? obsidian.reason : "", /faster tool/);
 });

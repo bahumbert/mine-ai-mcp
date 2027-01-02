@@ -233,7 +233,7 @@ test("a ready upgrade before a home reaches a neutral persona's hints", () => {
   const needs = caringNeeds(facts(snapshot), caringWeight(persona(undefined)));
   const upgrade = needs.find((n) => n.kind === "tool_upgrade");
   assert.equal(upgrade?.shown, true, JSON.stringify(upgrade));
-  assert.match(caringHints(needs).map((hint) => hint.text).join("; "), /ready from what you carry: get_items iron_pickaxe makes it/);
+  assert.match(caringHints(needs).map((hint) => hint.text).join("; "), /ready from what you carry: craft_item iron_pickaxe makes it/);
 });
 
 test("gains answer raw basic needs even when the hint would be hidden", () => {
@@ -508,7 +508,7 @@ async function chestNeedText(inventory: BotSnapshot["inventory"], chestItem: str
 const CHEST_TEXT = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
 
 test("caringFor names the chest item from the status's chestItem, and gives no chest need without one", async () => {
-  assert.equal(await chestNeedText([], "barrel"), `${CHEST_TEXT}; get_items barrel makes one from what you carry`);
+  assert.equal(await chestNeedText([], "barrel"), `${CHEST_TEXT}; craft_item makes one barrel from what you carry, get_items fetches what is short`);
   for (const chestItem of [null, undefined] as const) assert.equal(await chestNeedText([], chestItem), undefined, `no chestItem (${chestItem === null ? "null" : "an older status"}): no fact, no line`);
 });
 
@@ -522,7 +522,7 @@ test("caringFor gives the chest need no fact without a home, a chest at home, a 
 
 // Red on the old code: chestFor read the family container, so a carried hopper silenced the need (D3.6: a hopper is no chest).
 test("caringFor: a carried hopper is no chest, so the chest need stays", async () => {
-  assert.equal(await chestNeedText([{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], "barrel"), `${CHEST_TEXT}; get_items barrel makes one from what you carry`);
+  assert.equal(await chestNeedText([{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], "barrel"), `${CHEST_TEXT}; craft_item makes one barrel from what you carry, get_items fetches what is short`);
 });
 
 test("a chest stored into the home box is in the next goal call's read inside 30 s: no chest need after the store", async () => {

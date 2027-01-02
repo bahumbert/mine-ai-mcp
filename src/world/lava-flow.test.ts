@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import { type FakeCell, createFakeBot } from "../test-support/fake-bot/index.js";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
 import { lavaAt } from "../test-support/lava-world.js";
-import { advancingLavaAt, lavaChangedNear, lavaFlowDelayTicks, lavaSpreadsFrom, lavaSpreadsIntoBody } from "./lava-flow.js";
+import { advancingLavaAt, lavaChangedNear, lavaFlowDelayTicks, lavaSpreadsFrom, lavaSpreadsIntoBody, lavaTouchesBody } from "./lava-flow.js";
 
 const lavaOfLevel = (level: number): FakeCell => ({ name: "lava", properties: { level } });
 
@@ -149,4 +149,67 @@ test("settled flowing lava at head height on a floor stays exempt (step-up-turn-
   for (const level of [2, 4, 6]) assert.equal(spreadsIntoBody(bodyBesideLava(level, "stone")), false, `level ${level} on a floor`);
   for (const level of [2, 4, 6]) assert.equal(spreadsIntoBody(bodyBesideLava(level, "unloaded")), false, `level ${level} over a cell not loaded`);
   assert.equal(spreadsIntoBody(bodyBesideLava(FALLING, "stone")), true, "a falling column landing beside the head cell still pours in");
+});
+
+/**
+ * `lavaTouchesBody` (spec "Touches lava"): the body's feet cell (0, 64, 0) and head cell (0, 65, 0) stand over a stone floor at y 63.
+ * Each test starts from open air in both cells and adds one thing.
+ */
+const FEET = { x: 0, y: 64, z: 0 };
+const HEAD = { x: 0, y: 65, z: 0 };
+
+function bodyCells(): MemoryWorld {
+  const world = new MemoryWorld();
+  world.load({ x: 0, y: 63, z: 0 }, { stateId: 1 });
+  world.load(FEET, { stateId: 0 });
+  world.load(HEAD, { stateId: 0 });
+  return world;
+}
+
+test("lavaTouchesBody: lava beside the feet, the head, or one block below an open side cell touches the body; water feet, lava only diagonal, and a feet cell not loaded do not", () => {
+  const cases: Array<{ name: string; touches: boolean; build: (world: MemoryWorld) => void }> = [
+    { name: "flowing lava of level 6 beside the feet cell", touches: true, build: (world) => lavaAt(world, { x: 1, y: 64, z: 0 }, 6) },
+    { name: "a lava source beside the feet cell", touches: true, build: (world) => lavaAt(world, { x: -1, y: 64, z: 0 }, 0) },
+    { name: "lava beside the head cell", touches: true, build: (world) => lavaAt(world, { x: 0, y: 65, z: 1 }, 0) },
+    {
+      name: "lava one cell below an open side cell: the body can slide into that side cell",
+      touches: true,
+      build: (world) => {
+        world.load({ x: 1, y: 64, z: 0 }, { stateId: 0 });
+        lavaAt(world, { x: 1, y: 63, z: 0 }, 0);
+      },
+    },
+    {
+      name: "lava one cell below a solid side cell",
+      touches: false,
+      build: (world) => {
+        world.load({ x: 1, y: 64, z: 0 }, { stateId: 1 });
+        lavaAt(world, { x: 1, y: 63, z: 0 }, 0);
+      },
+    },
+    {
+      name: "a feet cell holding water, whatever lava stands beside it",
+      touches: false,
+      build: (world) => {
+        world.load(FEET, { stateId: 2, collisionShapes: [], traits: { liquid: "water", liquidSource: true } });
+        lavaAt(world, { x: 1, y: 64, z: 0 }, 0);
+      },
+    },
+    {
+      name: "lava only diagonal to the body",
+      touches: false,
+      build: (world) => {
+        lavaAt(world, { x: 1, y: 65, z: 1 }, 0);
+        lavaAt(world, { x: 1, y: 63, z: 1 }, 0);
+      },
+    },
+  ];
+  for (const { name, touches, build } of cases) {
+    const world = bodyCells();
+    build(world);
+    assert.equal(lavaTouchesBody(world, FEET.x, FEET.y, FEET.z), touches, name);
+  }
+  const unloaded = new MemoryWorld();
+  lavaAt(unloaded, { x: 1, y: 64, z: 0 }, 0);
+  assert.equal(lavaTouchesBody(unloaded, FEET.x, FEET.y, FEET.z), false, "a feet cell not loaded is not known, so lava beside it does not touch the body");
 });

@@ -50,7 +50,7 @@ test("stationary excavation judges actual support and preserves the admitted bod
     const goal = active(excavateGoal(target).resolve(actual));
     const movement = goal.finish?.(planningStart({ x: 0, y: 63, z: 0 }),
       { world, policy: createMovementPolicy(), player: WELL_FED },
-      { submergedAtEyes: false, onGround: c.floor, aquaAffinity: false, effects: {} }, actual);
+      { submergedAtEyes: false, onGround: c.floor, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }, actual);
     assert.equal(Boolean(movement), c.allowed, c.name);
     if (!movement) continue;
     assert.deepEqual(movement.step.operations.at(-1), { kind: "move", movement: "walk", target: actual.position }, c.name);
@@ -67,7 +67,7 @@ test("a composite excavation goal forwards physical root provenance", () => {
   const goal = active(anyGoal([excavateGoal(target)]).resolve(actual));
   assert.equal(goal.finish?.(planningStart({ x: 0, y: 63, z: 0 }),
     { world, policy: createMovementPolicy(), player: WELL_FED },
-    { submergedAtEyes: false, onGround: false, aquaAffinity: false, effects: {} }, actual), null);
+    { submergedAtEyes: false, onGround: false, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }, actual), null);
 });
 
 test("future excavation uses the node centre even when the resolved body was in the same cell", () => {
@@ -76,7 +76,7 @@ test("future excavation uses the node centre even when the resolved body was in 
   const target = { x: 5, y: 63, z: 0 };
   world.load(target, { stateId: 1 });
   const context = { world, policy: createMovementPolicy(), player: WELL_FED };
-  const dig = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} };
+  const dig = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false };
   const state = planningStart({ x: 0, y: 63, z: 0 });
   const goal = active(excavateGoal(target).resolve(actual));
   assert.ok(goal.finish?.(state, context, dig, actual), "the observed edge is in reach");
@@ -84,6 +84,21 @@ test("future excavation uses the node centre even when the resolved body was in 
   world.load({ x: 1, y: 64, z: 0 }, { stateId: 1 });
   const near = active(excavateGoal({ x: 1, y: 64, z: 0 }).resolve(actual)).finish?.(state, context, dig);
   assert.deepEqual(near?.step.operations.at(-1), { kind: "move", movement: "walk", target: { x: 0.5, y: 63, z: 0.5 } });
+});
+
+test("an excavation goal refuses a wet-eyed stance whose dig outlasts a breath, says why, and takes the block from dry eyes", () => {
+  const world = flatWorld();
+  const target = { x: 1, y: 63, z: 0 };
+  world.load(target, { stateId: 1 });
+  const reports: (string | null)[] = [];
+  const goal = active(excavateGoal(target, (refusal) => reports.push(refusal)).resolve(observation()));
+  const context = { world, policy: createMovementPolicy({ digTimeEstimator: { estimate: () => 750 } }), player: WELL_FED };
+  const dryEyes = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false };
+  const state = planningStart({ x: 0, y: 63, z: 0 });
+  assert.equal(goal.finish?.(state, context, { ...dryEyes, submergedAtEyes: true, eyesWetStanding: true }), null);
+  assert.match(reports[0] ?? "", /longer than one breath lasts/);
+  assert.ok(goal.finish?.(state, context, dryEyes), "dry eyes");
+  assert.deepEqual(reports.slice(1), [null], "a stance that can dig says so");
 });
 
 test("stationary excavation chooses a stable stance instead of digging a dry target from a current", () => {
@@ -94,7 +109,7 @@ test("stationary excavation chooses a stable stance instead of digging a dry tar
   if (goal.kind !== "active") throw new Error("Expected an excavation goal");
   const state = planningStart({ x: 0, y: 63, z: 0 });
   const context = { world, policy: createMovementPolicy(), player: WELL_FED };
-  const dig = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} };
+  const dig = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false };
   assert.ok(goal.finish?.(state, context, dig));
   world.load(state.node.feet, { stateId: 2, collisionShapes: [], traits: { empty: true, liquid: "water", liquidSource: false } });
   assert.equal(goal.finish?.(state, context, dig), null);
@@ -407,6 +422,27 @@ test("a stance with a condition is only the cells that meet it, the others estim
   const second = active(goal.resolve(beside));
   assert.equal(second.isSatisfied(west, goalTestWorld), true);
   assert.notEqual(second.revision, first.revision);
+});
+
+test("a condition's targetAt, holds and holdsInWorld are judged at the height read: a bobbing entity's peak passes none of them", () => {
+  const bobbing = watching({ x: 0.5, y: 63, z: 0.5 }, { position: { x: 2.5, y: 65.9, z: 0.5 }, width: 0.6, height: 1.8 });
+  const floorAt64 = node({ x: 1, y: 64, z: 0 });
+  const judgedAt64 = { targetAt: (target: { x: number; y: number; z: number }) => ({ x: target.x, y: 64, z: target.z }), revision: "read-64" };
+  const plain = active(stanceBesideEntityGoal({ id: 7 }, handOverLike).resolve(bobbing));
+  assert.equal(plain.isSatisfied(floorAt64, goalTestWorld), false, "the live height alone: the floor is below the band");
+  const read = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({ ...judgedAt64, holds: () => true })).resolve(bobbing));
+  assert.equal(read.isSatisfied(floorAt64, goalTestWorld), true, "the height read: the floor is in the band");
+  const holdsAtFloor = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    ...judgedAt64,
+    holds: (_feet, target) => target.y === 64,
+  })).resolve(bobbing));
+  assert.equal(holdsAtFloor.isSatisfied(floorAt64, goalTestWorld), true, "holds is asked of the height read, not the peak");
+  const worldAtFloor = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    ...judgedAt64,
+    holds: () => true,
+    holdsInWorld: (_feet, target) => target.y === 64,
+  })).resolve(bobbing));
+  assert.equal(worldAtFloor.isSatisfied(floorAt64, goalTestWorld), true, "holdsInWorld is asked of the height read, not the peak");
 });
 
 test("a stance's test against the world is asked of a cell in the stance with that world, and by no estimate", () => {

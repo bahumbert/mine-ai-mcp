@@ -9,6 +9,8 @@ import { createMovements, createNavigationRuntime, type Navigate, type Navigatio
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot, createFakeClock, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { gapCorridor } from "../../test-support/held-walk.js";
+import { navigationEvidenceSchema } from "./contract.js";
 import { createNavigateAction, formatNavigateResult } from "./navigate.js";
 import { describeRouteEvidence } from "./route-evidence.js";
 
@@ -17,6 +19,7 @@ interface Scene {
   readonly groundY: number | null;
   readonly start: readonly [number, number, number];
   readonly carried?: Record<string, number>;
+  readonly health?: number;
   readonly region?: { readonly min: { x: number; y: number; z: number }; readonly max: { x: number; y: number; z: number } };
 }
 
@@ -29,6 +32,7 @@ function sceneBot(scene: Scene, ticksPerSecond: number) {
     groundY: scene.groundY,
     cells: scene.cells,
     ...(scene.carried && { carried: scene.carried }),
+    ...(scene.health !== undefined && { health: scene.health }),
     position: new Vec3(...scene.start),
     server: { ticksPerSecond },
   });
@@ -267,14 +271,14 @@ const LAKE_DROP = { blocks: 5, damage: 2, landing: { x: 1, y: -46, z: 1 }, healt
  * One navigate from the tip to open water. The planner's answers are given: the asked route is held and names a drop, and
  * the next walk (into the water, for the boat) puts the bot at `landing` and ends as `status`; no landing: it is refused.
  */
-async function heldThenBoat(ticksPerSecond: number, landing: Vec3 | null, status: "completed" | "stopped") {
+async function heldThenBoat(ticksPerSecond: number, landing: Vec3 | null, status: "completed" | "stopped", heldDrop: NonNullable<Extract<Awaited<ReturnType<Navigate>>, { status: "stopped" }>["heldDrop"]> = LAKE_DROP) {
   const { bot, server, clock } = sceneBot(LAKE, ticksPerSecond);
   using _timers = clock.install();
   await using runtime = createNavigationRuntime(bot);
   let routes = 0;
   const navigate: Navigate = async () => {
     routes += 1;
-    if (routes === 1) return { status: "stopped", reason: "no path found", elapsedMs: 5, held: true, heldDrop: LAKE_DROP };
+    if (routes === 1) return { status: "stopped", reason: "no path found", elapsedMs: 5, held: true, heldDrop };
     if (landing === null) return { status: "stopped", reason: "no path found", elapsedMs: 5 };
     bot.entity.position.set(landing.x, landing.y, landing.z);
     server.setServerPosition(bot.entity.id, bot.entity.position);
@@ -306,6 +310,13 @@ for (const rate of [20, 10]) {
     const result = await heldThenBoat(rate, null, "stopped");
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.equal(result.navigation.heldDrop?.damage, 2, JSON.stringify(result.navigation));
+  });
+
+  test(`the evidence of a drop that led nowhere carries the landing of the jump to walk to first, at ${rate} tps`, async () => {
+    const goByLanding = { x: 3, y: 69, z: 0 };
+    const result = await heldThenBoat(rate, null, "stopped", { ...LAKE_DROP, goByLanding });
+    const parsed = navigationEvidenceSchema.parse(result.navigation);
+    assert.deepEqual(parsed.heldDrop?.goByLanding, goByLanding);
   });
 }
 
@@ -364,5 +375,32 @@ for (const rate of [20, 10]) {
     assert.equal(result.navigation.hurtingDrops, undefined, "no drop: the logs were the way down");
     const logs = bot.inventory.items().filter((item) => item.name === "dark_oak_log").reduce((total, item) => total + item.count, 0);
     assert.ok(logs < 12, `logs spent before any fall, ${logs} left`);
+  });
+
+  test(`a hurt bot before its only gap is told the jump, takes it once with the number, then walks back, at ${rate} tps`, async () => {
+    const pit = gapCorridor({ gaps: [2], depth: 7, end: 5 });
+    const { bot, clock } = sceneBot({ cells: pit.cells, groundY: pit.groundY, start: pit.start, health: 3 }, rate);
+    using _timers = clock.install();
+    await using runtime = createNavigationRuntime(bot);
+    const target = { x: 5, y: 69, z: 0, range: 0, dig: false, scaffold: false };
+    const held = await walk(runtime, bot, clock, target);
+    assert.equal(held.status, "failed", JSON.stringify(held));
+    assert.ok("navigation" in held);
+    const risk = held.navigation.heldDrop?.risk;
+    assert.deepEqual([risk?.kind, risk?.held, risk && risk.landing.x > 2], ["fall", true, true], JSON.stringify(held.navigation));
+    assert.equal(held.navigation.tookRisk, undefined);
+    assert.match(formatNavigateResult(held as never), /Held here: the only way on is a jump over a fall of 8 blocks at \d 69 0, about 6 health if missed \(you have 3\)\. The same request with `accept_fall_damage: 6` takes it\./u);
+    const taken = await walk(runtime, bot, clock, { ...target, accept_fall_damage: 6 });
+    assert.equal(taken.status, "succeeded", JSON.stringify(taken));
+    assert.ok("navigation" in taken);
+    assert.equal(taken.navigation.tookRisk, true);
+    assert.equal(taken.navigation.heldDrop, undefined);
+    assert.equal(Math.floor(bot.entity.position.x), 5);
+    // The next action from across the gap: the way back is a jump of its own, named again.
+    const back = await walk(runtime, bot, clock, { ...target, x: 0 });
+    assert.equal(back.status, "failed", JSON.stringify(back));
+    assert.ok("navigation" in back);
+    assert.equal(back.navigation.heldDrop?.damage, 6);
+    assert.equal(Math.floor(bot.entity.position.x), 5);
   });
 }

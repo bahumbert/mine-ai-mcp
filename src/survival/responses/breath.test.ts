@@ -450,6 +450,48 @@ test("a death during a dig stops it and the attempt ends bot_died", async (t) =>
   assert.equal(stops(), 1);
 });
 
+/**
+ * A flooded passage on Mineflayer's own physics. The bot stands at x 0 under a leaves roof, its head cell water of
+ * `headLevel` (1 flows, its surface at 68.78: the eyes are out of it once the body has risen 0.16; 0 a source, full to
+ * the roof); source water goes east to a shaft of open air at x 11.
+ */
+function passage(t: Parameters<typeof waterFixture>[0], { headLevel, airTicks, ticksPerSecond }: { headLevel: number; airTicks: number; ticksPerSecond: number }) {
+  const fixture = waterFixture(t, {}, {}, { server: { ticksPerSecond }, simulatePhysics: true });
+  const { harness, entity } = fixture;
+  const set = (x: number, y: number, z: number, cell: Parameters<typeof harness.world.setCell>[1]) => harness.world.setCell(new Vec3(x, y, z), cell);
+  const water = (x: number, y: number, level = 0) => set(x, y, 0, { name: "water", properties: { level } });
+  for (let x = -1; x <= 12; x++) for (const z of [-1, 0, 1]) for (const y of [66, 67, 68, 69]) set(x, y, z, "stone");
+  water(0, 67);
+  water(0, 68, headLevel);
+  set(0, 69, 0, "oak_leaves"); // A roof a bare hand can dig within a breath, so "not dug" says something.
+  for (let x = 1; x <= 11; x++) for (const y of [67, 68]) water(x, y);
+  for (const y of [69, 70]) set(11, y, 0, "air");
+  entity.position.set(0.5, 67, 0.5);
+  harness.breath.setAirSupply(airTicks);
+  const run = async () => {
+    const done = surface(fixture.bot, new AbortController().signal, new Budgets(), 600);
+    const finished = watch(done);
+    for (let n = 0; n < 800 && !finished.over; n++) await harness.clock.advance(50);
+    return { outcome: await done, x: entity.position.x };
+  };
+  return { ...fixture, run };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const { name, headLevel, airTicks, endsAt } of [
+    { name: "where rising gives air the surfacing rises in place: no dig of the roof, no swim to air along the passage", headLevel: 1, airTicks: 100, endsAt: [0, 1] },
+    { name: "under a source-water roof rising gives no air: the surfacing swims to the air cell", headLevel: 0, airTicks: 200, endsAt: [10.5, 12] },
+  ] as const) {
+    test(`${name} (${ticksPerSecond} tps)`, async (t) => {
+      const scene = passage(t, { headLevel, airTicks, ticksPerSecond });
+      const { outcome, x } = await scene.run();
+      assert.equal(outcome.kind, "air_full");
+      assert.ok(x > endsAt[0] && x < endsAt[1], `ended at x ${x}, not in ${endsAt}`);
+      assert.equal(scene.bot.blockAt(new Vec3(0, 69, 0))?.name, "oak_leaves", "the roof is not dug");
+    });
+  }
+}
+
 // Run 16, Yuki: she moved half a block in two seconds toward air and both ways were closed as stalled.
 test("a way the body swims toward slowly is not given up: the slow swimmer reaches the pocket instead of digging", async (t) => {
   const seen = (x: number, y: number, z: number): Cell => (z === 0 && y === 1 && x === -3 ? "air" : tunnel(x, y, z));

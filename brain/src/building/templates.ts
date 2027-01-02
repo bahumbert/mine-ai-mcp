@@ -94,6 +94,16 @@ function signProblem(blueprint: Blueprint): string | null {
   return null;
 }
 
+/** The doorway is two cells high: the one above it takes a block, else the house is open to the sky over its door. */
+function doorCoverProblem(blueprint: Blueprint): string | null {
+  // A house has exactly one door cell (`blueprintSchema`, with no anchor), its lower one.
+  const door = blueprint.cells.find((cell) => cell.role === "door")!;
+  const y = door.y + 2;
+  const cover = blueprint.cells.find((cell) => cell.x === door.x && cell.y === y && cell.z === door.z);
+  if (cover !== undefined && cover.role !== DIG_ROLE && cover.role !== "door") return null;
+  return `no block over the door: the door is at (${door.x},${door.y},${door.z}), and cell (${door.x},${y},${door.z}), two above it, takes a block.`;
+}
+
 const WALL_NEEDS_ANCHOR = 'no "anchor": a wall declares the cell its step\'s x y z names, {"x","y","z"} in the layers\' frame: its first block at walking level (layer 1), in its front row.';
 
 /** A wall's rules, the first failing one winning: its anchor on walking level, in its first column and in the front row; no door, sign or classic. */
@@ -115,7 +125,7 @@ function wallProblem(blueprint: Blueprint, data: TemplateFile): string | null {
 
 /** The entry rules of each structure: a file of that structure that breaks one is refused with its text. */
 const ENTRY_RULES: Readonly<Record<StructureId, (blueprint: Blueprint, data: TemplateFile) => string | null>> = {
-  house: (blueprint, data) => (data.anchor !== undefined ? '"anchor": a house is placed by its door; remove "anchor".' : signProblem(blueprint)),
+  house: (blueprint, data) => (data.anchor !== undefined ? '"anchor": a house is placed by its door; remove "anchor".' : (signProblem(blueprint) ?? doorCoverProblem(blueprint))),
   wall: wallProblem,
 };
 

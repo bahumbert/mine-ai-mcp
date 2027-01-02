@@ -87,7 +87,7 @@ export function fullProtectionBlock(block: ReturnType<Bot["blockAt"]>): boolean 
 }
 
 /** The same material and shape requirements apply to existing and newly placed cover. */
-function protects(block: ReturnType<Bot["blockAt"]>, names?: readonly string[]): boolean {
+export function protects(block: ReturnType<Bot["blockAt"]>, names?: readonly string[]): boolean {
   return fullProtectionBlock(block) && (!names || names.includes(block!.name));
 }
 

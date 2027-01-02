@@ -6,7 +6,7 @@ import { createFakeBot } from "../../../test-support/fake-bot/index.js";
 import { cellKey } from "../../../utils/index.js";
 import { createMovementPolicy } from "../../movements/policy.js";
 import type { MineBlockTarget, MineRequest } from "./mine-process.js";
-import { scanMineTargets } from "./mine-target-scan.js";
+import { scanMineTargets, targetsWorkableFromStance } from "./mine-target-scan.js";
 import { WORKING_OFFSETS } from "./drowned-target.js";
 import { createMovements } from "../../runtime.js";
 import { liveBlockReader } from "../../mineflayer/world.js";
@@ -293,6 +293,68 @@ test("touching floating logs drain one from the other, and once one is broken it
   assert.equal(after.targets.length, 1, "the other log drains from the dry cell left by the first");
   assert.deepEqual(after.targets[0]?.position, new Vec3(1, 64, 0));
   assert.equal(after.rejections.get(DRAIN_REFUSAL), undefined);
+});
+
+/** A stone block two east of a body whose head cell is flowing water of this level: level 1 wets the eyes, level 3 does not. */
+function headUnderWaterScene(level: number) {
+  const scene = createFakeBot({ groundY: 63, cells: { "2,64,0": "stone", "0,65,0": { name: "water", properties: { level } } } });
+  const stone = new Vec3(2, 64, 0);
+  const request = { ...scanScene().request, movements: createMovements(scene.bot) };
+  return { ...scene, stone, request };
+}
+
+test("a dig outlasting a breath is not workable where the body stands with wet eyes, unless it has Water Breathing", () => {
+  for (const [name, level, breathing, workable] of [
+    ["level 3 leaves the eyes dry", 3, false, 1],
+    ["level 1 wets them, stone by hand", 1, false, 0],
+    ["level 1 with Water Breathing", 1, true, 1],
+  ] as const) {
+    const { bot, request, stone } = headUnderWaterScene(level);
+    const id = bot.registry.effectsByName.WaterBreathing!.id;
+    // Stopgap until the shared fake applies `entity_effect` to the bot itself.
+    if (breathing) Object.assign(bot.entity, { effects: { [id]: { id, amplifier: 0, duration: 600 } } });
+    assert.equal(targetsWorkableFromStance(bot, request, [stone]).length, workable, name);
+  }
+});
+
+/**
+ * Targets the route may not break on the floor of a pool three cells deep, so every working cell has wet eyes; each
+ * block of a dig takes `ticks`. `extra` adds blocks to the pool before the water fills the rest.
+ */
+function submergedTargetScan(ticks: number, extra: Record<string, string> = {}) {
+  const cells: Record<string, string> = { "2,64,0": "stone", ...extra };
+  for (let x = 0; x <= 6; x++) for (let z = -2; z <= 2; z++) {
+    cells[`${x},63,${z}`] = "bedrock";
+    for (const y of [64, 65, 66]) cells[`${x},${y},${z}`] ??= "water";
+  }
+  const scene = scanScene(cells);
+  const request: MineRequest = {
+    ...scene.request,
+    matches: (block) => block.name === "stone",
+    canMine: () => ({ kind: "mineable", routeMayBreak: false }),
+    movements: createMovementPolicy({ digTimeEstimator: { estimate: () => ticks } }),
+  };
+  return scanMineTargets(scene.bot, request, scene.blacklist);
+}
+
+test("a submerged target whose dig outlasts a breath from every working cell is refused with that cause", () => {
+  const scan = submergedTargetScan(196);
+  assert.equal(scan.targets.length, 0);
+  assert.match([...scan.rejections.keys()].join("; "), /longer than one breath lasts/);
+  assert.equal(submergedTargetScan(60).targets.length, 1, "control: a short dig from the same cells is admitted");
+});
+
+test("the breath refusal of two such targets is counted once with its number, not once per cell", () => {
+  const scan = submergedTargetScan(196, { "4,64,0": "stone" });
+  assert.deepEqual([...scan.rejections.values()], [2], [...scan.rejections.keys()].join("; "));
+});
+
+test("gravel on the target counts as part of the same dig: three blocks of 65 ticks are admitted, of 66 refused", () => {
+  const gravel = { "2,65,0": "gravel", "2,66,0": "gravel" };
+  assert.equal(submergedTargetScan(65, gravel).targets.length, 1);
+  const refused = submergedTargetScan(66, gravel);
+  assert.equal(refused.targets.length, 0);
+  assert.match([...refused.rejections.keys()].join("; "), /longer than one breath lasts/);
 });
 
 test("a cell over a target the route may not break is a working cell only while it holds water", () => {

@@ -1754,7 +1754,8 @@ test("a fetch tells where it is travelling to before the walk and that it arrive
   const headings: ({ x: number; z: number } | null)[] = [];
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 4 }] }, contextFor(runtime, { heading: (target) => headings.push(target) }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(headings, [{ x: 900, z: 0 }, null]);
+  // The walk there, then the walk back to the start (spec p5-orders D4).
+  assert.deepEqual(headings, [{ x: 900, z: 0 }, null, { x: 0, z: 0 }, null]);
 });
 
 test("a fetch stays within 64 blocks and, finding nothing, says where she last saw some and which way", async () => {
@@ -2131,7 +2132,7 @@ test("a crop that is its own seed: get_items names where a first one comes from,
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
   runtime.dropSources = { ...runtime.dropSources, carrot: [{ block: "carrots", chance: 1, planted: true, seed: "carrot" }] };
-  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.025, hostile: true }] };
+  runtime.mobDrops = { carrot: [{ mob: "zombie", chance: 0.008333, hostile: true }] };
   const result = await runStep({ skill: "get_items", items: [{ item: "carrot", count: 16 }] }, contextFor(runtime));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
@@ -2572,8 +2573,12 @@ function toldWarehouse(seen: boolean) {
 test("a wanted item is taken from the warehouse, its chest inspected first only when just the told stock holds it; the stock left is kept", async () => {
   for (const known of [false, true]) {
     const { ayla, context, sent } = toldWarehouse(known);
-    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, context);
+    const { x, z } = ayla.memory.villagePlaces!.door;
+    const headings: ({ readonly x: number; readonly z: number } | null)[] = [];
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, { ...context, heading: (target) => headings.push(target) });
     assert.equal(result.status, "done", JSON.stringify(result));
+    // The walk to the warehouse gains no item: the no-gain watch is told where it heads (spec p5-orders D4).
+    if (!known) assert.deepEqual(headings.slice(0, 2), [{ x, z }, null], "the walk to the warehouse door");
     assert.deepEqual(sent(), [...(known ? [] : [["inspect", 1, 14]]), ["withdraw", 1, 14]], `known: ${known}`);
     assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_log", count: 5 }], "the stock left is kept");
   }

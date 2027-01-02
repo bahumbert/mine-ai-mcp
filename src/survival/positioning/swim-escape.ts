@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { liveBlockReader } from "../../navigation/index.js";
 import { holdSwimDepth, swimBreathPath, swimCellsOf } from "../../navigation/world/swimming.js";
+import { standingEyesInWater } from "../../world/eyes-in-water.js";
 
 /** Collision shapes touched by the whole body, excluding faces merely touching. */
 function obstruction(bot: Bot, position: Vec3): ReturnType<Bot["blockAt"]> {
@@ -28,6 +29,27 @@ function obstruction(bot: Bot, position: Vec3): ReturnType<Bot["blockAt"]> {
           return block;
       }
   return null;
+}
+
+/** How far the body may rise, in blocks, to find out whether rising gives air; it is measured in steps of this many blocks. */
+const RISE_BLOCKS = 1;
+const RISE_STEP_BLOCKS = 0.02;
+
+/**
+ * Whether rising from where the body is gives air: the body box climbs, at most one block, until a block meets it, with a
+ * free height on the way where the standing eyes are out of the water (a flowing surface below them, a roof above), the
+ * present height included: a bobbing body with its eyes out breathes there already. A chamber of source water under a
+ * roof gives none: its eyes stay under water at every free height.
+ */
+export function breathesByRising(bot: Bot): boolean {
+  const { position } = bot.entity;
+  const steps = Math.round(RISE_BLOCKS / RISE_STEP_BLOCKS);
+  for (let step = 0; step <= steps; step++) {
+    const raised = position.offset(0, step * RISE_STEP_BLOCKS, 0);
+    if (obstruction(bot, raised)) return false;
+    if (!standingEyesInWater(bot, raised)) return true;
+  }
+  return false;
 }
 
 /** The next swim stroke can hit an adjacent rock even when the center is water. */

@@ -135,21 +135,27 @@ function dropOf(context: SkillContext, call: GoToCall, start: BotSnapshot | null
   return openDropCall(context.pileTrips, call.dropStep, start, context.requester);
 }
 
+/** A walk's evidence that it passed beside lava (navigationEvidenceSchema.besideLava). */
+const besideLavaSchema = z.object({ navigation: z.object({ besideLava: z.object({ steps: z.number(), damage: z.number() }) }) });
+
 /**
- * What the walks of one go_to say after its result: the areas they opened to leave protected areas (once per area) and the
- * tools they lost; the doorway the last walk left open is said after those (spec D1: a walk's own words, the last walk only).
+ * What the walks of one go_to say after its result: whether one passed beside lava, the areas they opened to leave protected
+ * areas (once per area) and the tools they lost; the doorway the last walk left open is said after those (spec D1: a walk's
+ * own words, the last walk only).
  */
 function walkWords() {
   const opened = new Set<string>();
   const lost = new Set<string>();
   let leftOpen = "";
+  let beside = false;
   return {
     saw: (outcome: ActOutcome): void => {
       for (const clause of openedClauses(outcome)) opened.add(clause);
       for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
       leftOpen = leftOpenWords(outcome);
+      if (besideLavaSchema.safeParse(outcome.result).success) beside = true;
     },
-    text: (): string => `${[...opened].join("")}${[...lost].join("")}${leftOpen}`,
+    text: (): string => `${beside ? ", passed beside lava" : ""}${[...opened].join("")}${[...lost].join("")}${leftOpen}`,
   };
 }
 
@@ -459,7 +465,6 @@ async function huntWalked(context: SkillContext, mob: string, drop: string, coun
     runtime: context.runtime,
     signal: context.signal,
     progress: context.progress,
-    heading: context.heading,
     walk: async (place, rationale) => {
       keep ??= houseScaffoldKeep(context);
       return walkRelaxing(context, await keep, [], (kept) => act(context, "navigate", { x: place.x, z: place.z, near_y: Math.floor(place.y), range: 12, ...walkKeepInput(kept) }, rationale), (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
@@ -506,6 +511,8 @@ async function huntForCooked(context: SkillContext, step: HuntStep, why: string)
   const inputs = (smelting.recipes[step.drop] ?? []).flatMap((recipe) => recipe.inputs);
   const raw = drops.find(({ item }) => inputs.includes(item));
   if (raw === undefined) return await notItsDrop(context, step, drops.map(({ item }) => item), inputs);
+  // The raw food is progress towards the cooked one the step was asked for (no-gain stop).
+  context.wants?.([raw.item]);
   const hunted = await huntCall(context, step.mob, raw.item, step.count, why);
   if (hunted.status !== "done" || hunted.partly === true) return hunted;
   // The hunt answered, then the stop came: nothing is cooked after it (the raw food stays carried; `get_items` cooks it later).

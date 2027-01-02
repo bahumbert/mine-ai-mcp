@@ -141,13 +141,16 @@ async function receive(context: ScenarioContext, params: Params): Promise<Client
     return held === 0 ? { status: "succeeded", detail: "Stood still, holds none." } : { status: "failed", detail: `The receiver holds ${held} ${params.item_name}; nothing was to be tossed.` };
   }
   let lastSeen = "";
+  let lastHeld = 0;
   const wanted = params.receiver_holds ?? params.count;
   const polled = await pollWithinServerTicks(context.bot, params.receiver_wait_ticks, RECEIVER_LOOK_EVERY_PHYSICS_TICKS, async () => {
     const { held, summary } = await seeHeld(context, params.item_name);
+    lastHeld = held;
     lastSeen = summary.match(/Position; [^;]*;|Dropped items[^;]*;[^;]*/gu)?.join(" ") ?? "";
     return held >= wanted ? held : undefined;
   });
-  if ("found" in polled) return { status: "succeeded", detail: params.measure ? `TOSS_RESULT taken=yes held=${polled.found}` : `Holds ${polled.found} ${params.item_name}.` };
-  if (params.measure) return { status: "succeeded", detail: `TOSS_RESULT taken=no ${describeRest(context.bot)}` };
+  // The measure line carries what the receiver holds and where the item rests (`describeRest`), taken or not.
+  if ("found" in polled) return { status: "succeeded", detail: params.measure ? `TOSS_RESULT taken=yes held=${polled.found} ${describeRest(context.bot)}` : `Holds ${polled.found} ${params.item_name}.` };
+  if (params.measure) return { status: "succeeded", detail: `TOSS_RESULT taken=no held=${lastHeld} ${describeRest(context.bot)}` };
   return { status: "failed", detail: `Never held ${wanted} ${params.item_name}${polled.ended === "stalled" ? " (the world age stood still)" : ""}; last seen: ${lastSeen}` };
 }

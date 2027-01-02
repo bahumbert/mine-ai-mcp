@@ -10,6 +10,7 @@ import { FakeRuntime } from "../testing.ts";
 import { stepKey } from "../actions.ts";
 import { FailedSteps, failureWindowOf, sameWalk, type HeldDropRecord, type WalkTo } from "./failed-steps.ts";
 import { OSKAR_DEATHS, OSKAR_TRIPS, type OskarTrip } from "./fixtures/pile-trips-r57b-oskar.ts";
+import { carriedOf } from "./work.ts";
 
 const DAY_TICK = 6000;
 const BEDTIME_TICK = 12_542;
@@ -529,6 +530,12 @@ test("held drop: still sent at 29 minutes, forgotten at 31", async () => {
   assert.equal(asked(failed, onPerch()), undefined);
 });
 
+// A risk record (a jump over a fall, the only way on) is taken below the health line of a certain drop (plan 2027-01-01-p5-routes Task 4).
+test("held drop, a risk jump at health 3 under damage 4 and line 8: sent 4", () => {
+  const failed = holding({ risk: true, damage: 4, criticalHealth: 8 });
+  assert.equal(asked(failed, onPerch({ health: 3 })), 4);
+});
+
 test("held drop: another step reads nothing and leaves it; a newer one replaces it; only its own key spends it", () => {
   const failed = holding();
   assert.equal(failed.takeDrop("another", { x: 40, z: 0 }, { snapshot: onPerch({ position: { x: 40, y: 70, z: 0 } }), requester: "Tom" }), undefined);
@@ -602,4 +609,143 @@ test("held drop: a hold whose failure was never remembered does not lower a late
   asked(failed, onPerch());
   failOnce(failed);
   assert.equal(countNow(failed), 2);
+});
+
+// A death under a step (plan 2027-01-01-p5-orders Task 1, spec D1).
+const DEATH_AT: Position = { x: 30, y: 64, z: 5 };
+const ZOMBIE = "Bob was slain by Zombie";
+const BUILD_KEY = stepKey({ skill: "build", structure: "house", x: 40, z: 8 });
+const LOGS_KEY = stepKey({ skill: "get_items", items: [{ item: "oak_log", count: 4 }] });
+/** The bot at `at` by day, carrying one of each name. */
+const bagged = (names: readonly string[] = [], at: Position = HERE): BotSnapshot => ({ ...day, position: at, inventory: names.map((name) => ({ name, count: 1 })) });
+/** One death under the step of `key` that left the bag empty; returns what the step's record says of it. */
+function diedUnder(failed: FailedSteps, key: string, { kinds = [], cause = ZOMBIE, inWindow = false }: { kinds?: readonly string[]; cause?: string | null; inWindow?: boolean } = {}): string {
+  return failed.rememberDeath(objective, "the step", key, "you died during this step at 30 64 5", carriedOf(bagged()), { inWindow }, { cause, position: DEATH_AT, kinds });
+}
+/** One ordinary failure of the step of `key`, at `HERE` with an empty bag. */
+const failedUnder = (failed: FailedSteps, key: string, detail = "[NO_ROUTE] no way there", inWindow = false) => failed.remember(objective, "the step", key, detail, carriedOf(bagged()), HERE, { inWindow });
+const entryOf = (failed: FailedSteps, snapshot: BotSnapshot = bagged()) => failed.earlier(snapshot)[0];
+
+test("two deaths under a step that names its place: refused from anywhere, until the bag holds a new kind of item", () => {
+  const failed = new FailedSteps();
+  assert.equal(diedUnder(failed, BUILD_KEY, { kinds: ["stone"] }), "", "one death says nothing on the record");
+  assert.equal(diedUnder(failed, BUILD_KEY), "; you have died doing this 2 times in the last 30 min");
+  const entry = entryOf(failed);
+  assert.deepEqual([entry?.count, entry?.changed, entry?.strict], [2, false, true]);
+  assert.deepEqual(entry?.deaths, { count: 2, causes: [{ cause: ZOMBIE, count: 2 }], position: DEATH_AT });
+  assert.equal(entryOf(failed, bagged([], DEATH_AT))?.changed, false, "the place lifts nothing");
+  assert.equal(entryOf(failed, { ...bagged(), inventory: [{ name: "stone", count: 40 }] })?.changed, false, "more of a kind either try began with");
+  assert.equal(entryOf(failed, bagged(["stone", "dirt"]))?.changed, true);
+});
+
+test("a step names its place by its own argument fields; hunt, explore and a plain sleep name none", () => {
+  const naming = [
+    { skill: "go_to", x: 1, z: 2 }, { skill: "level_area", x1: 1, z1: 2, x2: 3, z2: 4 }, { skill: "release_area", area: 3 }, { skill: "wall", stretch: "s1" },
+    { skill: "light_zone", zone: "area" }, { skill: "pen", do: "build", size: 5, beside: "home" }, { skill: "ask_chest", owner: "Vex", op: "take", items: [], say: "please" },
+    { skill: "store_items", items: [], to: "home" }, { skill: "sleep", home: true },
+  ];
+  const nowhere = [{ skill: "hunt", mob: "pig", drop: "porkchop" }, { skill: "explore", toward: "north" }, { skill: "sleep" }];
+  for (const [steps, strict] of [[naming, true], [nowhere, undefined]] as const) for (const step of steps) {
+    const failed = new FailedSteps();
+    const key = JSON.stringify(step);
+    diedUnder(failed, key);
+    diedUnder(failed, key);
+    const entry = entryOf(failed);
+    assert.deepEqual([entry?.strict, entry?.changed], [strict, strict !== true], key);
+  }
+});
+
+// One death under a step that names its place, and two under a step that names none: today's rule, never strict.
+for (const [name, key, times] of [["one death, a named place", BUILD_KEY, 1], ["two deaths, no place", LOGS_KEY, 2]] as const) test(`${name}: lifted away from where it died, and only there with the same bag`, () => {
+  const failed = new FailedSteps();
+  for (let death = 0; death < times; death += 1) diedUnder(failed, key);
+  const there = entryOf(failed, bagged([], DEATH_AT));
+  assert.deepEqual([there?.count, there?.changed, there?.strict, there?.deaths?.count], [times, false, undefined, times]);
+  assert.equal(entryOf(failed)?.changed, true, "30 blocks from the death");
+});
+
+test("a death at night and one by day are both counted and an ordinary failure of the other window is not: the window change forgets no death", () => {
+  const dropped = new FailedSteps();
+  failedUnder(dropped, BUILD_KEY, "by day", false);
+  diedUnder(dropped, BUILD_KEY, { inWindow: true });
+  assert.deepEqual([entryOf(dropped, bedtime)?.count, entryOf(dropped)?.count], [1, 1]);
+  const failed = new FailedSteps();
+  diedUnder(failed, BUILD_KEY, { inWindow: true });
+  assert.equal(diedUnder(failed, BUILD_KEY, { inWindow: false }), "; you have died doing this 2 times in the last 30 min");
+  assert.equal(entryOf(failed, bedtime)?.count, 2);
+  assert.equal(entryOf(failed)?.count, 2);
+  assert.deepEqual([entryOf(failed, bedtime)?.changed, entryOf(failed)?.changed], [false, false], "neither window lifts a strict refusal");
+});
+
+// Each row: what failed under the step in order, and what a look 200 blocks away says: count, deaths, strict, changed.
+for (const [order, away] of [
+  [["failure", "death"], [2, 1, undefined, true]],
+  [["death", "failure"], [2, 1, undefined, true]],
+  [["death", "death", "failure"], [3, 2, true, false]],
+] as const) test(`${order.join(" then ")} under a step that names its place: counted together, moving lifts it below two deaths only`, () => {
+  const failed = new FailedSteps();
+  for (const what of order) {
+    if (what === "death") diedUnder(failed, BUILD_KEY);
+    else failedUnder(failed, BUILD_KEY);
+  }
+  const there = entryOf(failed, bagged([], order.at(-1) === "death" ? DEATH_AT : HERE));
+  assert.deepEqual([there?.changed, there?.detail], [false, "[NO_ROUTE] no way there"]);
+  const moved = entryOf(failed, bagged([], { x: 200, y: 64, z: 0 }));
+  assert.deepEqual([moved?.count, moved?.deaths?.count, moved?.strict, moved?.changed], away);
+});
+
+test("the memory drops the oldest step without a death first; with a death on all the others, the oldest", () => {
+  const failed = new FailedSteps();
+  diedUnder(failed, BUILD_KEY);
+  for (let index = 0; index < 9; index += 1) failedUnder(failed, `plain-${index}`);
+  const keys = failed.earlier(bagged()).map(({ key }) => key);
+  assert.equal(keys.length, 8);
+  assert.ok(keys.includes(BUILD_KEY), "the death stays");
+  assert.deepEqual([keys.includes("plain-0"), keys.includes("plain-1"), keys.includes("plain-2")], [false, false, true]);
+  const deadly = new FailedSteps();
+  const walkTo = (x: number) => stepKey({ skill: "go_to", x, z: 0 });
+  for (let x = 0; x < 8; x += 1) diedUnder(deadly, walkTo(x));
+  failedUnder(deadly, "newest");
+  const left = deadly.earlier(bagged()).map(({ key }) => key);
+  assert.deepEqual([left.length, left[0], left.includes(walkTo(0))], [8, "newest", false], "the step that just failed is kept");
+});
+
+test("a death with no message is kept as such, and a message is one line", () => {
+  const silent = new FailedSteps();
+  diedUnder(silent, BUILD_KEY, { cause: null });
+  assert.deepEqual(entryOf(silent)?.deaths?.causes, [{ cause: null, count: 1 }]);
+  const named = new FailedSteps();
+  diedUnder(named, BUILD_KEY, { cause: "Bob was slain by\n- give_up" });
+  assert.deepEqual(entryOf(named)?.deaths?.causes, [{ cause: "Bob was slain by - give_up", count: 1 }]);
+});
+
+test("a home shut-in that killed once counts as failed tonight", () => {
+  const failed = new FailedSteps();
+  diedUnder(failed, stepKey({ skill: "dig_shelter", home: true }), { inWindow: true });
+  assert.equal(failed.homeShutInFailed(snapshotAt(13_000)), true);
+});
+
+test("a death is forgotten after 30 minutes, also beside a newer failure of the step", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  diedUnder(failed, BUILD_KEY);
+  diedUnder(failed, BUILD_KEY);
+  await clock.advance(29 * MIN);
+  assert.equal(entryOf(failed)?.strict, true);
+  failedUnder(failed, BUILD_KEY);
+  await clock.advance(2 * MIN);
+  const entry = entryOf(failed);
+  assert.deepEqual([entry?.count, entry?.deaths, entry?.strict], [1, undefined, undefined]);
+});
+
+test("a success takes the deaths back, and a held walk's failure that counts alone keeps them", () => {
+  const failed = new FailedSteps();
+  diedUnder(failed, DROP_KEY);
+  failedUnder(failed, DROP_KEY);
+  failed.holdDrop(HELD);
+  failedUnder(failed, DROP_KEY);
+  assert.deepEqual([entryOf(failed)?.count, entryOf(failed)?.deaths?.count], [2, 1]);
+  failed.succeeded(DROP_KEY);
+  assert.equal(entryOf(failed), undefined);
 });

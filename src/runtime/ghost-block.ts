@@ -1,5 +1,4 @@
 // Spots a bot the server keeps putting back (a block her client holds as air, the server as solid) and asks the server for the cells' real state.
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { currentVehicle } from "../actions/navigate/vehicle-sync.js";
@@ -22,7 +21,8 @@ const FACE_UP = 1;
 const OFF_HAND = 1;
 
 // Mineflayer numbers every interaction from one counter per bot; the packet joins that count (live 2026-10-18, Ayla).
-const { nextInteractionSequence } = createRequire(import.meta.url)("mineflayer/lib/interaction_sequence") as {
+// A literal `require`: the bundle follows it (one made from the module's URL looks for the package at run time, and the app folder has none).
+const { nextInteractionSequence } = require("mineflayer/lib/interaction_sequence") as {
   nextInteractionSequence(bot: Bot): number | undefined;
 };
 

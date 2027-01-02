@@ -4,6 +4,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import { DIG_ROLE, freeBedPairs, type Blueprint, type Facing } from "../building/blueprint.ts";
 import { planTemplate, siteAt } from "../building/plan.ts";
+import { isOverDoor } from "../building/small-home.ts";
 import { templateOfHouse, type Template } from "../building/templates.ts";
 import { hideHealsNothing } from "../skills/dig-shelter.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -13,6 +14,7 @@ import type { SkillResult } from "../skills.ts";
 import { sameCell } from "../skills/structure-audit.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { isAnswer, nightOf } from "./bed-shelter.ts";
+import { bedRetry, MOB_REFUSAL_CODE, SECOND_TRY, type MobRefusal, type RetryTally } from "./bed-retry.ts";
 import { cellOf, MAX_RESUMES, stopped, timingsOf } from "./flow-basics.ts";
 import { doorwayNeeds, digDoorwayCells, failed, inRoom, NEXT_WALK_OPENS, openDoorway, plainDig, plainStep, resumed, taken, walkTo, breachSteps, type ShutContext } from "./home-doorway.ts";
 import { type DoorStay, endBehindDoor, walkBehindDoor, watchBehindDoor } from "./home-door-stay.ts";
@@ -53,6 +55,11 @@ export interface HomeNight {
   unslept: string | null;
   /** A `sleep` answered with a morning: the night was slept in her bed, and the end says so. */
   slept: boolean;
+  /** A `sleep` refused for mobs, with no later call answered or cut: `answered` stays false. */
+  mobRefusal: MobRefusal | null;
+  readonly retries: RetryTally;
+  /** The morning came from a `sleep` sent again after such a refusal. */
+  secondTry: boolean;
 }
 
 /** How far about the doorway dropped blocks are picked up: a dug block drops in or beside its cell (estimate). */
@@ -77,7 +84,8 @@ export function homeLayout(home: HomeShelter): HomeLayout | null {
   const inner = room.find((cell) => cell.y === site.door.y && Math.abs(cell.x - site.door.x) + Math.abs(cell.z - site.door.z) === 1);
   if (doorway.length !== 2 || inner === undefined) return null;
   const outer = { x: 2 * site.door.x - inner.x, y: site.door.y, z: 2 * site.door.z - inner.z };
-  const walls = plan.cells.filter((cell) => cell.role !== DIG_ROLE).map(placeOf);
+  // Not the cell over the door: a home without it is closed all the same, and is not to be read as open.
+  const walls = plan.cells.filter((cell) => cell.role !== DIG_ROLE && !isOverDoor(cell, site.door)).map(placeOf);
   return { doorway: [doorway[0]!, doorway[1]!], room, inner, outer, walls, template: home.template.id, blueprint: home.template.blueprint, door: site.door, facing: site.facing };
 }
 
@@ -120,7 +128,7 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
     return exit.byDay;
   } };
   const act = retryBusy(shut, (tool, input) => context.body.act(tool, input, HOME_WHY, { signal: context.signal }));
-  const night: HomeNight = { causes: [], answered: false, unslept: null, slept: false };
+  const night: HomeNight = { causes: [], answered: false, unslept: null, slept: false, mobRefusal: null, retries: { sent: 0 }, secondTry: false };
   const result = home.house.hung === true
     ? await stayBehindDoor({ context: shut, act, layout, night, exit, onDoorGone: options.onDoorGone, shutAgain: () => shutIn(shut, act, layout, night, exit), leave: () => dayExit(shut, act, layout, exit.byDay, night.causes) })
     : await shutIn(shut, act, layout, night, exit);
@@ -130,7 +138,7 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
 /** The night's words after the result: she slept till morning in her bed, or the sleep did not come and why. */
 function tellNight(result: SkillResult, night: HomeNight): SkillResult {
   if (result.status === "stopped") return result;
-  if (night.slept) return { ...result, detail: `${result.detail}; I slept till morning in my bed` };
+  if (night.slept) return { ...result, detail: `${result.detail}; I slept till morning in my bed${night.secondTry ? SECOND_TRY : ""}` };
   if (night.unslept === null) return result;
   return { ...result, detail: `${result.detail}; I did not sleep till morning: ${night.unslept}` };
 }
@@ -162,7 +170,12 @@ async function waitForDay(context: ShutContext, act: ShelterAct, layout: HomeLay
     if (context.signal.aborted) return stopped;
     // Asked to end before the bed: no sleep is sent after the end was asked.
     if (await context.dayCame()) return end();
-    if (!night.answered && night.causes.length < MAX_RESUMES && await bedReady(context, layout)) await sleepAtHome(context, act, night);
+    if (!night.answered && night.causes.length < MAX_RESUMES && await bedReady(context, layout) && await retryDue(context, night)) {
+      // The read of who blocks the bed takes a while: a stop, the day or an asked end during it sends no sleep.
+      if (context.signal.aborted) return stopped;
+      if (await context.dayCame()) return end();
+      await sleepAtHome(context, act, layout, night);
+    }
     if (context.signal.aborted) return stopped;
     context.alive?.();
     await sleepMs(timingsOf(context).waitSliceMs, context.signal).catch(() => undefined);
@@ -173,19 +186,36 @@ async function waitForDay(context: ShutContext, act: ShelterAct, layout: HomeLay
   }
 }
 
-/** One `sleep`, which the runtime answers at the wake: an answer is the night's bed, a cut call is sent again later. */
-async function sleepAtHome(context: ShelterContext, act: ShelterAct, night: HomeNight): Promise<void> {
+/** Whether a `sleep` may be sent: after a refusal for mobs, only once a read of who blocks the bed says so. */
+async function retryDue(context: ShelterContext, { mobRefusal }: HomeNight): Promise<boolean> {
+  return mobRefusal === null || mobRefusal.retry.due(await context.runtime.bedBlockers(mobRefusal.retry.bed));
+}
+
+/**
+ * One `sleep`, which the runtime answers at the wake: an answer is the night's bed, a cut call is sent again later, and a
+ * refusal for mobs once they are gone.
+ */
+async function sleepAtHome(context: ShelterContext, act: ShelterAct, layout: HomeLayout, night: HomeNight): Promise<void> {
+  night.mobRefusal?.retry.sent();
   const outcome = await act("sleep", {});
   // A busy body is given back only once the shut-in is over (`retryBusy`).
   if (context.signal.aborted || isBusy(outcome)) return;
   const told = nightOf(outcome);
+  const refusal = night.mobRefusal;
+  night.mobRefusal = null;
   if (!isAnswer(outcome)) {
     night.causes.push(`my sleep was cut: ${told.words}`.slice(0, 80));
     return;
   }
+  if (outcome.code === MOB_REFUSAL_CODE) {
+    night.mobRefusal = { words: told.words, retry: refusal?.retry ?? bedRetry(told.sleep?.bedPosition ?? layout.inner, night.retries) };
+    night.unslept = told.words;
+    return;
+  }
   night.answered = true;
-  if (told.morning) night.slept = true;
-  else night.unslept = told.words;
+  night.slept ||= told.morning;
+  night.secondTry = told.morning && refusal !== null;
+  night.unslept = told.morning ? null : told.words;
 }
 
 /** The failure when someone is in the room or the doorway; null when none is. Already shut in with them, she digs out. */

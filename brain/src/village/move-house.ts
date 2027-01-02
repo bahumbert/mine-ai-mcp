@@ -30,7 +30,7 @@ export function moveDoorStep(house: NonNullable<KnownPlace["house"]>): string | 
  * The pending move this house is built for, else null: a house of the bot's own whose door puts its home plot beside the
  * partner's land. A partner away changes nothing: the house begun is still the move's.
  */
-export async function moveOfHouse(context: SkillContext, house: { readonly owner?: string; readonly door?: Position; readonly dimension?: string }): Promise<PendingVillageMove | null> {
+export async function moveOfHouse(context: Pick<SkillContext, "villageMove" | "self" | "claims" | "runtime">, house: { readonly owner?: string; readonly door?: Position; readonly dimension?: string }): Promise<PendingVillageMove | null> {
   const move = context.villageMove?.pendingMove() ?? null;
   const { owner, door, dimension } = house;
   if (move === null || owner === undefined || door === undefined || dimension === undefined || context.self === undefined || !sameOwner(owner, context.self)) return null;
@@ -38,13 +38,21 @@ export async function moveOfHouse(context: SkillContext, house: { readonly owner
   return besideLand(move, known, door) ? move : null;
 }
 
+/** What a `build` step says of whom its house is for. */
+type BuildsFor = { readonly own?: boolean | undefined; readonly for?: string | undefined };
+
+/** Whether the house a `build` asks for is the bot's own: said by `own`, or asked for by nobody else. */
+export function buildsOwnHouse(context: Pick<SkillContext, "requester" | "self">, step: BuildsFor): boolean {
+  const asker = step.for ?? context.requester;
+  return step.own === true || asker === undefined || sameOwner(asker, context.self ?? "");
+}
+
 /**
  * The door of the move's house left unfinished in this dimension, which the next `build` of the bot's own house goes back
  * to (a house for another player does not); else null.
  */
-export async function moveHouseLeft(context: SkillContext, step: { readonly own?: boolean | undefined; readonly for?: string | undefined }, unfinished: UnfinishedHouse | null | undefined, dimension: string): Promise<Position | null> {
-  const asker = step.for ?? context.requester;
-  if (step.own !== true && asker !== undefined && !sameOwner(asker, context.self ?? "")) return null;
+export async function moveHouseLeft(context: Pick<SkillContext, "villageMove" | "self" | "claims" | "runtime" | "requester">, step: BuildsFor, unfinished: UnfinishedHouse | null | undefined, dimension: string): Promise<Position | null> {
+  if (!buildsOwnHouse(context, step)) return null;
   if (unfinished?.dimension === undefined || unfinished.as !== undefined || !sameDimensionName(unfinished.dimension, dimension)) return null;
   const { owner, site } = unfinished;
   return (await moveOfHouse(context, { owner, door: site.door, dimension: unfinished.dimension })) === null ? null : site.door;

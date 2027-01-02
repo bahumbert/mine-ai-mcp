@@ -165,9 +165,9 @@ test("a move agreed as the mover is a pressing building hint; as the host it giv
 // What the code does now, no spec decides it: the house line comes from the caring needs and the move line from the village facts, and neither reads the other.
 test("a mover with no house reads two lines that each name a house to build: the small home's step where it stands, then the move's own house next to the partner's land (the join of main's small-home line and the collaboration track's villageMoveHint)", () => {
   const mover = settled({ ownHome: false, village: { pending: { partner: "Ayla", role: "mover" } } });
-  const needs = caringNeeds({ snapshot: mover.snapshot, ownHome: false, unfinished: false, ranged: null, starter: { template: "small-home-europe", blocks: 25, carried: 25, at: null } }, 1);
+  const needs = caringNeeds({ snapshot: mover.snapshot, ownHome: false, unfinished: false, ranged: null, starter: { template: "small-home-europe", blocks: 26, carried: 26, at: null } }, 1);
   assert.deepEqual(findOpportunities(mover, [], needs).map((found) => found.text).filter((text) => text.includes("house")), [
-    `you have no house of your own yet, and you carry the 25 full blocks a small home takes (25 usable): {"skill":"build","template":"small-home-europe","own":true} builds it, for safe nights on land of your own; you carry no bed`,
+    `you have no house of your own yet, and you carry the 26 full blocks a small home takes (26 usable): {"skill":"build","template":"small-home-europe","own":true} builds it, for safe nights on land of your own; you carry no bed`,
     `move beside "Ayla" as you agreed: build your own house, to live in, next to their land. You are the one who moves and "Ayla" stays: what you agreed is not done until your house stands there`,
   ]);
 });

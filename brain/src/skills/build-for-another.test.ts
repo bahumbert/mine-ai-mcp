@@ -19,7 +19,7 @@ const THEIRS = "the small europe home for newcomer at x=0 y=64 z=2";
 const FINISHED = `${THEIRS} is already finished: nothing was built`;
 const DOOR_ITEM = { name: "oak_door", count: 1 };
 const SIGN = { name: "oak_sign", count: 1, families: ["sign"] };
-const DIRT = { name: "dirt", count: 25 };
+const DIRT = { name: "dirt", count: 26 };
 
 type Bag = Parameters<typeof site>[0];
 
@@ -30,7 +30,7 @@ const signLines = (runtime: FakeRuntime) => runtime.submitted.filter((call) => c
 /** The boxes protected so far: one more would be a second house. */
 const boxes = (runtime: FakeRuntime) => runtime.areas.length;
 
-/** A small home built for newcomer from 25 dirt and what else the bag holds, then 25 dirt carried again. */
+/** A small home built for newcomer from 26 dirt and what else the bag holds, then 26 dirt carried again. */
 async function builtForNewcomer(...extra: Bag) {
   const runtime = site([DIRT, ...extra]);
   runtime.placesSigns();
@@ -103,6 +103,27 @@ test("the missing door, sign or both are added at its door, whether the step nam
     assert.equal(theirRecord(memory.places)?.house?.hung, true, name);
     assert.deepEqual(signLines(runtime), [...has, ...gets].includes(SIGN) ? ["newcomer"] : [], name);
     assert.equal(boxes(runtime), held, `${name}: no second house`);
+    assertNotTheBots(runtime, context);
+  }
+});
+
+// A small home built for another before the roof covered its door (plan 2027-01-01-small-home-door-roof Task 1): as the bot's own.
+test("a home for another built before the cell over its door: its door hangs with no block; a spare block fills the cell and, once the door hung before, is what is told", async () => {
+  for (const { name, has, gets, told, over } of [
+    { name: "door, no block", has: [], gets: [DOOR_ITEM], told: `${THEIRS} now has its door`, over: "air" },
+    { name: "door and a block", has: [], gets: [DOOR_ITEM, { name: "dirt", count: 1 }], told: `${THEIRS} now has its door`, over: "dirt" },
+    { name: "door hung before, a block", has: [DOOR_ITEM], gets: [{ name: "dirt", count: 1 }], told: `${THEIRS}: the roof over its door is closed now`, over: "dirt" },
+  ]) {
+    const runtime = site([{ name: "dirt", count: 26 }, ...has]);
+    runtime.placesSigns();
+    const { context } = agent(runtime);
+    assert.equal((await runStep(FOR, context)).status, "done");
+    runtime.world.set("0,66,2", "air");
+    give(runtime, ...gets);
+    const done = await runStep(AT, fresh(context));
+    assert.equal(detailOf(done), `${told}; it has no sign yet: fetch a sign, then ${AGAIN} again`, name);
+    assert.equal(done.status, "done", name);
+    assert.equal(runtime.world.get("0,66,2"), over, name);
     assertNotTheBots(runtime, context);
   }
 });

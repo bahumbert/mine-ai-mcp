@@ -100,6 +100,19 @@ export function coveredLeft(result: Readonly<Record<string, unknown>> | undefine
   return { count: left.reduce((sum, group) => sum + group.count, 0), named: left.flatMap((group) => group.named.map(({ x, y, z }) => ({ x, y, z }))) };
 }
 
+/**
+ * The cells the audit leaves for want of a block; 0 when none reads uncarried, or the result has no audit. Those with
+ * nothing to place against count too then: behind a missing block of a bridged floor or a column a cell has no support,
+ * and the build says so before it looks in the bag (`build-process.ts` `classify`).
+ */
+export function cellsShort(result: Readonly<Record<string, unknown>> | undefined): number {
+  const parsed = refusedAuditSchema.safeParse(result);
+  if (!parsed.success) return 0;
+  const { left } = parsed.data.structure;
+  if (!left.some((group) => group.reason === "block_not_carried")) return 0;
+  return left.filter((group) => group.reason === "block_not_carried" || group.reason === "nothing_to_place_against").reduce((sum, group) => sum + group.count, 0);
+}
+
 /** How many cells a `build_structure` audit left, when every one of them was refused (0 when some other reason is in it). */
 export function onlyRefused(result: Readonly<Record<string, unknown>> | undefined): number {
   const parsed = refusedAuditSchema.safeParse(result);

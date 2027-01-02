@@ -6,10 +6,56 @@
  * asking for forward motion, so it lives beside the other world facts rather
  * than inside either owner.
  */
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import type { Position3 } from "../utils/index.js";
 
 /** Ticks of coasting a released input takes to bleed off. */
 export const COAST_TICKS = 2;
+
+/** The speed (blocks a tick) a released body is given for the engine's one tick on a floor. */
+const PROBE_SPEED = 0.1;
+
+/** The fields of the engine's player state the floor probe sets and reads (`prismarine-physics` ships no typings). */
+interface ProbedState {
+  pos: Vec3;
+  vel: Vec3;
+  onGround: boolean;
+  isInWater: boolean;
+  isInLava: boolean;
+  isInWeb: boolean;
+}
+
+// A literal `require`: the bundle follows it (one made from the module's URL looks for the package at run time, and the app folder has none).
+const { PlayerState } = require("prismarine-physics") as {
+  PlayerState: new (bot: Bot, controls: Record<string, boolean>) => ProbedState;
+};
+
+/**
+ * Ticks of travel, at its speed now, left to a released body on the floor under `feet`: `COAST_TICKS`, or more where the
+ * floor keeps the speed (ice). The slide of one tick is asked of the physics engine, which keeps its own table of floors to
+ * itself, on a flat floor of that one block with nothing to run into. Air under the feet, or an unloaded cell, is an
+ * ordinary floor.
+ */
+export function floorCoastTicks(bot: Bot, feet: Position3): number {
+  const under = new Vec3(feet.x, feet.y - 1, feet.z);
+  const floor = bot.blockAt(under, false);
+  if (!floor) return COAST_TICKS;
+  const floorTop = Math.floor(under.y) + 1;
+  const engine = bot.physics as unknown as { simulatePlayer(state: ProbedState, world: { getBlock(at: Vec3): unknown }): void };
+  const state = new PlayerState(bot, { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
+  Object.assign(state, { pos: new Vec3(0.5, floorTop, 0.5), vel: new Vec3(PROBE_SPEED, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false });
+  engine.simulatePlayer(state, {
+    getBlock: (at: Vec3) => {
+      if (Math.floor(at.y) >= floorTop) return null;
+      // The engine places a block's shapes by the block's own position.
+      const block = Object.assign(Object.create(Object.getPrototypeOf(floor)), floor, { position: at.floored() });
+      return bot.collisionShapesAt ? bot.collisionShapesAt(block) : block;
+    },
+  });
+  const kept = state.vel.x / PROBE_SPEED;
+  return Math.max(COAST_TICKS, kept / (1 - kept));
+}
 
 /** Half the player's 0.6-block collision width: a cell centre closer than this is under the body, not ahead of it. */
 export const PLAYER_HALF_WIDTH = 0.3;

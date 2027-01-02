@@ -5,6 +5,7 @@ import { actionResultSchema, type ActionOutput } from "../action.js";
 import { toolSnapshotSchema } from "../../world/tool-tiers.js";
 import { sightingPlaceSchema } from "../../world/mob-sightings.js";
 import { deathPlaceSchema, hostileGroupSchema } from "../../bot-data/event-log.js";
+import { NIGHTS_KEPT } from "./night-facts.js";
 
 export const VIEW_STATUS = "view_status" as const;
 
@@ -19,21 +20,34 @@ export const VIEW_STATUS_DESCRIPTION =
   "which movements the inventory unlocks: no carried water bucket caps every route at a three-block fall and disarms the emergency fall save, and pillaring and bridging need a carried scaffold block; " +
   "the players and hostile mobs nearby (spectators are left out); every loaded dropped item, nearest first; and every loaded mob species and observed age group with its count, whether it is hostile, and the " +
   "nearest one's position, at any distance, so a cow sixty blocks off is listed. " +
+  "Give `exit` (a cell) to list the hostile mobs that would reach a bot standing there (`nearby.exitThreats`), " +
+  "and `bed` (a bed's cell) to list the hostiles that block sleeping in it (`nearby.bedBlockers`); each is left out when not asked. " +
   "The End fight section lists loaded crystal IDs and observed cage status, dragon phase name and health, the estimated perched head or tentative landing head position, and dragon breath clouds. " +
   "Use it to check state before and after actions, to wait for night, to pick a species to hunt, " +
   "or to count items exactly. " +
   "It also refreshes main.bot_status, main.bot_inventory, and main.bot_tools for query_bot_data.";
 
-export const viewStatusInputSchema = z.strictObject({});
+const positionSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number() });
+const nearbyReachSchema = z.strictObject({ name: z.string(), distance: z.number().nonnegative() });
+
+/** A cell named in the request: the input's own schema, so its x, y and z say they are absolute (the output's positionSchema does not). */
+const cellInputSchema = z.strictObject({
+  x: z.number().describe("Absolute world x of the cell."),
+  y: z.number().describe("Absolute world y of the cell."),
+  z: z.number().describe("Absolute world z of the cell."),
+});
+
+/** `exit`: a cell the bot would stand in to leave; `bed`: a bed's cell. Each is answered only when given. */
+export const viewStatusInputSchema = z.strictObject({
+  exit: cellInputSchema.optional(),
+  bed: cellInputSchema.optional(),
+});
 export type ViewStatusInput = z.input<typeof viewStatusInputSchema>;
-export type ViewStatusRequest = Record<string, never>;
+export type ViewStatusRequest = z.output<typeof viewStatusInputSchema>;
 
 export function parseViewStatusRequest(raw: unknown): ViewStatusRequest {
-  viewStatusInputSchema.parse(raw ?? {});
-  return {};
+  return viewStatusInputSchema.parse(raw ?? {});
 }
-
-const positionSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number() });
 
 export const INVENTORY_LOCATIONS = ["main", "hotbar", "head", "torso", "legs", "feet", "off-hand"] as const;
 
@@ -366,6 +380,17 @@ export const liveSituationSchema = z.strictObject({
       .boolean()
       .optional()
       .describe("True only while the bot's own bed take-back runs (walking back to its bed, breaking it and picking it up); absent otherwise."),
+    sleepersNeeded: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("Players the server needs asleep to end the night, from its last sleep line heard; absent until one is heard, and after a player joins or leaves."),
+    lastNightsMinutes: z
+      .array(z.number().nonnegative())
+      .max(NIGHTS_KEPT)
+      .optional()
+      .describe("Length in minutes of the last nights this connection saw start and end, newest first (at most 3); absent until one is seen whole."),
   }),
   vehicle: z
     .strictObject({ name: z.string().min(1), id: z.number().int() })
@@ -445,6 +470,10 @@ export const liveSituationSchema = z.strictObject({
         position: positionSchema,
       }),
     ),
+    /** Present only when the request gave `exit`: the mobs that would hit or shoot a bot standing there, nearest first. */
+    exitThreats: z.array(nearbyReachSchema).optional(),
+    /** Present only when the request gave `bed`: the hostile mobs that block sleeping in that bed, nearest first. */
+    bedBlockers: z.array(nearbyReachSchema).optional(),
   }),
 });
 

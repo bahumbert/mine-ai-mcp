@@ -92,9 +92,9 @@ async function exploreFrom(context: SkillContext, step: ExploreStep, why: string
   if (loaded !== undefined) {
     return { status: "done", detail: `${loaded.name} already in sight, ${creatureWhere(start, loaded)}: ${await creatureTail(context, loaded, drop)}`, explored: reachedOutcome(step, exploreTarget(creatures, block, biome)) };
   }
-  // The creatures' whereabouts are read once: a kept sighting not told yet is answered without a walk (spec D5), else the read leads a refusal.
+  // The creatures' whereabouts are read once: kept sightings of creatures not told yet are answered without a walk (spec D5, D2), else the read leads a refusal.
   const whereabouts = creatures.size === 0 ? {} : await readWhereabouts(context, creatures);
-  const told = await toldPlaceAnswer(context.runtime, start, whereabouts, context.toldPlaces);
+  const told = await toldPlaceAnswer(context.runtime, start, whereabouts, context.toldPlaces, creatures);
   if (told !== null) return told;
   // A biome within reach needs no walk; a farther one is named in a refusal made before any leg (spec D6).
   const biomeAhead = biome === undefined ? null : await nearestBiomeAt(context, biome, start);

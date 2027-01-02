@@ -510,12 +510,18 @@ for (const rate of [20, 10]) for (const stop of APPROACH_STOPS) {
     await using _dragon = attachDragonReflex(bot, driver, controller);
     await using _air = attachBreathReflex(bot, driver);
     const pool = [64, 65].flatMap(y => [0, 1, 2].map(z => new Vec3(10, y, z)));
+    // A roof over the bot's own cell (rising gives no air under it) and walls on the strip's open sides, over the void:
+    // the way to air is along the strip.
+    const poolShell = [new Vec3(10, 66, 0), ...pool.flatMap(cell => [cell.offset(-1, 0, 0), cell.offset(1, 0, 0)])];
+    // Kept and asserted after the call: an assert thrown in a physics tick leaves the fake clock stopped, so the test
+    // would hang at its disposal. The reflex's claim is read from the body's owner: a claim still waiting for the walk's
+    // release already shows as the active action while the walk steers.
+    const reflexBody: { navigating: boolean; usingHeldItem: boolean }[] = [];
     const onPhysics = () => {
       runner.observePhysicsTick();
-      if (runner.status().activeAction?.action !== "breath_reflex" || !bot.getControlState("jump")) return;
-      assert.equal(runtime.active, false);
-      assert.equal(bot.usingHeldItem, false);
-      if (++airControlTicks === 2) for (const cell of pool) world.setCell(cell, "air");
+      if (runner.ownership().current !== "breath_reflex" || !bot.getControlState("jump")) return;
+      reflexBody.push({ navigating: runtime.active, usingHeldItem: bot.usingHeldItem });
+      if (++airControlTicks === 2) for (const cell of [...pool, ...poolShell]) world.setCell(cell, "air");
     };
     using cleanup = new DisposableStack();
     bot.on("physicsTick", onPhysics);
@@ -538,6 +544,7 @@ for (const rate of [20, 10]) for (const stop of APPROACH_STOPS) {
       if (stop === "air reflex") queueMicrotask(() => {
         assert.equal(combat.activeEngagement()?.kind, "end");
         for (const cell of pool) world.setCell(cell, "water");
+        for (const cell of poolShell) world.setCell(cell, "stone");
         breath.setAirSupply(110);
       });
     }));
@@ -571,6 +578,8 @@ for (const rate of [20, 10]) for (const stop of APPROACH_STOPS) {
     }
     assert.equal(attempts, stop === "air reflex" ? 2 : 1);
     assert.equal(airControlTicks >= 2, stop === "air reflex");
+    assert.deepEqual(reflexBody.filter(tick => tick.navigating || tick.usingHeldItem), [],
+      "the reflex's body is neither walking nor drawing");
     assert.equal(recoveries, stop === "footing" ? 1 : 0);
     assert.equal(localStop, targetLost || stop === "footing" || stop === "dragon breath");
     if (stop === "opening") assert.equal(routes, 0, "cancelled opening work never hands a goal to navigation");

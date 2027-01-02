@@ -36,6 +36,11 @@ export interface Danger {
   /** The record's observed time, ISO. */
   readonly at: string;
   readonly died: boolean;
+  /**
+   * Horizontal blocks within which the record speaks for a place: DEATH_PLACE_RADIUS for a death; for a hurt the larger of
+   * that and the farthest attacker's distance, so a hurt from 30 blocks warns a place 25 blocks from its nearest attacker.
+   */
+  readonly reach: number;
   /** A death: the hostile groups of its place. A hurt: the attackers, by name. */
   readonly threats: readonly DangerThreat[];
 }
@@ -96,6 +101,7 @@ function deathDanger(at: string, payload: unknown): Danger | null {
     position: death.data.position,
     at,
     died: true,
+    reach: DEATH_PLACE_RADIUS,
     threats: hostiles.map(({ name, count }) => ({ name, count })),
   };
 }
@@ -111,7 +117,15 @@ function hurtDanger(at: string, payload: unknown): Danger | null {
   const attackers = observed.length > 0 ? observed : [nearestFirst(threats)].filter((contact): contact is Contact => contact !== undefined);
   const nearest = nearestFirst(attackers);
   if (nearest === undefined) return null;
-  return { dimension: null, position: nearest.position, at, died: false, threats: groupByName(attackers.map((contact) => contact.name)) };
+  const farthest = Math.max(...attackers.map((contact) => contact.distance));
+  return {
+    dimension: null,
+    position: nearest.position,
+    at,
+    died: false,
+    reach: Math.max(DEATH_PLACE_RADIUS, farthest),
+    threats: groupByName(attackers.map((contact) => contact.name)),
+  };
 }
 
 /** The dangers the rows of `dangerQuery` read as, newest first; a row the parser cannot read is skipped. */
@@ -175,7 +189,7 @@ export function dangerQuery(username: string): string {
 function withinReach(danger: Danger, place: { readonly x: number; readonly z: number }): boolean {
   const dx = danger.position.x - place.x;
   const dz = danger.position.z - place.z;
-  return dx * dx + dz * dz <= DEATH_PLACE_RADIUS * DEATH_PLACE_RADIUS;
+  return dx * dx + dz * dz <= danger.reach * danger.reach;
 }
 
 function minutesAgo(danger: Danger, nowMs: number): number {
@@ -203,20 +217,26 @@ function hurtWords(danger: Danger, minutes: number): string {
 }
 
 /**
- * The clause a place's text adds, or "" when no record is in reach: a record matches when it is within
- * DEATH_PLACE_RADIUS horizontally and in the same dimension (a hurt matches any). The newest record speaks; a death
- * speaks instead of a hurt of its own minute.
+ * The record that speaks for a place, or undefined when none is in reach: a record matches when the place lies within its
+ * reach horizontally and in the same dimension (a hurt matches any). The newest record speaks; a death speaks instead of
+ * a hurt of its own minute.
  */
-export function dangerClause(dangers: readonly Danger[], place: { readonly x: number; readonly z: number }, dimension: string, nowMs: number): string {
+export function dangerAt(dangers: readonly Danger[], place: { readonly x: number; readonly z: number }, dimension: string, nowMs: number): Danger | undefined {
   const matches = dangers
     .filter((danger) => withinReach(danger, place) && (danger.dimension === null || sameDimension(danger.dimension, dimension)))
     .sort((left, right) => (left.at < right.at ? 1 : left.at > right.at ? -1 : 0));
   const newest = matches[0];
-  if (newest === undefined) return "";
+  if (newest === undefined || newest.died) return newest;
   const minutes = minutesAgo(newest, nowMs);
-  const death = newest.died ? newest : matches.find((danger) => danger.died && minutesAgo(danger, nowMs) === minutes);
-  if (death !== undefined) return deathWords(death, minutesAgo(death, nowMs));
-  return hurtWords(newest, minutes);
+  return matches.find((danger) => danger.died && minutesAgo(danger, nowMs) === minutes) ?? newest;
+}
+
+/** The clause a place's text adds, or "" when no record is in reach (the words of {@link dangerAt}'s record). */
+export function dangerClause(dangers: readonly Danger[], place: { readonly x: number; readonly z: number }, dimension: string, nowMs: number): string {
+  const danger = dangerAt(dangers, place, dimension, nowMs);
+  if (danger === undefined) return "";
+  if (danger.died) return deathWords(danger, minutesAgo(danger, nowMs));
+  return hurtWords(danger, minutesAgo(danger, nowMs));
 }
 
 /**

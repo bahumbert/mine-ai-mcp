@@ -3,14 +3,14 @@ import type { Bot } from "mineflayer";
 import type { NavigationResult } from "../../navigation/index.js";
 import { buildingBlockFacts } from "../../session/pinned-escape.js";
 import type { NavigateResult, NavigationEvidence } from "./contract.js";
-import { describeEscape, describeHeldDrop } from "./describe-escape.js";
+import { describeBesideLava, describeEscape, describeHeldDrop } from "./describe-escape.js";
 
 /** Copy what the route reports into the action's evidence; a held drop is named with the block carried, the bot's feet and the number sent. */
 export function noteRouteEvidence(evidence: NavigationEvidence, route: NavigationResult, bot: Bot, sentDamage?: number): void {
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
   if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   if (route.status === "stopped" && route.heldDrop) {
-    const { blocks, damage, health, criticalHealth, takeable } = route.heldDrop;
+    const { blocks, damage, health, criticalHealth, takeable, risk, landing, stepDown, orLava, goFirst, goByLanding } = route.heldDrop;
     const { x, y, z } = bot.entity.position;
     evidence.heldDrop = {
       blocks,
@@ -21,6 +21,11 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
       carried: buildingBlockFacts(bot),
       at: { x, y, z },
       ...(sentDamage !== undefined && { acceptedDamage: sentDamage }),
+      ...(goByLanding && { goByLanding: { x: goByLanding.x, y: goByLanding.y, z: goByLanding.z } }),
+      ...(risk && { risk: {
+        kind: risk, landing: { x: landing.x, y: landing.y, z: landing.z }, ...(route.held && { held: true as const }),
+        ...(stepDown !== undefined && { stepDown }), ...(orLava && { orLava }), ...(goFirst && { goFirst }),
+      } }),
     };
   }
   if (route.status === "completed" && route.openDoorways) evidence.openDoorways = route.openDoorways;
@@ -39,9 +44,9 @@ export function dropPassedHeldDrop(result: NavigateResult, bot: Bot): NavigateRe
   return stillThere && result.status !== "succeeded" ? result : { ...result, navigation };
 }
 
-/** The drop named to the model: once the call took a drop, the number it sent is spent, so the one left waits for a new request. */
-function leftToTake(heldDrop: NonNullable<NavigationEvidence["heldDrop"]>, taken: NavigationEvidence["hurtingDrops"]): typeof heldDrop {
-  if (!taken?.length) return heldDrop;
+/** The drop named to the model: once the call took a drop or a jump, the number it sent is spent, so the one left waits for a new request. */
+function leftToTake(heldDrop: NonNullable<NavigationEvidence["heldDrop"]>, { hurtingDrops, tookRisk }: NavigationEvidence): typeof heldDrop {
+  if (!hurtingDrops?.length && !tookRisk) return heldDrop;
   const { acceptedDamage: _spent, ...left } = heldDrop;
   return left;
 }
@@ -52,7 +57,8 @@ export function describeRouteEvidence(navigation: NavigationEvidence): string[] 
     ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length || navigation.farmlandLandings
       ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)]
       : []),
-    ...(navigation.heldDrop ? [describeHeldDrop(leftToTake(navigation.heldDrop, navigation.hurtingDrops))] : []),
+    ...(navigation.besideLava ? [describeBesideLava(navigation.besideLava)] : []),
+    ...(navigation.heldDrop ? [describeHeldDrop(leftToTake(navigation.heldDrop, navigation))] : []),
     ...(navigation.openDoorways ? [`- Left open: ${navigation.openDoorways}`] : []),
     ...(navigation.afloat ? [`- Arrived, on the water at ${Math.floor(navigation.end.x)} ${Math.floor(navigation.end.z)}: no ground to stand on there`] : []),
   ];

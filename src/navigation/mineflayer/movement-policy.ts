@@ -1,7 +1,7 @@
 import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { readCriticalHealth } from "../../survival/state/combat-policy.js";
-import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
+import { bodyAttribute, bodyFallRule, fallBudget } from "../../world/fall-damage.js";
 import { createDarkStepPrice } from "./dark-step-price.js";
 /**
  * The production movement policy: what the bot may dig, place, or step on,
@@ -15,11 +15,12 @@ import { createDarkStepPrice } from "./dark-step-price.js";
  * to save a corner.
  */
 import type { Bot } from "mineflayer";
-import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
+import { lavaSpreadsIntoBody, lavaTouchesBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
 import { farmlandStateIds } from "../../world/farmland.js";
-import { selectHarvestTool } from "./harvest-tool.js";
+import { quickestToolTicks, selectHarvestTool } from "./harvest-tool.js";
 export { selectHarvestTool };
+import { blockClass } from "./world.js";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
 import { BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy } from "../movements/policy.js";
@@ -150,6 +151,8 @@ export function createMineflayerMovementPolicy(
     priceBreak,
     confirmBreak,
     evaluateBreak,
+    quickestToolTicks: (observation) => observation.kind === "unloaded"
+      ? Number.POSITIVE_INFINITY : quickestToolTicks(bot, blockClass(bot).fromStateId(observation.stateId, 0)),
     decidePlace: (x, y, z) => {
       const inRegion = regionRefusal(x, y, z) ?? keptCellRefusal(options.scaffoldRefusedCells, x, y, z);
       if (inRegion !== null) return inRegion;
@@ -177,6 +180,7 @@ export function createMineflayerMovementPolicy(
     hurtingDropNow: () => hurtingDropSnapshot(bot), darkStepPrice: createDarkStepPrice(bot),
     ...(ownRegionEscape !== undefined && { ownRegionEscape }),
     opensOnlyIntoFlowingWater: (x: number, y: number, z: number, world: WorldView) => opensOnlyIntoFlowingWater(world, x, y, z),
+    touchesLava: (x: number, y: number, z: number, world: WorldView) => lavaTouchesBody(world, x, y, z),
     get allowDownward() {
       return readNavigationPolicy(bot).dig_straight_down;
     },
@@ -192,5 +196,6 @@ export function createMineflayerMovementPolicy(
 function hurtingDropSnapshot(bot: Bot) {
   const health = bot.health;
   const criticalHealth = readCriticalHealth(bot);
-  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot) };
+  const maxHealth = bodyAttribute(bot, "maxHealth", "generic.max_health");
+  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot), maxHealth };
 }

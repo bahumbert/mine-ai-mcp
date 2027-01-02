@@ -597,15 +597,35 @@ test("explore for a drop with its mob in sight does not walk", async () => {
 });
 
 test("a drop get_items would not take from the mob in sight names the hunt step instead", async () => {
-  for (const { item, ...source } of [
-    { item: "rotten_flesh", mob: "zombie", chance: 1, hostile: true },
-    { item: "rabbit_foot", mob: "rabbit", chance: 0.1, hostile: false },
+  // A drop that is not sure says how many kills one takes; a sure one says nothing.
+  for (const { item, kills, ...source } of [
+    { item: "rotten_flesh", mob: "zombie", chance: 1, hostile: true, kills: "" },
+    { item: "rabbit_foot", mob: "rabbit", chance: 0.1, hostile: false, kills: ", about 10 kills for 1" },
+    { item: "carrot", mob: "zombie", chance: 0.008333, hostile: true, kills: ", about 120 kills for 1" },
   ]) {
     const runtime = knowing([facts(item, { item: true })]);
     runtime.mobDrops = { [item]: [{ ...source, spawnsInDimension: true, biomes: ["plains"] }] };
     runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: source.mob, hostile: source.hostile, count: 1, distance: 12 }] };
-    assert.equal(detailOf(await exploreFor(runtime, item)), `${source.mob} already in sight, 12 blocks away: a hunt step takes ${item} from it: hunt ${source.mob} for ${item}`);
+    assert.equal(detailOf(await exploreFor(runtime, item)), `${source.mob} already in sight, 12 blocks away: a hunt step takes ${item} from it${kills}: hunt ${source.mob} for ${item}`);
   }
+  // The kills are the sighted mob's, not the first source's (get_items would hunt the cod).
+  const two = knowing([facts("cod", { item: true })]);
+  two.mobDrops = { cod: [
+    { mob: "cod", chance: 1, hostile: false, spawnsInDimension: true, biomes: ["ocean"] },
+    { mob: "polar_bear", chance: 0.75, hostile: false, spawnsInDimension: true, biomes: ["snowy_plains"] },
+  ] };
+  two.snapshot = { ...two.snapshot, mobs: [{ name: "polar_bear", hostile: false, count: 1, distance: 12 }] };
+  assert.equal(detailOf(await exploreFor(two, "cod")), "polar_bear already in sight, 12 blocks away: a hunt step takes cod from it, about 1 kill for 1: hunt polar_bear for cod");
+  // Mob sources that stop answering after explore chose its creatures: the hunt step is said without a count.
+  const dropUnread = knowing([facts("rabbit_foot", { item: true })]);
+  const sources = { rabbit_foot: [{ mob: "rabbit", chance: 0.1, hostile: false, spawnsInDimension: true, biomes: ["plains"] }] };
+  let reads = 0;
+  dropUnread.mobSources = async () => {
+    if (reads++ > 0) throw new Error("no mob sources");
+    return sources;
+  };
+  dropUnread.snapshot = { ...dropUnread.snapshot, mobs: [{ name: "rabbit", hostile: false, count: 1, distance: 12 }] };
+  assert.equal(detailOf(await exploreFor(dropUnread, "rabbit_foot")), "rabbit already in sight, 12 blocks away: a hunt step takes rabbit_foot from it: hunt rabbit for rabbit_foot");
   // How get_items would get it cannot be read: the hunt step is true whatever the answer.
   const unread = knowing([facts("porkchop", { item: true })]);
   unread.mobDrops = porkchopSources();

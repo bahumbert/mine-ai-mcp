@@ -58,16 +58,16 @@ export function refusePart(runtime: FakeRuntime, nth: number): void {
 
 /** A bot whose small home stands at {@link DOOR}, carrying dirt again. */
 export async function builtHome(): Promise<{ readonly runtime: FakeRuntime; readonly context: SkillContext }> {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   const { context } = agent(runtime);
   assert.equal((await runStep(STEP, context)).status, "done");
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 25 }] };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 26 }] };
   return { runtime, context };
 }
 
 /** A home left with walls standing after a refused part. */
 export async function partlyBuilt(): Promise<{ readonly runtime: FakeRuntime; readonly context: SkillContext }> {
-  const runtime = site([{ name: "dirt", count: 25 }]);
+  const runtime = site([{ name: "dirt", count: 26 }]);
   refusePart(runtime, 3);
   const { context } = agent(runtime);
   assert.equal((await runStep(STEP, context)).status, "failed");

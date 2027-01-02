@@ -70,6 +70,29 @@ export function lavaSpreadsIntoBody(world: Pick<WorldView, "blockAt">, x: number
   return false;
 }
 
+const SIDE_NEIGHBOURS: readonly (readonly [number, number])[] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
+/**
+ * Does standing at the feet cell (x, y, z), with its head cell over it, touch lava at rest (spec "Touches lava")? The feet cell
+ * holds no water; lava of any level stands orthogonally beside the feet or the head cell; or lava stands one cell below a side
+ * cell of the feet row that is open, the cell the body can slide into. A diagonal cell does not count, nor lava under a solid
+ * side cell. A cell not loaded is not known: it never counts.
+ */
+export function lavaTouchesBody(world: Pick<WorldView, "blockAt">, x: number, y: number, z: number): boolean {
+  const feet = world.blockAt(x, y, z);
+  if (feet.kind !== "loaded" || feet.traits.liquid === "water") return false;
+  const lavaAt = (cx: number, cy: number, cz: number): boolean => {
+    const cell = world.blockAt(cx, cy, cz);
+    return cell.kind === "loaded" && cell.traits.liquid === "lava";
+  };
+  for (const [dx, dz] of SIDE_NEIGHBOURS) {
+    if (lavaAt(x + dx, y, z + dz) || lavaAt(x + dx, y + 1, z + dz)) return true;
+    const side = world.blockAt(x + dx, y, z + dz);
+    if (side.kind === "loaded" && side.collisionShapes.length === 0 && lavaAt(x + dx, y - 1, z + dz)) return true;
+  }
+  return false;
+}
+
 /** Could an adjacent lava cell spread into the body's currently dry cells on its next update? */
 export function advancingLavaAt(bot: Bot, position = bot.entity.position, source?: Vec3): boolean {
   const radius = (bot.entity.width ?? 0.6) / 2;

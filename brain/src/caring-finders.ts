@@ -160,12 +160,20 @@ function hasMelee({ combat, inventory }: BotSnapshot): boolean {
   return combat ? combat.melee !== null : WEAPON_FAMILIES.some((family) => carriesFamily(inventory, family));
 }
 
+/** Gear names for a hint, a crafting table noted on each that needs one. */
+function gearList(items: readonly { readonly item: string; readonly table: boolean }[]): string {
+  return items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
+}
+
+/** The word a `craft_item` hint uses for the pieces it names: one piece is `it`; two or more share one material, so the step makes `one` of them. */
+const makesWord = (items: readonly unknown[]): string => (items.length === 1 ? "it" : "one");
+
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
   if (prefersRanged || hasMelee(snapshot)) return [];
   const { combat } = snapshot;
   const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
-  return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.noWeapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
+  return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.noWeapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; craft_item makes a sword or an axe from what you carry, get_items fetches what is short${bow}` }];
 };
 
 /** Whether a ranged stance (`preferred`) needs its supplies now: the snapshot has combat and the bow is missing or has fewer than ARROWS_LOW arrows. */
@@ -181,8 +189,9 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
   const arrows = snapshot.combat.arrows ?? 0;
   const ingredients = sources?.arrow?.ingredients.length ? ` from ${sources.arrow.ingredients.join(", ")}` : "";
   const drops = sources?.arrow?.droppedBy.length ? `, or dropped by ${sources.arrow.droppedBy.join(", ")}` : "";
-  const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";
-  const bowItem = sources?.bow ? `; get_items ${sources.bow.item}${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
+  // The sources do not say whether the bag holds the materials: both steps are named, in the form of the weapon hint (Task 5b).
+  const arrowItem = sources?.arrow ? `craft_item makes ${sources.arrow.item} from what you carry, get_items fetches what is short${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";
+  const bowItem = sources?.bow ? `; craft_item makes ${sources.bow.item} from what you carry, get_items fetches what is short${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
   const text = bow === null ? `no bow: your stance prefers ranged${bowItem}; arrows (you carry ${arrows})${ingredients}${drops}` : `your ${bow} has ${arrows} arrows; ${arrowItem}${drops}`;
   const bowless = nightDanger(snapshot) ? URGENCY.rangedNight : hasMelee(snapshot) ? URGENCY.bowBesideBlade : URGENCY.noWeapon;
   return [{ kind: "ranged", urgency: bow === null ? bowless : URGENCY.lowArrows, basic: bow === null, text }];
@@ -192,7 +201,7 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
 const tools: CaringFinder = ({ snapshot, ownHome }) => {
   if (!ownHome) return [];
   const missing = FIRST_TOOL_FAMILIES.filter((family) => !carriesFamily(snapshot.inventory, family));
-  return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; get_items makes them` }] : [];
+  return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; craft_item makes a missing tool from what you carry, get_items fetches what is short` }] : [];
 };
 
 /** What carried raw food cooks into, and when the hunger reflex eats it raw (the survival policy's rule); no words when none is carried. */
@@ -247,14 +256,16 @@ const gearCraftable: CaringFinder = (facts) => {
   const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
   const piece = smeltedPiece(facts.snapshot);
   if (!items.length && piece === null) return [];
-  const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
+  const list = gearList(items);
   const beforeHome = craftsArmour(facts.snapshot) ? CARING_SHOW_AT : URGENCY.upgradeBeforeHome;
   const urgency = !facts.ownHome ? beforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
-  if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
-  const smelted = `your ${piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ")} are smelted: ${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
+  if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; craft_item makes ${makesWord(items)}` }];
+  const carried = piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ");
+  const made = `${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
+  const smelted = `your ${carried} are smelted: ${made}`;
   const text = items.length === 0
     ? `you can craft better gear once ${smelted}; get_items smelts and makes it`
-    : `you can craft better gear from what you carry: ${list}, or once ${smelted}; get_items makes them`;
+    : `you can craft better gear from what you carry: ${list}; craft_item makes ${makesWord(items)}. get_items smelts ${carried} for ${made}`;
   return [{ kind: "gear_craftable", urgency, basic: false, text }];
 };
 
@@ -298,7 +309,7 @@ const home: CaringFinder = (facts) => {
 /** How a small home gets a part: hung from what the bot carries, else fetched first. */
 function partStep({ snapshot }: CaringFacts, item: string, home: SmallHomeFacts): string {
   const step = starterStep(home.template, home.at);
-  return carriedCount(home.free ?? snapshot.inventory, item) > 0 ? `you carry ${item}, hang it with ${step}` : `get_items ${item}, then ${step}`;
+  return carriedCount(home.free ?? snapshot.inventory, item) > 0 ? `you carry ${item}, hang it with ${step}` : `craft_item makes one ${item} from what you carry, get_items fetches what is short, then ${step}`;
 }
 
 /**
@@ -345,7 +356,7 @@ const homeBed: CaringFinder = (facts) => {
   const old = facts.oldBed;
   if (!old) return [];
   const sleep = '{"skill":"sleep","home":true}';
-  const fetch = old.item === null ? "get a bed of any colour with get_items" : JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] });
+  const fetch = old.item === null ? "get a bed of any colour with craft_item from what you carry, or get_items for what is short" : `craft_item makes one ${old.item} from what you carry, get_items fetches what is short (${JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] })})`;
   const step = old.carried ? `you carry a bed, ${sleep}` : `${fetch}, then ${sleep}`;
   return [{ kind: "home_bed", urgency: URGENCY.homeBed, basic: false, text: `your bed is still in your small home at ${old.at.x} ${old.at.y} ${old.at.z}, so you still respawn there: ${step}` }];
 };
@@ -374,7 +385,7 @@ const bed: CaringFinder = (facts) => {
 
 /** The chest need's craft words: what it takes from what is carried, the materials it lacks, or that no way is known now. */
 function chestCraftWords(item: string, craft: CraftOffer): string {
-  if (craft.status === "ready") return `get_items ${item} makes one from what you carry`;
+  if (craft.status === "ready") return `craft_item makes one ${item} from what you carry, get_items fetches what is short`;
   if (craft.status === "missing_materials" && craft.missing.length > 0) return `one ${item} takes ${craft.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`;
   return "you cannot make one now";
 }
@@ -432,7 +443,8 @@ const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const tierText = upgrade.tier === "lags" ? `your ${upgrade.item} lags your other tools: ${next} would be better`
     : upgrade.tier === "same" && upgrade.harvestGain > 0 ? `your tools share a tier: ${next} harvests ${upgrade.harvestGain} more kinds of blocks than your ${upgrade.item}`
     : `${next} would improve your ${upgrade.item}`;
-  const ready = readyNow ? `; ready from what you carry: get_items ${upgrade.next} makes it${upgrade.table === true ? " (needs a crafting table)" : ""}` : "";
+  // `ready` does not count the table: with a table needed and none carried or near, the step makes the table first, from spare wood, or fetches it.
+  const ready = readyNow ? `; ready from what you carry: craft_item ${upgrade.next} makes it${upgrade.table === true ? " (needs a crafting table: with none near and no spare wood, get_items crafting_table first)" : ""}` : "";
   const missing = !readyNow && upgrade.missing?.length ? `; missing: ${upgrade.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}` : "";
   const urgency = ownHome ? URGENCY.toolUpgrade : URGENCY.toolUpgradeBeforeHome;
   return [{ kind: "tool_upgrade", urgency, basic: false, item: upgrade.next, text: `${tierText}${ready}${missing}` }];

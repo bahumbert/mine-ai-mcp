@@ -6,8 +6,9 @@
  * (Mine Labs 2026-10-23): accepted at night or under a dark sky, refused with an action-bar message by day or with a monster
  * near, the sleeper's pose and bed in her metadata, the bed shown occupied, and the night skipped once every player has slept
  * 100 ticks, which wakes her at the dawn (never, with the `playersSleepingPercentage` gamerule above 100: `fake-server.ts`). The wake at the window's end
- * also sends a `position` (`bed-wake-position`, `bed-wake-position-pocket`); the night skip and `bot.wake()` send none: unmeasured. Not measured (the contract driver runs one bot): the other players' sleep, which
- * the server reads from their metadata here; a bed another player sleeps in. Day uses are measured by `bed-day-respawn`
+ * also sends a `position` (`bed-wake-position`, `bed-wake-position-pocket`); the night skip and `bot.wake()` send none: unmeasured. Another player's
+ * bed: the count line `sleep.players_sleeping` it makes for the bot is measured (`sleep-status-line`, `seatOtherPlayer`); the seat, the refusals and the
+ * wake of another player are unmeasured (the server reads her metadata here). Day uses are measured by `bed-day-respawn`
  * (2026-12-05, 20/10 tps): a changed spawn sends `block.minecraft.set_spawn` before the daytime refusal, a repeated use
  * only the refusal, an out-of-reach use nothing, and solid blocks above both halves the obstruction refusal. Other obstruction shapes are unmeasured.
  */
@@ -69,6 +70,7 @@ const MESSAGE_NOT_SAFE = "block.minecraft.bed.not_safe";
 const MESSAGE_OCCUPIED = "block.minecraft.bed.occupied";
 const MESSAGE_SET_SPAWN = "block.minecraft.set_spawn";
 const MESSAGE_OBSTRUCTED = "block.minecraft.bed.obstructed";
+const MESSAGE_SLEEP_COUNT = "sleep.players_sleeping";
 const HOSTILE_KIND = "Hostile mobs";
 
 /** A player the test names: Mineflayer's `Player` fields, and whether it sleeps (its entity then carries the pose, unmeasured). */
@@ -123,13 +125,58 @@ export function playersOf(
 }
 
 /** `chat.js:134-143`: every line emits message/messagestr, only an action-bar line emits actionBar. */
-function hearBedMessage(bot: FakeBot, key: string, position: "game_info" | "system" = ACTION_BAR): void {
-  const message = chatMessagesOf(bot.registry).fromNotch(JSON.stringify({ translate: key }));
+function hearBedMessage(bot: Bot, key: string, position: "game_info" | "system" = ACTION_BAR, args: readonly string[] = []): void {
+  const message = chatMessagesOf(bot.registry).fromNotch(JSON.stringify(args.length > 0 ? { translate: key, with: args } : { translate: key }));
   // The library files the message as its chat class; the typings name it by another path.
   const line = message as never;
   bot.emit("message", line, position);
   bot.emit("messagestr", message.toString(), position, line);
   if (position === ACTION_BAR) bot.emit("actionBar", line);
+}
+
+/**
+ * Any action-bar line with its translation key and arguments, as the server sends it (`chat.js`): for the tests of what a client reads from it.
+ */
+export function hearActionBarLine(bot: Bot, key: string, args: readonly string[]): void {
+  hearBedMessage(bot, key, ACTION_BAR, args);
+}
+
+/**
+ * The action-bar line `sleep.players_sleeping` the server sends while players lie in beds: `sleeping` of `needed` ("{0}/{1}
+ * players sleeping"). Measured by contract check `sleep-status-line` (Mine Labs 1.21.4, 20 and 10 tps): an awake bot hears
+ * `1, 2` when a second player lies in a night bed with two players online; a lone bot in bed hears no such line. Its only
+ * caller is `seatOtherPlayer`.
+ */
+export function hearSleepCount(bot: Bot, sleeping: number, needed: number): void {
+  hearActionBarLine(bot, MESSAGE_SLEEP_COUNT, [String(sleeping), String(needed)]);
+}
+
+/** The game's gamemode number for survival (`GAMEMODE_NUMBER` in `fake-bot-other-players.ts`). */
+const SURVIVAL_GAMEMODE = 0;
+
+/**
+ * Another player lies down in the bed of `cell` (`FakeOtherPlayer.sleepInBed`, the server's answer as measured by `sleep-status-line`):
+ * her entity takes the sleeping pose and the bed's head, both halves are marked taken, and the bot hears `1/2` (the sleepers over the
+ * players needed). Measured with one other survival player online, the bot awake, the sleeping percentage at its game value: any other
+ * player count, a spectator, or a raised percentage throws, as unmeasured. Refused, and nothing sent, when the bed is taken or it is day
+ * (the refusals of another player are unmeasured).
+ */
+export function seatOtherPlayer(bot: FakeBot, world: FakeWorld, server: FakeServer, entity: Entity, cell: Vec3): void {
+  const clicked = world.blockAt(cell);
+  if (clicked === null || !bot.isABed(clicked)) return;
+  const metadata = bot.parseBedMetadata(clicked as unknown as Block);
+  if (metadata.occupied || !server.skyAllowsSleep) return;
+  const others = Object.values(bot.players).filter((player) => player.username !== bot.username);
+  if (others.length !== 1 || others[0]!.gamemode !== SURVIVAL_GAMEMODE || server.playersSleepingPercentage > GAME_SLEEPING_PERCENTAGE) {
+    throw new Error("seatOtherPlayer: unmeasured: the sleep count is measured with one other survival player and the game's sleeping percentage");
+  }
+  const head = metadata.part ? clicked.position : clicked.position.plus(metadata.headOffset);
+  const foot = head.minus(metadata.headOffset);
+  hearPlayerMetadata(bot, entity, POSE_SLEEPING, head);
+  setOccupied(world, head, true);
+  setOccupied(world, foot, true);
+  const sleeping = [bot.entity, others[0]!.entity].filter((seen) => sleepsOnServer(bot, seen)).length;
+  hearSleepCount(bot, sleeping, 2);
 }
 
 /** Day-use answers measured by `bed-day-respawn`; the reach edges and partial obstruction shapes remain unmeasured. */

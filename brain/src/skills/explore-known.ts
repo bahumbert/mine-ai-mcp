@@ -1,5 +1,5 @@
 // What an explore tells instead of walking on: a kept sighting of the creatures it looks for, told before the walk (spec 2026-12-16-l6-explore-enough D5), and animals in sight that give what the bot lacks, told at a leg's end (D6).
-import { describePlaces, surfaceFirst } from "#src/world/sighting-words.js";
+import { describePlaces, surfaceFirst, type SightingPlace } from "#src/world/sighting-words.js";
 import { animalMobs, freeAnimals } from "../animals-nearby.ts";
 import { lostToolDetail, type lostTools } from "../gathering/gather-action.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
@@ -8,28 +8,35 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { creatureWhere } from "./explore-report.ts";
 import { boatNoteTo } from "./explore-ways.ts";
 
-/** The first kept place of these creatures not in `told` (surface places first, then nearest, `surfaceFirst`), with the key that marks it told (`<mob>:<x>:<z>`); null when there is none. A species loaded in the world has no place to go to. */
-function firstUntold(read: Readonly<Record<string, MobWhereabouts>>, told: ReadonlySet<string>) {
-  const places = Object.values(read)
+/** The kept places of the species not loaded in the world, each with its mob: surface places first, then the nearest (`surfaceFirst`). A species loaded in the world has no place to go to. */
+function keptPlaces(read: Readonly<Record<string, MobWhereabouts>>): { mob: string; place: SightingPlace }[] {
+  return Object.values(read)
     .filter((source) => (source.loaded ?? 0) === 0)
-    .flatMap((source) => (source.sightings ?? []).map((place) => ({ mob: source.mob, place, key: `${source.mob}:${place.x}:${place.z}` })));
-  return places.filter(({ key }) => !told.has(key)).sort((a, b) => surfaceFirst(a.place, b.place))[0] ?? null;
+    .flatMap((source) => (source.sightings ?? []).map((place) => ({ mob: source.mob, place })))
+    .sort((a, b) => surfaceFirst(a.place, b.place));
 }
 
 /**
- * The answer of an explore that tells a kept place instead of walking: where, how long ago and how far, `go_to` there, and
- * that the same explore sent again walks (D5). The place is marked in `told`, so it is told once per objective; a way from
- * `from` that is mostly deep water names the boat it needs after the go_to (`boatNoteTo`). Null when the context keeps no
- * told places, no place is kept, or every one was told: the explore walks.
+ * The answer of an explore that tells the kept places of the creatures it looks for instead of walking (spec D5, D2): one
+ * place in its own wording, `go_to` there, and that the same explore sent again walks; several, `go_to` the first and every
+ * place after `known places:`, each with the boat note its way needs (`boatNoteTo`) right after it. All the creatures are
+ * marked in `told`, so the same explore sent again walks, and a herd seen later does not refuse it again. Null when the
+ * context keeps no told set, every creature is told already, or no place is kept: the explore walks.
  */
-export async function toldPlaceAnswer(runtime: BotRuntime, from: Position, read: Readonly<Record<string, MobWhereabouts>>, told: Set<string> | undefined): Promise<SkillResult | null> {
-  if (told === undefined) return null;
-  const next = firstUntold(read, told);
-  if (next === null) return null;
-  told.add(next.key);
-  const { mob, place } = next;
-  const boat = await boatNoteTo(runtime, from, place);
-  return { status: "done", told: true, detail: `not walked: ${describePlaces(mob, [place], { lead: false })}: go_to ${place.x} ${place.z}${boat} first; this explore sent again walks its own way` };
+export async function toldPlaceAnswer(runtime: BotRuntime, from: Position, read: Readonly<Record<string, MobWhereabouts>>, told: Set<string> | undefined, creatures: ReadonlySet<string>): Promise<SkillResult | null> {
+  if (told === undefined || [...creatures].every((name) => told.has(name))) return null;
+  const places = keptPlaces(read);
+  if (places.length === 0) return null;
+  for (const name of creatures) told.add(name);
+  const named = await Promise.all(places.map(async ({ mob, place }) => ({ mob, place, boat: await boatNoteTo(runtime, from, place) })));
+  const [first] = named;
+  if (first === undefined) return null;
+  if (named.length === 1) {
+    const { mob, place, boat } = first;
+    return { status: "done", told: true, detail: `not walked: ${describePlaces(mob, [place], { lead: false })}: go_to ${place.x} ${place.z}${boat} first; this explore sent again walks its own way` };
+  }
+  const known = named.map(({ mob, place, boat }) => `${describePlaces(mob, [place], { lead: false })}${boat}`).join("; ");
+  return { status: "done", told: true, detail: `not walked: go_to ${first.place.x} ${first.place.z} first, or this explore sent again walks its own way; known places: ${known}` };
 }
 
 /** The animal species of these mobs, as an explore of this objective offers them: the game's animal category and not hostile (`animalMobs`). */

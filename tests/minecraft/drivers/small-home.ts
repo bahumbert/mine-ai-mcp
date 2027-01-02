@@ -5,7 +5,8 @@
 // rows door -4..+10, read from the bot's own data (the claim check of `signs.ts` leaves the bot's own claims out). Each witness says
 // what it read; the run also reports each phase's server ticks (read from the world age, which the client gets every 20 ticks) and
 // whether the carried sign left the inventory before or after its block showed. The two build calls and B, C, D are in
-// `home-scene.ts`; a scene with a `night` param builds the walls and roof only and runs that night (`home-night.ts`).
+// `home-scene.ts`; a scene with a `night` param builds the walls and roof only and runs that night (`home-night.ts`). A scene with
+// `old_door` builds and hangs the home, then opens the cell over its door and has it closed again (`home-old-door.ts`).
 import { tmpdir } from "node:os";
 import type { ClientCompletion } from "mine-labs/client";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { reportBuildProgress } from "./build-progress.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
 import { answerSpentScript } from "../bedtime/scripted-scene.ts";
 import { NIGHT_MODES, runNightMode, type NightMode } from "./home-night.ts";
+import { closeOldRoof } from "./home-old-door.ts";
 import {
   buildShell, cellText, hangDoorAndSign, hangDoorThenSign, homeOf, homeParams, phaseSpans, plotBox, pollClaim, startListening, walkAway,
   type Bot, type Cell, type ClaimRead, type Home, type Scene,
@@ -73,11 +75,25 @@ async function runNight(scene: Scene, bot: Bot, home: Home, mode: NightMode, fou
   found.push(`server ticks: ${spans.join(", ")}`);
 }
 
+/** The old home's scene: the home built and hung as in the home scene, then the cell over its door opened and closed again. */
+async function runOldDoor(scene: Scene, bot: Bot, home: Home, found: string[], signal: AbortSignal): Promise<void> {
+  const { spans, span } = phaseSpans(bot);
+  await startListening(scene, bot, signal);
+  span("listen");
+  await buildShell(scene, bot, home, found, signal);
+  span("first build");
+  await hangDoorAndSign(scene, bot, home, found, signal);
+  span("second build");
+  await closeOldRoof(scene, bot, home, found, signal);
+  span("roof closed and walk out");
+  found.push(`server ticks: ${spans.join(", ")}`);
+}
+
 /** Runs the scene on the bare bot with the real Agent, its runtime and a scripted model. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { bot } = context;
   const signal = context.signal ?? new AbortController().signal;
-  const params = homeParams(context.arena).extend({ night: z.enum(NIGHT_MODES).optional(), sign_later: z.boolean().default(false) }).parse(context.scenario.params);
+  const params = homeParams(context.arena).extend({ night: z.enum(NIGHT_MODES).optional(), sign_later: z.boolean().default(false), old_door: z.boolean().default(false) }).parse(context.scenario.params);
   // The bot's data is in temporary storage: each run starts with no region, plot, sign or claim of an earlier one.
   const scene = await createBedtimeAgent(bot, process.env.MINE_LABS_ARTIFACTS_DIR ?? tmpdir(), signal, {}, { quitBot: false });
   const spent = answerSpentScript(scene.action);
@@ -87,8 +103,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const home = homeOf(params.template, params.door, params.facing);
     // The house is laid from one cell: without its blocks the trial's stall rule reads that as standing still.
     stopProgress = reportBuildProgress(bot, home.plan, (reason) => context.progress(reason));
-    if (params.night === undefined) await runHome(scene, bot, home, params.sign_later, found, signal);
-    else await runNight(scene, bot, home, params.night, found, signal);
+    if (params.night !== undefined) await runNight(scene, bot, home, params.night, found, signal);
+    else if (params.old_door) await runOldDoor(scene, bot, home, found, signal);
+    else await runHome(scene, bot, home, params.sign_later, found, signal);
     const detail = `${found.join("; ")}; extra replies ${spent.extra()}`;
     context.log?.(detail);
     return { status: "succeeded", detail };

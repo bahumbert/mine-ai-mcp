@@ -263,6 +263,8 @@ export interface StepRecord {
   readonly detail: string;
   /** The step answered instead of acting (`SkillResult` `told`): no rule counts it as done. */
   readonly told?: true;
+  /** The danger warning held the step (`danger-hold.ts`): nothing ran, so an order's end reads past it. */
+  readonly held?: true;
   /** The step is done part way (`SkillResult` `partly`: the action answered `partial`): done, shown as part done, and a stalled repeat of it fails. */
   readonly partly?: true;
   /** The whole bill of a refused build or improve (and its sign): a build is called ready only when all of it is carried. */
@@ -308,18 +310,24 @@ export interface EarlierFailure {
   readonly minutesAgo: number;
   /**
    * How many times it failed in the last {@link FAILED_STEP_MINUTES} minutes in the current bed window (by day or at
-   * bedtime; a failure with an unknown window counts in both). The latest is the one shown.
+   * bedtime; a failure with an unknown window, or by a death, counts in both). The latest is the one shown.
    */
   readonly count: number;
   /**
    * The inventory or the position differs from the state after its last failure, or the bed window differs from the
-   * window of its last failure: a refused step is then allowed again.
+   * window of its last failure: a refused step is then allowed again. When `strict`, only a new kind of item does.
    */
   readonly changed: boolean;
+  /** The failures of those that were deaths, when any was (spec p5-orders D1). */
+  readonly deaths?: { readonly count: number; readonly causes: readonly { readonly cause: string | null; readonly count: number }[]; readonly position: Position };
+  /** The step names its place and two or more of the failures were deaths: neither a move nor the bed window lifts it. */
+  readonly strict?: true;
 }
 
 export interface WorkInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
+  /** The mobs waiting at the way out of the hole she is in (`agent/way-out.ts`); undefined: none, or no hole. */
+  readonly wayOut?: string | undefined;
   readonly made?: MadeSoFar | null;
   /** What each animal in sight gives that the bot lacks, by animal (an own objective's only; `animal-uses.ts`); empty or absent: nothing, the animals line and the rules are today's. */
   readonly animalUses?: Readonly<Record<string, string>>;
@@ -470,6 +478,7 @@ export function sameWords(a: string, b: string): boolean {
 
 export interface GoalInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
+  readonly wayOut?: string | undefined;
   readonly combatStance?: CombatStanceView;
   readonly farmOffered?: boolean;
   readonly persona: Persona;

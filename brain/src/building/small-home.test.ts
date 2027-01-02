@@ -48,7 +48,7 @@ const countByName = (blocks: ReadonlyMap<string, string>): Record<string, number
   return counts;
 };
 
-test("the four starters load with the same cells, one per family; the catalogue keeps its 15 houses, each starter bills 26 blocks and 1 door", () => {
+test("the four starters load with the same cells, one per family; the catalogue keeps its 15 houses, each starter bills 27 blocks (26 cells and the ground) and 1 door", () => {
   const families = ["europe", "east-asia", "north-america", "africa"];
   const starters = families.map((family) => starterFor(family, TEMPLATES)!);
   assert.deepEqual(starters.map((starter) => starter.id), families.map((family) => `small-home-${family}`));
@@ -60,21 +60,21 @@ test("the four starters load with the same cells, one per family; the catalogue 
     const bill = planTemplate(starter, SITE).bill;
     const doors = bill.filter((material) => material.item.endsWith("_door")).reduce((sum, material) => sum + material.count, 0);
     const blocks = bill.filter((material) => !material.item.endsWith("_door")).reduce((sum, material) => sum + material.count, 0);
-    assert.equal(blocks, 26, `${starter.id} blocks`);
+    assert.equal(blocks, 27, `${starter.id} blocks`);
     assert.equal(doors, 1, `${starter.id} doors`);
   }
 });
 
 test("with no world read, every cell above the ground is filled from carried blocks, planks last", () => {
   const result = fillStarter(starterCells(), null, carriedOf({ dirt: 20, cobblestone: 10, oak_planks: 30 }), kindOf, new Set());
-  assert.deepEqual(countByName(result.blocks), { dirt: 20, cobblestone: 5 }, "dirt first, then cobblestone; the planks stay carried");
+  assert.deepEqual(countByName(result.blocks), { dirt: 20, cobblestone: 6 }, "dirt first, then cobblestone; the planks stay carried");
   assert.equal(result.short, 0);
 });
 
-test("what the fill may use: sand, leaves, a stair, an excluded item and an unknown name are no block; 15 spare cobblestone for 25 cells leave 10 short", () => {
+test("what the fill may use: sand, leaves, a stair, an excluded item and an unknown name are no block; 15 spare cobblestone for 26 cells leave 11 short", () => {
   const cases: readonly [string, Record<string, number>, { readonly short: number; readonly usable: number; readonly blocks: Record<string, number> }][] = [
-    ["sand, leaves, a stair, an excluded item and an unknown name are no block", { sand: 40, oak_leaves: 10, oak_stairs: 20, crafting_table: 5, no_such_block: 9 }, { short: 25, usable: 0, blocks: {} }],
-    ["15 spare blocks for 25 cells leave 10 short, and all 15 are usable", { cobblestone: 15 }, { short: 10, usable: 15, blocks: { cobblestone: 15 } }],
+    ["sand, leaves, a stair, an excluded item and an unknown name are no block", { sand: 40, oak_leaves: 10, oak_stairs: 20, crafting_table: 5, no_such_block: 9 }, { short: 26, usable: 0, blocks: {} }],
+    ["15 spare blocks for 26 cells leave 11 short, and all 15 are usable", { cobblestone: 15 }, { short: 11, usable: 15, blocks: { cobblestone: 15 } }],
   ];
   for (const [title, carried, expected] of cases) {
     const result = fillStarter(starterCells(), null, carriedOf(carried), kindOf, new Set(["crafting_table"]));
@@ -84,9 +84,9 @@ test("what the fill may use: sand, leaves, a stair, an excluded item and an unkn
 
 test("the fill takes the most carried first, the wood last, a tie by name", () => {
   const cases: readonly [string, Record<string, number>, Record<string, number>][] = [
-    ["the logs go last, though most carried", { oak_log: 30, dirt: 20, cobblestone: 10 }, { dirt: 20, cobblestone: 5 }],
-    ["the most carried is taken first", { cobblestone: 10, dirt: 20 }, { dirt: 20, cobblestone: 5 }],
-    ["a tie is taken by name", { netherrack: 20, dirt: 20 }, { dirt: 20, netherrack: 5 }],
+    ["the logs go last, though most carried", { oak_log: 30, dirt: 20, cobblestone: 10 }, { dirt: 20, cobblestone: 6 }],
+    ["the most carried is taken first", { cobblestone: 10, dirt: 20 }, { dirt: 20, cobblestone: 6 }],
+    ["a tie is taken by name", { netherrack: 20, dirt: 20 }, { dirt: 20, netherrack: 6 }],
   ];
   for (const [title, carried, expected] of cases) {
     assert.deepEqual(countByName(fillStarter(starterCells(), null, carriedOf(carried), kindOf, new Set()).blocks), expected, title);
@@ -94,14 +94,14 @@ test("the fill takes the most carried first, the wood last, a tie by name", () =
 });
 
 test("a block the bed's recipe takes is used after every other: no cell takes the wool while cobblestone is carried, and wool alone still builds the home", () => {
-  const carried = carriedOf({ white_wool: 30, cobblestone: 25 });
+  const carried = carriedOf({ white_wool: 30, cobblestone: 26 });
   const last = new Set(["white_wool"]);
-  assert.deepEqual(countByName(fillStarter(starterCells(), null, carried, kindOf, new Set(), last).blocks), { cobblestone: 25 }, "the wool stays carried");
+  assert.deepEqual(countByName(fillStarter(starterCells(), null, carried, kindOf, new Set(), last).blocks), { cobblestone: 26 }, "the wool stays carried");
   const woolOnly = fillStarter(starterCells(), null, carriedOf({ white_wool: 30 }), kindOf, new Set(), last);
-  assert.deepEqual(countByName(woolOnly.blocks), { white_wool: 25 }, "with only wool carried, the home is built of it");
+  assert.deepEqual(countByName(woolOnly.blocks), { white_wool: 26 }, "with only wool carried, the home is built of it");
   assert.equal(woolOnly.short, 0);
   const woodAndWool = fillStarter(starterCells(), null, carriedOf({ white_wool: 30, oak_log: 30 }), kindOf, new Set(), last);
-  assert.deepEqual(countByName(woodAndWool.blocks), { oak_log: 25 }, "the logs are used before the recipe's wool");
+  assert.deepEqual(countByName(woodAndWool.blocks), { oak_log: 26 }, "the logs are used before the recipe's wool");
 });
 
 test("a standing full block is kept and not billed, a standing leaf is replaced", () => {
@@ -113,14 +113,14 @@ test("a standing full block is kept and not billed, a standing leaf is replaced"
   assert.equal(result.blocks.get(key(firstWall!)), "netherrack", "the standing block stays");
   assert.equal(result.blocks.get(key(roofCell!)), "dirt", "the leaf is replaced from carried");
   assert.equal(result.short, 0);
-  assert.equal(countByName(result.blocks).dirt, 24, "the kept block is not billed: 25 cells, 1 kept, 24 carried");
+  assert.equal(countByName(result.blocks).dirt, 25, "the kept block is not billed: 26 cells, 1 kept, 25 carried");
 });
 
 test("a standing qualifying block under the door is kept, nothing carried goes to the ground, and the bill has no ground cobblestone", () => {
   const ground = areaKey(SITE.door.x, SITE.door.y - 1, SITE.door.z);
   const result = fillStarter(starterCells(), worldWith({ [ground]: "netherrack" }), carriedOf({ dirt: 40 }), kindOf, new Set());
   assert.equal(result.blocks.get(ground), "netherrack", "the ground keeps the standing block");
-  assert.equal(countByName(result.blocks).dirt, 25, "the 25 cells above the ground take carried dirt");
+  assert.equal(countByName(result.blocks).dirt, 26, "the 26 cells above the ground take carried dirt");
   assert.equal(result.short, 0);
   const bill = planTemplate(EUROPE, SITE, {}, {}, [], { blocks: result.blocks }).bill;
   assert.equal(bill.some((material) => material.item === "cobblestone"), false, "no cobblestone is billed for the ground");
@@ -134,10 +134,10 @@ test("the summary names the most used block of each part that differs from the p
 });
 
 test("a plan with the fill's blocks bills the carried dirt, the ground's palette cobblestone and the door, and no planks", () => {
-  const fill = fillStarter(starterCells(), null, carriedOf({ dirt: 25 }), kindOf, new Set());
+  const fill = fillStarter(starterCells(), null, carriedOf({ dirt: 26 }), kindOf, new Set());
   const bill = planTemplate(EUROPE, SITE, {}, {}, [], { blocks: fill.blocks }).bill;
   const count = (item: string) => bill.find((material) => material.item === item)?.count ?? 0;
-  assert.equal(count("dirt"), 25);
+  assert.equal(count("dirt"), 26);
   assert.equal(count("cobblestone"), 1);
   assert.equal(count("oak_door"), 1);
   assert.equal(count("oak_planks"), 0);

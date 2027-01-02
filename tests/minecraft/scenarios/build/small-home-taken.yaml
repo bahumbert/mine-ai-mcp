@@ -31,7 +31,7 @@ players:
     op: true
     pos: [0.5, -60, 0.5]
     inventory:
-      # The first item is held. The bag of the at-hand scene, with an iron pickaxe more: the 26 full blocks are 12 dirt, 8
+      # The first item is held. The bag of the at-hand scene less one dirt, with an iron pickaxe more: the 26 full blocks are 12 dirt, 8
       # cobblestone, 6 netherrack. Without the pickaxe the old code stops for a missing tool and digs nothing.
       - { item: iron_shovel, count: 1 }
       - { item: iron_hoe, count: 1 }

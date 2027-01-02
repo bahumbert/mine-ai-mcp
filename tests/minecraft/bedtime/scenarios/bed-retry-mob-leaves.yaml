@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-bed-retry-mob-leaves
+tags: [regression, exclusive]
+description: A sleep refused for a zombie by the bed is sent again once the zombie is gone, and the bot sleeps.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, bedtime/bed-retry.ts, --without-runtime]
+setup:
+  # Normal: a peaceful server removes the summoned zombie. Natural spawns stay off (the template's doMobSpawning).
+  - difficulty normal
+  - gamerule doDaylightCycle false
+  - time set 12099
+  - kill @e[type=!minecraft:player]
+geometry:
+  - fill: { block: bedrock, from: [-8, -64, -8], to: [8, -64, 8] }
+  - fill: { block: dirt, from: [-8, -63, -8], to: [8, -60, 8] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+      - { item: dirt, count: 4 }
+goal:
+  kind: all
+  timeout: 300
+  # Longest still span of a passing run: 1294 ticks at 20 tps (n=3), 976 at 10 tps (n=3), with a stand-in for the retry
+  # (2027-01-01): 2 x 1294 rounded up to 20.
+  stillTicks: 2600
+  goals:
+    - { kind: completion, who: Actor }

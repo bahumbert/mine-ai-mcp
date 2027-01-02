@@ -1,4 +1,6 @@
 // The burn a body's feet cell gives it: lava and fire blocks light it, water puts it out (`fake-bot-burn.ts` counts it).
+// A server tick in lava costs `LAVA_HIT_DAMAGE` before the burn: measured on the real 1.21.4 server by contract check `lava-touch-damage`.
+import { LAVA_HIT_DAMAGE } from "../../survival/perception/burn.js";
 import { tagsOf } from "../../world/block-tags.js";
 import type { FakeBurn } from "./fake-bot-burn.js";
 import type { FakeBot } from "./fake-bot.js";
@@ -21,11 +23,14 @@ export const BURN_AFTER_FIRE_BLOCK_TICKS = 175;
 export const FIRE_BLOCK_LIGHTS_AFTER_TICKS = 20;
 
 /** Mirror the source-cell transitions measured by water-extinguishes-burning and the contacts measured by fire-block-burn. */
-export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn): void {
+export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn, hurtLava: (amount: number) => void): void {
   let ticksInFireBlock = 0;
+  let inLavaSource = false;
   server.onTick(() => {
     const block = bot.blockAt(bot.entity.position);
     if (!block) return;
+    const wasInLavaSource = inLavaSource;
+    inLavaSource = false;
     const inFireBlock = tagsOf(block.name, bot.version).includes(FIRE_TAG);
     ticksInFireBlock = inFireBlock ? ticksInFireBlock + 1 : 0;
     if (inFireBlock) {
@@ -33,7 +38,12 @@ export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn)
       return;
     }
     if (!["lava", "water"].includes(block.name) || Number(block.getProperties().level ?? 0) !== 0) return;
-    if (block.name === "lava") burn.igniteFor(BURN_AFTER_LAVA_TICKS);
+    if (block.name === "lava") {
+      inLavaSource = true;
+      // One hit on entry: the measured contact is one tick in lava (`lava-touch-damage`). Repeat hits on a longer stay are not measured.
+      if (!wasInLavaSource) hurtLava(LAVA_HIT_DAMAGE);
+      burn.igniteFor(BURN_AFTER_LAVA_TICKS);
+    }
     else burn.extinguish();
   });
 }

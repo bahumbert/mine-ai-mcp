@@ -19,7 +19,7 @@ const BUILD_TICKS = 1440;
 const BUILD_TEXT = "build your small home here";
 /** The wall cells' block the scene fills them with. */
 const WALL_BLOCK = "cobblestone";
-/** The full blocks of the bag, and how many the bag holds at the start: the same 26 as the at-hand scene. */
+/** The full blocks of the bag, and how many the bag holds at the start: 26, one less than the at-hand scene's 27. */
 const BAG_BLOCKS: readonly string[] = ["dirt", "cobblestone", "netherrack"];
 const BAG_COUNT = 26;
 /** The words a refusal of a taken spot carries (`taken-site.ts`). */

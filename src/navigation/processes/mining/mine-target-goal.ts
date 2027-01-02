@@ -2,13 +2,18 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, cellKey } from "../../../utils/index.js";
+import { FULL_AIR_TICKS } from "../../../world/air-supply.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import { sourceInSight, USE_RAY_REACH } from "../../../world/liquid.js";
-import { excavateGoal } from "../../goals/excavate.js";
+import { excavateGoal, type StanceBreathReport } from "../../goals/excavate.js";
 import { anyGoal, exactBlockGoal, itemPickupGoal, nearGoal, occupyGoal,
   type BlockPosition, type Goal, type MovementPolicy } from "../../index.js";
+import { breathesUnderWater } from "../../mineflayer/observed-player.js";
 import { liveBlockReader, observeMineflayerBlock } from "../../mineflayer/world.js";
-import { DIG_REACH } from "../../movements/excavation.js";
+import { breathRefusalReason, columnToDig, DIG_REACH, digOutlastsBreath } from "../../movements/excavation.js";
+import type { DigContext } from "../../movements/policy.js";
+import type { WorldView } from "../../world/world.js";
+import { eyesWetStandingAt } from "../../search/dig-context.js";
 import { isSafeSupport, isWater } from "../../world/block-geometry.js";
 import { admitsDive, openWaterSurface } from "../../world/swimming.js";
 import { waterMiningStance } from "../../world/water.js";
@@ -80,9 +85,16 @@ export function isDropTarget(
 /**
  * Adjacent working cells with dry headroom or a budgeted, supported open-water dive.
  * The goal and the physical dig use the same cells. A stance found occluded
- * after arrival is excluded so the route can select another approach.
+ * after arrival is excluded so the route can select another approach. A cell whose
+ * eyes would be under water while the dig outlasts a breath is no working cell;
+ * `onBreathRefusal` is told why.
  */
-export function workingCells(bot: Bot, target: MineBlockTarget, movements: MovementPolicy): readonly BlockPosition[] {
+export function workingCells(
+  bot: Bot,
+  target: MineBlockTarget,
+  movements: MovementPolicy,
+  onBreathRefusal?: (reason: string) => void,
+): readonly BlockPosition[] {
   const position = target.position;
   const read = liveBlockReader(bot);
   return WORKING_OFFSETS.map((offset) => ({
@@ -98,14 +110,42 @@ export function workingCells(bot: Bot, target: MineBlockTarget, movements: Movem
     if (!movements.allowSwimming || !isSafeSupport(read(cell.x, cell.y - 1, cell.z))) return false;
     const surface = openWaterSurface(read, cell);
     if (!surface) return false;
-    const block = read(position.x, position.y, position.z);
-    const tool = movements.evaluateBreak(block, position, { blockAt: read, revision: 0, subscribe: () => () => {} }).tool;
-    const work = movements.digTimeEstimator.estimate(block, tool, {
+    const world = { blockAt: read, revision: 0, subscribe: () => () => {} };
+    const digContext = {
       submergedAtEyes: true, onGround: true, aquaAffinity: false, effects: {},
-    });
+      breathesUnderWater: breathesUnderWater(bot), eyesWetStanding: eyesWetStandingAt(read, cell),
+    };
+    const dig = { world, policy: movements, position, digContext };
+    // The in-place break refuses such a dig from this cell, so it is no stance to walk to.
+    if (refusedForBreath(dig, onBreathRefusal)) return false;
     // Filter impossible work at full air. The runtime checks current air before the actual dig.
-    return admitsDive(read, cell, { origin: surface, airTicks: 300 }, work + 20);
+    return admitsDive(read, cell, { origin: surface, airTicks: FULL_AIR_TICKS }, digTicks(dig, position) + 20);
   });
+}
+
+/** One target dug from one working cell's stance. */
+interface WorkingCellDig {
+  readonly world: WorldView;
+  readonly policy: MovementPolicy;
+  readonly position: BlockPosition;
+  readonly digContext: DigContext;
+}
+
+/** The ticks of one cell's dig with the tool the policy picks for it. */
+function digTicks({ world, policy, digContext }: WorkingCellDig, at: BlockPosition): number {
+  const block = world.blockAt(at.x, at.y, at.z);
+  return policy.digTimeEstimator.estimate(block, policy.evaluateBreak(block, at, world).tool, digContext);
+}
+
+/** Whether the dig, its falling column included, outlasts a breath from this stance; `onRefusal` is told why. */
+function refusedForBreath(dig: WorkingCellDig, onRefusal?: (reason: string) => void): boolean {
+  if (!dig.digContext.eyesWetStanding) return false;
+  const cells = columnToDig(dig.world, dig.position) ?? [dig.position];
+  const ticks = cells.reduce((sum, at) => sum + digTicks(dig, at), 0);
+  if (!digOutlastsBreath(dig.digContext, ticks)) return false;
+  // Equal refusals are counted together by the scan, so the words name no cell.
+  onRefusal?.(breathRefusalReason(dig, cells, ticks, "its dig"));
+  return true;
 }
 
 /** Cast from above the source, after climbing out of any preceding mining hole. */
@@ -126,8 +166,8 @@ export function waterStance(bot: Bot, target: MineWaterTarget, feet: BlockPositi
   );
 }
 
-/** The work or arrival represented by one live target. */
-export function mineTargetGoal(bot: Bot, target: MineTarget, movements: MovementPolicy): Goal {
+/** The work or arrival represented by one live target; `report` hears what the breath limit said of a digging stance. */
+export function mineTargetGoal(bot: Bot, target: MineTarget, movements: MovementPolicy, report?: StanceBreathReport): Goal {
   if (target.kind === "drop") return itemPickupGoal({ id: target.entityId });
   if (target.kind === "anticipated_drop" || target.kind === "settling_drop") return occupyGoal(target.position, 2);
   if (target.kind === "water") {
@@ -164,5 +204,5 @@ export function mineTargetGoal(bot: Bot, target: MineTarget, movements: Movement
   // flood rule refuses the break that would clear the way. Stand in a cell
   // that touches it and let the loop seal it and break it from there.
   if (!target.routeMayBreak) return anyGoal(workingCells(bot, target, movements).map(exactBlockGoal));
-  return excavateGoal(target.position);
+  return excavateGoal(target.position, report);
 }

@@ -5,7 +5,8 @@ import { loadNamedBlock } from "../../test-support/layered-world.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { blockKey, packKey } from "../world/world.js";
 import { type GeneratedMovement, type GenerationContext, createMovementCatalogue } from "./catalogue.js";
-import { createMovementPolicy } from "./policy.js";
+import { type DigContext, createMovementPolicy } from "./policy.js";
+import { eyesWetStandingAt } from "../search/dig-context.js";
 import type { StepField } from "../step-field.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -407,7 +408,7 @@ const OFFERS: readonly OfferRow[] = [
   {
     shape: "flat ground, hungry",
     world: () => flatWorld(),
-    options: { player: { food: 6, effects: {}, aquaAffinity: false } },
+    options: { player: { food: 6, effects: {}, aquaAffinity: false, breathesUnderWater: false } },
     has: ["walk@*,*,*"],
     lacks: ["sprint@*,*,*"],
   },
@@ -562,6 +563,60 @@ test("one passage through a two-block door activates the shared door once", () =
   assert.ok(movement);
   assert.equal(movement.step.operations.filter((operation) => operation.kind === "activate").length, 1);
   assert.equal(movement.step.effects.filter((effect) => effect.kind === "activate").length, 2);
+});
+
+// Plan 2026-12-28-fix-water-body, Task 3: no route plans one dig longer than a breath with the eyes under water.
+/** A stone floor, a water column at x 0 with open air above its surface, and one stone block east at feet height. */
+function wetColumnWithStoneEast(headCell = "water", extraStone: readonly number[] = []): MemoryWorld {
+  const world = new MemoryWorld();
+  const bot = createFakeBot().bot;
+  for (let x = -1; x <= 2; x += 1) for (let z = -1; z <= 1; z += 1) {
+    loadNamedBlock(world, bot, { x, y: 62, z }, "stone");
+    for (let y = 63; y <= 65; y += 1) world.load({ x, y, z }, AIR);
+  }
+  loadNamedBlock(world, bot, { x: 0, y: 63, z: 0 }, "water");
+  loadNamedBlock(world, bot, { x: 0, y: 64, z: 0 }, headCell);
+  for (const y of [63, ...extraStone]) loadNamedBlock(world, bot, { x: 1, y, z: 0 }, "stone");
+  return world;
+}
+/** Every dig priced at `ticks`, whatever the body's eyes; the dig context says where the body breathes. */
+const pricedDigs = (ticks: number) => ({ digTimeEstimator: { estimate: () => ticks } });
+const wetEyes = { submergedAtEyes: true, eyesWetStanding: true };
+
+test("a body with its eyes under water is offered no row whose single dig outlasts one breath", () => {
+  const world = wetColumnWithStoneEast();
+  const walkEast = (digContext: Partial<DigContext>) =>
+    generateFrom(world, ORIGIN, { policy: pricedDigs(750), digContext }).some(to(1, 63, 0));
+  assert.equal(walkEast({ submergedAtEyes: true, eyesWetStanding: false }), true, "control: submerged body, dry eyes, the dig is offered");
+  assert.equal(walkEast(wetEyes), false, "stone by hand (750 ticks) under water is not planned");
+  assert.equal(walkEast({ ...wetEyes, breathesUnderWater: true }), true, "Water Breathing lifts the limit");
+});
+
+test("the longest wet dig is compared with 195 ticks, so 195 is planned and 196 is not", () => {
+  for (const [ticks, offered] of [[195, true], [196, false]] as const) {
+    const world = wetColumnWithStoneEast();
+    assert.equal(generateFrom(world, ORIGIN, { policy: pricedDigs(ticks), digContext: wetEyes }).some(to(1, 63, 0)), offered, `${ticks} ticks`);
+  }
+});
+
+test("two wet digs of 115 ticks in one row are offered: the longest single dig counts, not their sum", () => {
+  const world = wetColumnWithStoneEast("water", [64]);
+  assert.equal(generateFrom(world, ORIGIN, { policy: pricedDigs(115), digContext: wetEyes }).some(to(1, 63, 0)), true);
+});
+
+test("a falling column under water is priced as one dig: its digs' ticks add up, so 97 twice is planned and 98 twice is not", () => {
+  for (const [ticks, offered] of [[97, true], [98, false]] as const) {
+    const world = wetColumnWithStoneEast();
+    loadNamedBlock(world, createFakeBot().bot, { x: 1, y: 64, z: 0 }, "gravel");
+    assert.equal(generateFrom(world, ORIGIN, { policy: pricedDigs(ticks), digContext: wetEyes }).some(to(1, 63, 0)), offered, `${ticks} ticks each`);
+  }
+});
+
+test("the standing eyes are wet in a column of water with level 2 or a source, and dry at level 3", () => {
+  for (const [head, wet] of [["water[level=3]", false], ["water[level=2]", true], ["water", true]] as const) {
+    const world = wetColumnWithStoneEast(head);
+    assert.equal(eyesWetStandingAt((x, y, z) => world.blockAt(x, y, z), ORIGIN), wet, head);
+  }
 });
 
 test("the movement catalogue does not invent vertical swim edges", () => {
@@ -1149,7 +1204,7 @@ test("a seagrass shallow is waded only when swimming is allowed", () => {
     .generate(
       planningStart({ x: 0, y: 1, z: 0 }),
       { world, policy: { ...createMovementPolicy({ allowDigging: false, allowPlacing: false }), allowSwimming }, player: WELL_FED },
-      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false },
     )
     .toArray()
     .some((m) => m.to.x === 1 && m.to.y === 1 && m.to.z === 0);

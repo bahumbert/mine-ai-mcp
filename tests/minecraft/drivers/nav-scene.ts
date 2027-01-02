@@ -38,6 +38,8 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
     staleLight: z.array(light).default([]),
     call,
     openFloor: z.boolean().default(false),
+    /** The call adds `accept_fall_damage`: the damage of the fall the leg before was held at. */
+    acceptHeld: z.boolean().default(false),
     expect: z.strictObject({
       status: z.enum(["succeeded", "failed"]).default("succeeded"),
       endY: z.number().int().optional(),
@@ -51,12 +53,20 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
       solidAfter: z.array(point).default([]),
       /** Block states that must hold once the call has settled (a door the walk closed again: `open` false). */
       statesAfter: z.array(stateRule).default([]),
+      /** The body's health when the call has returned. */
+      health: z.number().positive().optional(),
+      /** No tick of the call may hold sprint with the feet in one of these boxes (a ledge beside lava). */
+      noSprintIn: z.array(box).default([]),
+      /** No tick of the call may find the body on fire. */
+      unburnt: z.boolean().default(false),
     }),
   });
   return z.strictObject({
     hour: z.enum(["day", "night"]),
     /** The cell the Actor's feet are in when the trial starts. */
     start: point,
+    /** The health the driver has the server damage the Actor down to before the first leg (an op's `/damage`). */
+    health: z.number().int().positive().optional(),
     air: z.array(point).default([]),
     solid: z.array(point).default([]),
     /** The state property a block must hold (S6: a door's `open`), as the game spells its value (`"true"`). */
@@ -119,8 +129,10 @@ export function countDarkCells(run: NonNullable<NavScene["darkRun"]>, lightAtCel
   return count;
 }
 
+/** Whether the position `p` is in one of the box's cells, the whole of each corner cell included. */
+export const insideBox = ({ min, max }: Box, p: readonly number[]): boolean => [0, 1, 2].every((axis) => p[axis]! >= min[axis]! && p[axis]! < max[axis]! + 1);
+
 /** The names of the ways (sorted) whose boxes a sampled position stood in; a box holds the whole of each of its corner cells. */
 export function wayTouched(samples: readonly (readonly number[])[], ways: Readonly<Record<string, readonly Box[]>>): string[] {
-  const inside = ({ min, max }: Box, p: readonly number[]) => [0, 1, 2].every((axis) => p[axis]! >= min[axis]! && p[axis]! < max[axis]! + 1);
-  return Object.entries(ways).filter(([, boxes]) => boxes.some((box) => samples.some((p) => inside(box, p)))).map(([name]) => name).sort();
+  return Object.entries(ways).filter(([, boxes]) => boxes.some((box) => samples.some((p) => insideBox(box, p)))).map(([name]) => name).sort();
 }

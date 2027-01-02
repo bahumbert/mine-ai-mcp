@@ -45,11 +45,11 @@ params:
       - { from: [20, -60, -200], to: [44, -60, -11] }
   entities:
     - { name: cow, at: [66, -60, 0], radius: 2 }
-  # The model's cheapest walk to the first cell within the hunt's contact range (8 blocks: hunt-mob.ts:685) of the cow: the tunnel 244 (it ends inside the tunnel at x 59), the open way 323 (32 % longer, ends at x 64 north of the block's east end); after the price the tunnel is 388.
+  # The model's cheapest walk to the first cell within the hunt's contact range (8 blocks: hunt-mob.ts:685) of the cow: the tunnel 244 (it ends inside the tunnel at x 59), the open way 323 (32 % longer, ends at x 64 north of the block's east end); after the price the tunnel is 532 (36 covered cells at 8 each, no gear).
   costs:
     hunt-approach-after-price:
       before: { tunnel: 244, open: 323 }
-      after: { tunnel: 388, open: 323 }
+      after: { tunnel: 532, open: 323 }
   settleTicks: 200
   legs:
     - name: hunt-approach-after-price

@@ -494,7 +494,7 @@ test("a claimed house that can take no load has nothing taken from the old chest
     ["no room read", "area", [CARRIED_CHEST], undefined, /no free floor cell in a closed room behind its door/u],
     ["no walls", "room", [CARRIED_CHEST], undefined, /no free floor cell in a closed room behind its door/u],
     ["one floor cell, at the door", "room", [CARRIED_CHEST], HUT_INSIDE, /no free floor cell in a closed room behind its door/u],
-    ["no chest carried", "room", [], ROOM_INSIDE, /you carry none: get_items chest makes one/u],
+    ["no chest carried", "room", [], ROOM_INSIDE, /you carry none: craft_item makes one chest from what you carry, get_items fetches what is short/u],
   ] as const;
   for (const [name, claim, inventory, inner, why] of cases) {
     const world = claimedTrip(claim, { chests: [chest(OLD_CHEST, { cobblestone: 64, diamond: 5 })], inventory }, inner);
@@ -550,7 +550,7 @@ test("store_items at a claimed house takes a chest a player set there, else says
 test("store_items at a claimed room with no chest carried says how to get one, and keeps no no-free-cell", async () => {
   const world = claimedTrip("room", { chests: [], containers: [], inventory: [stack("cobblestone", 8)] }, ROOM_INSIDE);
   const result = await storeOwn(world);
-  assert.match(detailOf(result), /you carry none: get_items chest makes one/u);
+  assert.match(detailOf(result), /you carry none: craft_item makes one chest from what you carry, get_items fetches what is short/u);
   assert.equal(result.status === "failed" && result.noFreeCell === true, false);
 });
 

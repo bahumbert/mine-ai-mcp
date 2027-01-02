@@ -438,7 +438,10 @@ async function reviseAfterFailedCalculation(
   }
   // The guard's refusal covers every target the searches fell short of: none is given up for the search that spent it.
   if (guarded?.refuses()) return { kind: "completed" };
-  const blacklisted = targeting.blacklistClosest(observation.position, describeCalculationFailure(failure));
+  const words = describeCalculationFailure(failure);
+  const breath = targeting.breathRefusal(failedTarget);
+  const reason = breath === null ? words : `${words}${words.endsWith(".") ? "" : "."} A stance the search met was refused: ${breath}`;
+  const blacklisted = targeting.blacklistClosest(observation.position, reason);
   if (!blacklisted) return { kind: "completed" };
 
   const targets = targeting.refresh();
@@ -462,6 +465,7 @@ async function runRoute(
     if (targeting.isSatisfied()) enough.abort("the requested quantity is in the inventory");
   }, 100);
   const stops = [enough.signal, request.stopSignal, guarded?.options.stopSignal].filter((signal) => signal !== undefined);
+  targeting.forgetBreathRefusals();
   try {
     return await drive({
       movements: request.movements,

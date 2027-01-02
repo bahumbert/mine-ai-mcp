@@ -6,6 +6,10 @@ import { hasUnstableFallingSupport, navigationFeet } from "../world/block-geomet
 import type { BlockPosition, CollisionBox, LoadedBlock, Position3, WorldView } from "../world/world.js";
 import { blockKey, blockLabel, packKey } from "../world/world.js";
 import type { BreakEvaluation, DigContext, MovementPolicy } from "./policy.js";
+import type { ExpansionCells } from "./expansion-cells.js";
+import { STANCE_LANDING_TICKS } from "../steering/hold-water-position.js";
+import { DIVE_RESERVE_TICKS } from "../world/swimming.js";
+import { FULL_AIR_TICKS } from "../../world/air-supply.js";
 
 /** Mineflayer canDigBlock measures block centre from feet + 1.65, within 5.1 blocks. */
 export const DIG_REACH = 5.1;
@@ -44,6 +48,8 @@ export type Excavation =
        * loaded, digging is off, a break is prohibited).
        */
       readonly cause?: "stance";
+      /** The refusal is the breath limit's: the dig from this stance takes longer under water than a breath lasts. */
+      readonly outlastsBreath?: true;
     };
 
 type PricedExcavation =
@@ -51,6 +57,21 @@ type PricedExcavation =
   | { readonly kind: "unavailable"; readonly reason: string };
 
 const unavailable = (reason: string): PricedExcavation => ({ kind: "unavailable", reason });
+
+/**
+ * The cells a dig of `position` removes, top first: the falling blocks stacked on it, then the cell itself (the same
+ * object as `position`). Null when a cell above is not loaded.
+ */
+export function columnToDig(world: WorldView, position: BlockPosition): readonly BlockPosition[] | null {
+  const above: BlockPosition[] = [];
+  for (let y = position.y + 1; ; y += 1) {
+    const block = world.blockAt(position.x, y, position.z);
+    if (block.kind === "unloaded") return null;
+    if (!block.traits.falling) break;
+    above.push({ x: position.x, y, z: position.z });
+  }
+  return [...above.reverse(), position];
+}
 
 export function priceExcavation(options: {
   readonly world: WorldView;
@@ -66,19 +87,12 @@ export function priceExcavation(options: {
   if (target.traits.empty && !target.traits.safeToBreak) return { kind: "priced", digs: [] };
   if (!policy.allowDigging) return unavailable("Digging is disabled.");
   // The falling column above the target is part of the work, even when only
-  // the target's support is wanted; it is priced top down. Most targets have
-  // nothing falling above them, and are priced without building the column.
-  let top = position.y;
-  for (;;) {
-    const block = world.blockAt(position.x, top + 1, position.z);
-    if (block.kind === "unloaded") return unavailable("The column above the target is not loaded.");
-    if (!block.traits.falling) break;
-    top += 1;
-  }
+  // the target's support is wanted; it is priced top down.
+  const column = columnToDig(world, position);
+  if (column === null) return unavailable("The column above the target is not loaded.");
   const digs: Dig[] = [];
-  for (let y = top; y >= position.y; y -= 1) {
-    const at = y === position.y ? position : { x: position.x, y, z: position.z };
-    const block = y === position.y ? target : (world.blockAt(at.x, at.y, at.z) as LoadedBlock);
+  for (const at of column) {
+    const block = at === position ? target : (world.blockAt(at.x, at.y, at.z) as LoadedBlock);
     const evaluation = policy.evaluateBreak(block, at, world);
     if (evaluation.decision.kind === "prohibited") return unavailable(evaluation.decision.reason);
     digs.push(digOf(policy, block, at, evaluation, digContext));
@@ -333,6 +347,75 @@ function tracePaths(dx: number, dy: number, dz: number, ex: number, ey: number, 
   return paths;
 }
 
+/**
+ * The longest single dig planned or made with the eyes under water and no Water Breathing: what one full breath
+ * leaves once the dive's reserve and the stance's landing are kept (plan 2026-12-28-fix-water-body, D2).
+ */
+const WET_DIG_LIMIT_TICKS = FULL_AIR_TICKS - DIVE_RESERVE_TICKS - STANCE_LANDING_TICKS;
+
+/** The price of a falling column, which search takes as one dig: its digs' ticks together. */
+function columnTicks(column: readonly Dig[]): number {
+  let ticks = 0;
+  for (const dig of column) ticks += dig.expectedTicks;
+  return ticks;
+}
+
+/** Whether a dig of `ticks` started from this context's stance outlasts a breath: eyes under water, no Water Breathing. */
+export function digOutlastsBreath(context: Pick<DigContext, "eyesWetStanding" | "breathesUnderWater">, ticks: number): boolean {
+  return context.eyesWetStanding && !context.breathesUnderWater && ticks > WET_DIG_LIMIT_TICKS;
+}
+
+/**
+ * Whether a row's digs, the cells `cells[first]` to `cells[first + count - 1]`, hold one too long for a breath
+ * (`digOutlastsBreath`). A falling column counts as one dig (plan 2026-12-28-fix-water-body, D2).
+ */
+export function wetDigOverBreath(
+  context: DigContext,
+  grid: ExpansionCells,
+  cells: Int32Array,
+  first: number,
+  count: number,
+): boolean {
+  if (!context.eyesWetStanding || context.breathesUnderWater) return false;
+  let longest = 0;
+  for (let at = first; at < first + count; at += 1) {
+    const cell = cells[at]!;
+    if (!grid.cellDug(cell)) continue;
+    const column = grid.cellColumn(cell);
+    longest = Math.max(longest, column === null ? grid.cellDigTicks(cell) : columnTicks(column));
+  }
+  return digOutlastsBreath(context, longest);
+}
+
+/** Whether the quickest tool the game has would bring the digs of these cells within a breath. */
+function quickerToolFitsBreath(options: BreathRequest, cells: readonly BlockPosition[]): boolean {
+  const { world, policy, digContext } = options;
+  if (!policy.quickestToolTicks) return false;
+  let ticks = 0;
+  for (const cell of cells) {
+    const block = world.blockAt(cell.x, cell.y, cell.z);
+    const quickest = { itemType: null, expectedTicks: policy.quickestToolTicks(block) };
+    ticks += policy.digTimeEstimator.estimate(block, quickest, digContext);
+  }
+  return !digOutlastsBreath(digContext, ticks);
+}
+
+/**
+ * What the model reads when the digs of `cells`, `ticks` together, outlast a breath from a stance with the eyes under
+ * water. A faster tool is named only where the quickest one in the game would fit. `subject` names the dig: a caller
+ * that counts equal refusals together leaves the cell out.
+ */
+export function breathRefusalReason(
+  options: BreathRequest,
+  cells: readonly BlockPosition[],
+  ticks: number,
+  subject = `The dig at ${blockLabel(options.position)}`,
+): string {
+  const tool = quickerToolFitsBreath(options, cells) ? " A faster tool than you carry digs it within one breath." : "";
+  return `${subject} takes about ${Math.round(ticks / 20)} s with your head under water, ` +
+    `longer than one breath lasts.${tool} Dig a block that is out of the water instead.`;
+}
+
 const NO_DIGS: readonly Dig[] = Object.freeze([]);
 /** The excavation of a movement with nothing to dig, so a caller that knows it has none need not ask. */
 export const NOTHING_TO_CLEAR: Excavation = Object.freeze({
@@ -470,16 +553,29 @@ function indexOfCell(digs: readonly Dig[], x: number, y: number, z: number): num
   return -1;
 }
 
-/** Prepare one target; movement families combine their cells before preparing their digs. */
-export function prepareExcavation(options: {
+/** One target to dig, under the body's dig context. */
+interface BreathRequest {
   readonly world: WorldView;
   readonly policy: MovementPolicy;
   readonly position: BlockPosition;
-  readonly standing: Position3;
   readonly digContext: DigContext;
-}): Excavation {
+}
+
+/** One target to dig from one stance. */
+interface ExcavationRequest extends BreathRequest {
+  readonly standing: Position3;
+}
+
+/**
+ * Prepare one target; movement families combine their cells before preparing their digs. A stance whose eyes are under
+ * water does not start a dig that outlasts a breath; a falling column counts as one dig (plan 2026-12-28-fix-water-body).
+ */
+export function prepareExcavation(options: ExcavationRequest): Excavation {
   const work = priceExcavation(options);
   if (work.kind === "unavailable") return work;
   const blockAt = (x: number, y: number, z: number) => options.world.blockAt(x, y, z);
-  return prepareExcavationDigs(blockAt, stanceSight(blockAt, options.standing), work.digs);
+  const excavation = prepareExcavationDigs(blockAt, stanceSight(blockAt, options.standing), work.digs);
+  if (excavation.kind !== "prepared" || !digOutlastsBreath(options.digContext, excavation.breakTicks)) return excavation;
+  const cells = excavation.digs.flatMap((dig) => [dig.position, ...dig.brings]);
+  return { kind: "unavailable", cause: "stance", outlastsBreath: true, reason: breathRefusalReason(options, cells, excavation.breakTicks) };
 }

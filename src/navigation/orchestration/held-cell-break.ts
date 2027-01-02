@@ -59,6 +59,10 @@ export async function breakHeldCell(options: {
       onGround: observation.stance === "supported",
       aquaAffinity: observation.player.aquaAffinity,
       effects: observation.player.effects,
+      breathesUnderWater: observation.player.breathesUnderWater,
+      // Never read: `priceExcavation` has no breath limit. A body held in this cell has no other stance, so refusing
+      // its release would leave it held under water (plan 2026-12-28-fix-water-body, Task 3).
+      eyesWetStanding: false,
     },
   });
   if (excavation.kind === "unavailable") return { refused: excavation.reason, kind: "pricing" };

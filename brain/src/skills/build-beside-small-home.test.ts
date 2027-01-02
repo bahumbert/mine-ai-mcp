@@ -232,7 +232,7 @@ test("with no move agreed, a build with a side does not resume the half-built sm
 
 // The offer says "from the blocks you carry": under a door on ground that cannot be kept, the build takes one more.
 test("a refused house offers the small home only when the blocks carried cover its ground too", async () => {
-  for (const [ground, blocks, offered] of [["grass_block", 25, true], ["sand", 25, false], ["sand", 26, true]] as const) {
+  for (const [ground, blocks, offered] of [["grass_block", 26, true], ["sand", 26, false], ["sand", 27, true]] as const) {
     const { context } = agent(site([{ name: "dirt", count: blocks }], ground));
     const refusal = failed(await runStep(NORMAL, context));
     assert.equal(OFFER.test(refusal), offered, `${ground}, ${blocks}: ${refusal}`);

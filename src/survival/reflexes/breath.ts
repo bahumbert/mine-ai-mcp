@@ -12,10 +12,11 @@ import {
   needsBreathResponse,
   type UnburyResponse,
 } from "../policy/environment.js";
-import { swimmingRoof } from "../positioning/swim-escape.js";
+import { breathesByRising, swimmingRoof } from "../positioning/swim-escape.js";
+import { DIVE_RESERVE_TICKS } from "../../navigation/world/swimming.js";
 import { surface, type RoofDig } from "../responses/breath.js";
 import { suffocatingCell, unbury, unburyDigTicks, unburyPlan, type UnburyOutcome } from "../responses/unbury.js";
-import { airSupplyTicks } from "../../world/air-supply.js";
+import { airSupplyTicks, FULL_AIR_TICKS } from "../../world/air-supply.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 
 /** What the runner reports as the body's owner while the bot surfaces for air. */
@@ -29,8 +30,6 @@ const BREATH_LIMITS: ReflexLimits = { ceilingTicks: 800, noProgressTicks: 100, s
 const CLIMB_BLOCKS = 1;
 /** Check air every quarter second while another action or idle buoyancy owns movement. */
 const CHECK_INTERVAL_TICKS = 5;
-/** Air ticks on the server's meter while the bot breathes. */
-const FULL_AIR_TICKS = 300;
 /** Surfacing this many times within the window and radius means the action keeps diving to a place it cannot reach on one breath. */
 const REPEAT_FIRINGS = 3;
 const REPEAT_WINDOW_MS = 3 * 60_000;
@@ -113,11 +112,17 @@ function senseSubmerged(bot: Bot, diveBackstop: () => number | null): DangerObse
   const air = airSupplyPoints(bot);
   if (air === null) return { kind: "unknown", missing: "own_air_metadata" };
   if (!isInWater(bot)) return null;
-  const roof = swimmingRoof(bot)?.name ?? null;
   const floor = diveBackstop();
   // Full air on the server's meter is a bot that breathes (water breathing, respiration, eyes the server puts out of
   // the water): the dive's own model of the cells never rescues it (run 15: 20 cancels at air 20).
   if (floor !== null && airSupplyTicks(bot) === FULL_AIR_TICKS) return null;
+  // Where rising gives air the body keeps its reserve for the dig and the landing: neither the roof nor the dive's floor
+  // is read for the decision, only the air; the roof stays in the evidence.
+  if (breathesByRising(bot)) {
+    if ((airSupplyTicks(bot) ?? 0) > DIVE_RESERVE_TICKS) return null;
+    return { kind: "observed", danger: { kind: "submerged", air, ownedDive: floor !== null }, evidence: { air, roof: swimmingRoof(bot)?.name ?? null } };
+  }
+  const roof = swimmingRoof(bot)?.name ?? null;
   if (floor === null ? !needsBreathResponse(air, roof) : (airSupplyTicks(bot) ?? 0) > floor) return null;
   return { kind: "observed", danger: { kind: "submerged", air, ownedDive: floor !== null }, evidence: { air, roof } };
 }
@@ -210,7 +215,10 @@ export function attachBreathReflex(bot: Bot, driver: ReflexDriver, diveBackstop:
         firings.push({ x, z, at });
         if (firings.length < REPEAT_FIRINGS) return { kind: "resume" };
         firings = [];
-        return { kind: "return", reason: "[BREATH] Out of air three times here: the target is too deep under water to reach holding breath." };
+        return {
+          kind: "return",
+          reason: "[BREATH] The air ran short three times at this spot: the head goes under water here for longer than one breath lasts.",
+        };
       }
       return {
         kind: "return",

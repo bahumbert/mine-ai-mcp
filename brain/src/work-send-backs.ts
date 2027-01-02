@@ -1,14 +1,31 @@
 // The work tier's send-backs that a step or a `done` is sent back once per objective: a repeat of a step that just
 // succeeded, a `done` right after a part that goes on (plan 2026-12-10-order-completion T2), and a `done` on an order with
-// a part left (ticket #27). And one sent back every time: an `explore` for what it cannot look for.
+// a part left (ticket #27). And two sent back every time: an `explore` for what it cannot look for, a step that failed twice.
 import { knownByEarlierExplore } from "./chat-addressing.ts";
-import type { StepRecord, WorkInput } from "./mind.ts";
+import { FAILED_STEP_MINUTES, MAX_REFUSALS, REFUSAL_LIFTS, type EarlierFailure, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 
 /** The key of the once-per-objective send-back of a `done` right after a part (shares the `resent` set). */
 const DONE_AFTER_PART = "done after part";
 /** The key of the once-per-objective send-back of a `done` on an order with a part left. */
 const DONE_WITH_PART_LEFT = "done with a part left";
+
+/**
+ * A step that failed twice lately and nothing changed since is refused (rule 2, owner 2026-10-11): it goes back, and the
+ * {@link MAX_REFUSALS}th refusal with none run in between ends the objective (`refused` counts them). Its deaths are told
+ * apart from its other failures (spec p5-orders D1). Throws {@link SendBack}.
+ */
+export function refuseFailedLately(label: string, earlier: EarlierFailure, refused: Map<string, number>): Extract<WorkDecision, { readonly kind: "give_up" }> {
+  const refusals = (refused.get(earlier.key) ?? 0) + 1;
+  refused.set(earlier.key, refusals);
+  const byDeath = earlier.deaths === undefined ? "" : `, ${earlier.deaths.count} of them by your death`;
+  if (refusals >= MAX_REFUSALS) {
+    const since = earlier.strict === true ? "you carry no new kind of item since" : "nothing changed since";
+    return { kind: "give_up", guard: true, reason: `"${label}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately${byDeath} (${earlier.detail}) and ${since}` };
+  }
+  const lifts = earlier.strict === true ? "you carry a new kind of item" : REFUSAL_LIFTS;
+  throw new SendBack(`"${label}" failed ${earlier.count} times${byDeath}${byDeath === "" ? "" : ","} in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${lifts}: choose a different step, or give this objective up`, "failed-lately");
+}
 
 /** A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
  * "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains). Not after a part of a job, nor

@@ -43,14 +43,15 @@ import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { START_READ_TRIES, untilBodyAnswers, type StartReader, type StartReadHost } from "./agent/start-reads.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { pushAbove, pushHandoff, putBelow, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { handoffStep } from "./agent/handoff-step.ts";
+import { pushAbove, pushHandoff, putBelow, runStepOver, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { reservedKinds, writeHomeHung } from "./agent/reserved-kinds.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createTalkParts, type TalkSetupHost, type TradePlaces } from "./agent/talk-setup.ts";
 import { endForMove, errandClose, errandInput, errandOver } from "./village/errand.ts";
 import { wallExtra } from "./village/wall-facts.ts";
-import { handoffStep, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
+import { socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { fetchTradeStep, readAsk } from "./agent/fetch-trade.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
@@ -150,7 +151,7 @@ export class Agent {
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, recentHits: (partner) => this.relations?.recentHits(partner) ?? 0, seen: (snapshot) => this.relations?.trades.saw(snapshot), runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, speak: (line) => void this.speak(line, undefined, undefined, null), combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot), tripOutcomes: (snapshot) => this.failedSteps.tripOutcomes(snapshot), shutInFailed: (snapshot) => this.failedSteps.homeShutInFailed(snapshot), homeHung: (door, dimension, hung) => writeHomeHung(this.memory, door, dimension, hung), reservedKinds: (snapshot) => reservedKinds(snapshot, { memory: this.memory, persona: options.persona, work: topWork(this.stack), owed: this.relations?.trades.owed() }), owed: () => this.relations?.trades.owed() ?? [] });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), shelter: () => this.memory.shelter, claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, recentHits: (partner) => this.relations?.recentHits(partner) ?? 0, seen: (snapshot) => this.relations?.trades.saw(snapshot), runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, speak: (line) => void this.speak(line, undefined, undefined, null), combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot), tripOutcomes: (snapshot) => this.failedSteps.tripOutcomes(snapshot), shutInFailed: (snapshot) => this.failedSteps.homeShutInFailed(snapshot), homeHung: (door, dimension, hung) => writeHomeHung(this.memory, door, dimension, hung), reservedKinds: (snapshot) => reservedKinds(snapshot, { memory: this.memory, persona: options.persona, work: topWork(this.stack), owed: this.relations?.trades.owed() }), owed: () => this.relations?.trades.owed() ?? [] });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -323,7 +324,7 @@ export class Agent {
     this.wake?.();
   }
 
-  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either, nor a shelter step under way (`pushHandoff`). */
   private takeHandoff(h: Handoff): void {
     const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
     const { requester: running = null, errand } = topWork(this.stack)?.objective ?? {};
@@ -446,9 +447,8 @@ export class Agent {
     if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", line !== undefined);
     work.taken += 1;
     if (decision.kind === "trade") return fetchTradeStep(this.tradeHost, work, decision);
-    // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
-    const farmsBefore = [...this.memory.farms];
-    const run = await this.runner.runChosenStep(work, decision, snapshot);
+    const farmsBefore = [...this.memory.farms]; // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
+    const run = await runStepOver(this.stack, work, () => this.runner.runChosenStep(work, decision, snapshot));
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
     const verdict = record === null ? null : loopVerdict(work, record, decision.step.skill, persona.settings);

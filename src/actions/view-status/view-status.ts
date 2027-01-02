@@ -34,6 +34,7 @@ import { airSupplyTicks } from "../../world/air-supply.js";
 import { SIGHTING_LEAD, describePlaces } from "../../world/mob-sightings.js";
 import { pickupTotalsOf } from "../../world/pickup-totals.js";
 import { unloadedSightings } from "./status-sightings.js";
+import { nightFactsOf } from "./night-facts.js";
 import { readDragonClouds } from "../../world/dragon-hazards.js";
 import {
   dragonPhase,
@@ -60,8 +61,11 @@ import {
   viewStatusInputSchema,
   type LiveSituation,
   type MobilityBlocker,
+  type ViewStatusRequest,
   type ViewStatusResult,
 } from "./contract.js";
+import { exitThreats } from "./exit-threats.js";
+import { nearbySleepHostiles } from "../sleep/sleep.js";
 
 type LiveNearby = LiveSituation["nearby"];
 const EMPTY_COMBAT_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES };
@@ -121,7 +125,7 @@ export async function observeLiveSituation(
       minutesUntilChange: ticksUntilChange === null ? null : round(ticksToMinutes(ticksUntilChange), 1),
       sleeping: snapshot.isSleeping,
       raining: snapshot.isRaining,
-      ...(takingBackBed(bot) ? { takingBackBed: true } : {}),
+      ...clockExtras(bot),
     },
     vehicle: observeVehicle(bot),
     position: {
@@ -271,6 +275,20 @@ function observeNearby(bot: Bot, fightMargin: number, context: HostileContext): 
   };
 }
 
+/** The answers to the questions the request asks (`exit`, `bed`); a question not asked leaves its field out. */
+function queriedNearby(bot: Bot, request: ViewStatusRequest, context: HostileContext): Pick<LiveNearby, "exitThreats" | "bedBlockers"> {
+  const { exit, bed } = request;
+  return {
+    ...(exit && { exitThreats: exitThreats(bot, new Vec3(exit.x, exit.y, exit.z), context) }),
+    ...(bed && {
+      bedBlockers: nearbySleepHostiles(bot, new Vec3(bed.x, bed.y, bed.z)).map((hostile) => ({
+        name: hostile.name,
+        distance: Math.round(hostile.distance * 10) / 10,
+      })),
+    }),
+  };
+}
+
 function observePlayers(bot: Bot, origin: Position3): LiveNearby["players"] {
   return Object.values(bot.players ?? {})
     .filter((player) => player.username && player.username !== bot.username && !isSpectator(bot, player.username))
@@ -329,13 +347,23 @@ function positionLines(situation: LiveSituation): string[] {
   ];
 }
 
+/** The clock facts listed only when seen: the bed take-back, the sleepers the server needs, the last nights' lengths. */
+function clockExtras(bot: Bot): { takingBackBed?: true; sleepersNeeded?: number; lastNightsMinutes?: number[] } {
+  const nights = nightFactsOf(bot);
+  return {
+    ...(takingBackBed(bot) ? { takingBackBed: true } : {}),
+    ...(nights?.sleepersNeeded !== undefined ? { sleepersNeeded: nights.sleepersNeeded } : {}),
+    ...(nights && nights.lastNightsMinutes.length > 0 ? { lastNightsMinutes: nights.lastNightsMinutes } : {}),
+  };
+}
+
 export function formatViewStatusResult(result: ViewStatusResult): string {
   const { situation } = result;
   const { vitals, mobility, clock, position, inventory } = situation;
   const yesNo = (value: boolean | null) => (value === null ? "unknown" : value ? "yes" : "no");
   const phaseChange =
     clock.phase === "night"
-      ? `day breaks in ${clock.ticksUntilChange} ticks (~${clock.minutesUntilChange} min)`
+      ? `day breaks in ${clock.ticksUntilChange} ticks (~${clock.minutesUntilChange} min) if nobody sleeps`
       : `night falls in ${clock.ticksUntilChange} ticks (~${clock.minutesUntilChange} min)`;
   const daylightUnavailable =
     situation.dimension === "the_nether" || situation.dimension === "the_end"
@@ -519,6 +547,9 @@ export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivi
     execution: { kind: "information" },
     annotations: viewStatusAnnotations,
     parse: parseViewStatusRequest,
-    execute: async () => ({ status: "succeeded", situation: await observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen) }),
+    execute: async (request) => {
+      const situation = await observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen);
+      return { status: "succeeded", situation: { ...situation, nearby: { ...situation.nearby, ...queriedNearby(bot, request, combatContext) } } };
+    },
   });
 }

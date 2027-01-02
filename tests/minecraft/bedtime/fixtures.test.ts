@@ -3,12 +3,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { loadScenario } from "mine-labs";
-// check-reads: tests/minecraft/bedtime/scenarios/carried-bed.yaml, tests/minecraft/bedtime/scenarios/shelter-to-bed.yaml, tests/minecraft/bedtime/scenarios/sealed-bed.yaml, tests/minecraft/bedtime/scenarios/death-during-reflex.yaml
+// check-reads: tests/minecraft/bedtime/scenarios/carried-bed.yaml, tests/minecraft/bedtime/scenarios/shelter-to-bed.yaml, tests/minecraft/bedtime/scenarios/sealed-bed.yaml, tests/minecraft/bedtime/scenarios/death-during-reflex.yaml, tests/minecraft/bedtime/scenarios/bed-retry-mob-leaves.yaml, tests/minecraft/bedtime/scenarios/hole-beside-mob.yaml
 
 test("the bedtime-folder scenes are exclusive; each uses its driver", async () => {
   const directory = "tests/minecraft/bedtime/scenarios";
   const files = (await readdir(directory)).filter(name => name.endsWith(".yaml")).sort();
-  assert.deepEqual(files, ["carried-bed.yaml", "death-during-reflex.yaml", "sealed-bed.yaml", "shelter-to-bed.yaml"]);
+  assert.deepEqual(files, ["bed-retry-mob-leaves.yaml", "carried-bed.yaml", "death-during-reflex.yaml", "hole-beside-mob.yaml", "sealed-bed.yaml", "shelter-to-bed.yaml"]);
   const scenes = await Promise.all(files.map(file => loadScenario(`${directory}/${file}`)));
   const sources = await Promise.all(files.map(file => readFile(`${directory}/${file}`, "utf8")));
   assert.ok(sources.every(source => source.startsWith("template: ../../templates/flat-single-action.yaml\n")));
@@ -38,4 +38,15 @@ test("the bedtime-folder scenes are exclusive; each uses its driver", async () =
   assert.ok(sealed.tags.includes("exclusive"));
   assert.deepEqual(sealed.client.args, ["client-host.ts", "drivers/single-action.ts"]);
   assert.equal(sealed.client.env?.MINE_AI_ARENA, undefined);
+  for (const [file, name, driver] of [
+    ["bed-retry-mob-leaves.yaml", "bedtime-bed-retry-mob-leaves", "bedtime/bed-retry.ts"],
+    ["hole-beside-mob.yaml", "bedtime-hole-beside-mob", "bedtime/hole-beside-mob.ts"],
+  ] as const) {
+    const scene = sceneOf(file);
+    assert.equal(scene.name, name);
+    assert.ok(scene.tags.includes("exclusive"));
+    assert.deepEqual(scene.client.args, ["client-host.ts", driver, "--without-runtime"]);
+    assert.ok(scene.setup.includes("difficulty normal"), "the scene needs its zombie to stay");
+    assert.equal(scene.client.env?.MINE_AI_ARENA, undefined);
+  }
 });

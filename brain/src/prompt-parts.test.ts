@@ -10,7 +10,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, StepRecord, WorkInput } from "./mind.ts";
 import { cut, HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { describeStepLines, goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { describeStepLines, goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, STEP_DETAIL_CHARS, workParts } from "./prompt-parts.ts";
 import { situationEventPart } from "./prompt-parts-event.ts";
 import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { hitSituation, workHitWorst } from "./prompt-fixtures-hit.ts";
@@ -314,7 +314,7 @@ test("the chest hint enters the goal prompt only when it fires", () => {
     return unlimited(goalParts({ ...goalP50(), opportunities: caringHints(needs) }), "goal").text;
   };
   const chest = { item: "chest", homeChests: 0, craft: { status: "ready" as const } };
-  assert.match(promptWith(chest), /you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; get_items chest makes one from what you carry/u);
+  assert.match(promptWith(chest), /you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; craft_item makes one chest from what you carry, get_items fetches what is short/u);
   assert.doesNotMatch(promptWith({ ...chest, homeChests: 1 }), /no chest at home/u, "a chest in the home box");
   assert.doesNotMatch(promptWith(null), /no chest at home/u, "no fact: no line");
 });
@@ -369,6 +369,10 @@ test("the latest two steps keep their whole detail at every level", () => {
   assert.match(level1[1]!, /^1\. get 5 oak_log -> done: .{150,160}…$/u);
   assert.match(steps.render(2), /^Steps so far \(last 3 of 40\), oldest first:\n1\. get 8 oak_log -> .*…\n2\. /u);
   assert.equal(steps.render(2).split("\n").filter((line) => /^\d+\. /u.test(line)).length, 3);
+  // An older explore answer naming four places, cut to STEP_DETAIL_CHARS: its first place and its go_to stay whole.
+  const fourPlaces: StepRecord = { step: "explore sheep", outcome: "done", detail: "not walked: go_to 30 0 first, or this explore sent again walks its own way; known places: a sheep went out of sight 1 minute ago at 30 0, 30 blocks from you; a sheep went out of sight 2 minutes ago at -20 5, 60 blocks from you; a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 400 40, 180 blocks from you" };
+  const [older] = describeStepLines([fourPlaces, fourPlaces, fourPlaces], STEP_DETAIL_CHARS);
+  assert.ok(older!.startsWith("1. explore sheep -> done: not walked: go_to 30 0 first, or this explore sent again walks its own way; known places: a sheep went out of sight 1 minute ago at 30 0, 30 blocks from you; a"), older);
 });
 
 test("the steps header says how many recorded steps it shows, and only when it shows fewer", () => {

@@ -311,7 +311,8 @@ export function situationWorst(combatStance?: CombatStanceView, tried?: (species
   const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: 99_000, carried: [{ item: "dummy", count: 999 }], place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
   const snapshot: BotSnapshot = { ...crowded, recentDeaths: [...recentDeaths, ...[[-640, 1000], [-650, 2000]].map(([x, worldTicksAgo]): LastDeath => ({ dimension: "overworld", position: { x: x!, y: 53, z: -27 }, observedAt: "2026-11-07T09:58:00Z", minutesAgo: 2, cause: null, worldTicksAgo: worldTicksAgo!, carried: null }))], lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 }, ...tried?.(species, crowded.inventory[0]!.name) };
   // The respawn cause is the real `deathCause` text (plan 2026-12-11-l5-death-trips T2 step 3), not a hand-written string.
-  const info: SituationInfo = { kind: "respawn", cause: deathCause(snapshot.lastDeath!, snapshot, true, [home]), raisedAt: 0 };
+  // The night's hour is the view's own (`timeOfDay` below): a night death with no hour would say no minutes, 23 characters shorter.
+  const info: SituationInfo = { kind: "respawn", cause: deathCause(snapshot.lastDeath!, { ...snapshot, clock: { phase: null, minutesUntilChange: null, ...snapshot.clock, timeOfDay: 12_100 } }, true, [home]), raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
     deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance, tripOutcomes: { trips: 8, died: 8 }, ...(tried && { pileTried: () => true }),

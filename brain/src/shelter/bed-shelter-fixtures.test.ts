@@ -117,8 +117,9 @@ export function rig(options: { readonly timeOfDay?: number; readonly lateFallAt?
 
 export type Rig = ReturnType<typeof rig>;
 /** A slab floor under every hole the search reads: it holds a shaft but no bed. */
-export function slabFloors(r: Rig) {
-  for (let x = -9; x <= 9; x += 1) for (let z = -9; z <= 9; z += 1) r.runtime.world.set(`${x},60,${z}`, "oak_slab");
+export function slabFloors(r: Rig, keep: (x: number, z: number) => boolean = () => false) {
+  // Out to the four patches beside the bot's own, which the bed search reads too.
+  for (let x = -22; x <= 22; x += 1) for (let z = -22; z <= 22; z += 1) if (!keep(x, z)) r.runtime.world.set(`${x},60,${z}`, "oak_slab");
 }
 /** Closes the cell whose feet are at `feet`: dirt on its four sides at feet and head height, and over its head. */
 export function closeCellAround(r: Rig, { x, y, z }: Position) {
@@ -137,6 +138,9 @@ export function intercept(r: Rig, hook: (tool: string, input: Readonly<Record<st
   r.context.body.act = async (tool, input, reason, options) => hook(tool, input) ?? original(tool, input, reason, options);
 }
 
+/** What `bedBlockers` answers while a zombie stands by the bed. */
+export const ZOMBIE = [{ name: "zombie", distance: 3 }];
+
 /** Runs one flow on the mocked clock. */
 export async function run(context: ShelterContext, shouldFinish?: () => boolean) {
   const clock = createFakeClock({ mode: "mocked" });
@@ -152,6 +156,8 @@ export async function run(context: ShelterContext, shouldFinish?: () => boolean)
  * (`sleep.ts` `executeSleep`: no bed to use).
  */
 export function answerNoMorning(r: Rig, status: "succeeded" | "partial" | "failed", words: string, { morning = false, bed = true } = {}) {
+  // A refusal for mobs: they still stand by the bed, so no second try.
+  if (words.includes("BED_HOSTILES_NEARBY")) r.runtime.blockingBed = ZOMBIE;
   const sleep = sleepEvidence({ morning, observation: words });
   const effect = bed ? () => { r.placeBed(); r.answerDayUse(); } : undefined;
   if (status === "succeeded") r.runtime.succeedNext.sleep = { result: { status, sleep }, ...(effect && { effect }) };

@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Entity } from "prismarine-entity";
+import { Vec3 } from "vec3";
+import { type Goal, liveBlockReader } from "../../navigation/index.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { type FakeBot, type FakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { observation } from "../../test-support/navigation.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { parseDropItemRequest } from "./contract.js";
 import { formatDropItemResult, dropItem } from "./drop-item.js";
 import { deps, dropBot, dropTest, type Stack } from "./drop-item-fixtures.test.js";
 import { handOverLine, PLAYER_EYE_HEIGHT, tossAimHeight } from "./hand-over.js";
+import { clearOfOthers } from "./hand-over-clearance.js";
 
 interface Collect {
   readonly by: "recipient" | "giver" | "other";
@@ -276,6 +280,335 @@ test("hand-over: the aim height makes the toss land at the recipient's feet, fro
   assert.ok(tossAimHeight(0.5) < tossAimHeight(1) && tossAimHeight(1) < tossAimHeight(2), "the farther they are, the higher the aim");
   assert.equal(tossAimHeight(6), PLAYER_EYE_HEIGHT, "beyond the toss reach the aim is level");
 });
+
+/**
+ * A giver on land at (0.5, 64, 0.5) and a recipient `Dev` over two blocks of water (cells 64 and 65), its feet bobbing between
+ * 64 and 65.9 every 50 ms; the first move goes to `firstAt`. `bobbing()` stops the bob.
+ */
+function overWaterHandOver(clock: FakeClock, firstAt: number, ticksPerSecond: number) {
+  const made = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+  const { harness } = made;
+  harness.world.setCell(new Vec3(2, 64, 0), "water");
+  harness.world.setCell(new Vec3(2, 65, 0), "water");
+  const recipient = harness.otherPlayers.join("Dev", new Vec3(2, firstAt, 0.5));
+  let next = 64;
+  const stopBob = clock.every(() => {
+    recipient.moveTo(new Vec3(2, next, 0.5));
+    next = next === 64 ? 65.9 : 64;
+  }, 50);
+  return { ...made, recipient, bobbing: stopBob };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  dropTest(`hand-over over water: a recipient bobbing between 64 and 65.9 is tossed to from the bottom of the bob, not refused for its peak (${ticksPerSecond} tps, F3, F4, F5)`, async ({ clock, run }) => {
+    const { bot, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.status, "succeeded", formatDropItemResult(result));
+    assert.equal(result.drop.recipient?.tossedCount, 3);
+  });
+
+  dropTest(`hand-over over water: the recipient steps onto land during the turn, so the old bottom of the bob is no stance: no toss at it (${ticksPerSecond} tps, F2, F5)`, async ({ clock, run }) => {
+    const { bot, harness, recipient, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    const look = bot.lookAt.bind(bot);
+    let turned = false;
+    bot.lookAt = (position, force) => {
+      if (!turned) {
+        // The turn to aim: the water goes, and the recipient stands on land one block higher, so its feet are no longer over water.
+        turned = true;
+        bobbing();
+        harness.world.setCell(new Vec3(2, 64, 0), "air");
+        harness.world.setCell(new Vec3(2, 65, 0), "air");
+        recipient.moveTo(new Vec3(2, 66, 0.5));
+      }
+      return look(position, force);
+    };
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+    assert.equal(result.drop.recipient?.tossedCount ?? 0, 0, "no toss at the height the water wait read (64) once they stand on land at 66");
+  });
+}
+
+/** A bystander on the bank: at 66 it reaches the surface of the water over the recipient (65.889), not the bottom of the bob (64). */
+const BANK_BYSTANDER = new Vec3(1.2, 66, 1.9);
+/**
+ * A bystander at 66.645 reaches the bob's peak (65.9: its pickup box reaches down to 66.145 and the item's top is 66.15), but
+ * neither the surface (65.889: top 66.139) nor the bottom (64). Arithmetic from `withinItemPickupReach`: 11 mm margin.
+ */
+const BANK_BYSTANDER_AT_PEAK = new Vec3(1.2, 66.645, 1.9);
+
+// Review 2027-01-02 finding 2: the recipient's height was read twice, at the bottom of the bob and at its peak. A bystander who
+// reaches the peak leaves the toss planned at it no plan, which the action read with `!` (a TypeError).
+for (const ticksPerSecond of [20, 10]) {
+  for (const firstAt of [64, 65.9]) {
+    dropTest(`hand-over over water: a bystander reaching the peak of the bob gives no internal error (first move to ${firstAt}, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+      const { bot, harness, bobbing } = overWaterHandOver(clock, firstAt, ticksPerSecond);
+      harness.otherPlayers.join("Other", BANK_BYSTANDER_AT_PEAK);
+      const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+      bobbing();
+      assert.doesNotMatch(formatDropItemResult(result), /null/);
+    });
+  }
+
+  // Review 2027-01-02 watch line 2: the item floats, so it rests at the surface over the recipient's cell, above the bottom of the bob.
+  // The refusal reads the recipient at the giver's height over water, not at the peak of its bob: a friend fixed at the peak (the bob
+  // stopped) is refused, when a route stops, in words that do not put them "2 blocks above me" (65.9 - 64 rounds to 2).
+  dropTest(`hand-over over water: a friend fixed at the peak of the bob, the route stops and a bystander spoils the toss: the refusal does not say "2 blocks above me" (start 65.9, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    bobbing();
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000, () => ({ status: "stopped", elapsedMs: 5, reason: "no path" })), createDiscardedItems()));
+    const text = formatDropItemResult(result);
+    assert.doesNotMatch(text, /2 blocks above me/, text);
+    assert.match(text, /Other/, text);
+  });
+
+  // Next action from the spoiled start: the walk goes once to a side nobody spoils, and the toss happens from there.
+  dropTest(`hand-over over water: a bystander who reaches only the surface spoils the toss from the start cell; the walk goes to a side no one spoils and tosses there (start 64, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    let walks = 0;
+    const walkEast = () => {
+      walks += 1;
+      // 1.5 blocks east of the recipient's column, on its far side from the bystander.
+      bot.entity.position.x = 3.5;
+      bot.entity.position.z = 0.5;
+      return { status: "completed", elapsedMs: 5 };
+    };
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000, walkEast), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+    // The walk-away after the toss calls navigate too (this stub holds still there), so the count says only that the walk ran.
+    assert.ok(walks >= 1, "the walk up to the clear side ran before the toss");
+  });
+
+  dropTest(`hand-over over water: the walk-up side is spoiled by a bystander reaching the surface, not by one reaching only the bob's peak (${ticksPerSecond} tps, F2)`, async ({ clock }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    const giver = new Vec3(0.5, 64, 0.5);
+    const side = new Vec3(2, 64, 0.5);
+    assert.equal(clearOfOthers(bot, "Dev").holds(giver, side), true, "nobody else about: the side is one to walk up to");
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    assert.equal(clearOfOthers(bot, "Dev").holds(giver, side), false, "the bystander reaches the surface: no side to walk up to");
+    bobbing();
+  });
+}
+
+// Review 2027-01-02 (later commits) finding 1: over water a height nobody had judged was read as the giver's own, and the real
+// one never came back: no walk started, and the friend was called moving or unreachable instead of below or above.
+const OUT_OF_STANCE_HEIGHTS = [
+  { where: "3 below", giverY: 67, waited: /3 blocks below me/, unwaited: /[23] blocks below me/ },
+  { where: "1 above", giverY: 63, waited: /1 block above me/, unwaited: /1 block above me/ },
+];
+
+/**
+ * The fake fills its world with stone up to the giver's floor: dig the pool and its bank out (review 2027-01-02 nit 4). The giver's
+ * own column stays stone, so it stands on its floor.
+ */
+function digPoolAndBank(world: { setCell(cell: Vec3, name: string): void }): void {
+  for (let x = -3; x <= 5; x += 1) for (let z = -3; z <= 3; z += 1) for (const y of [64, 65, 66]) if (x !== 0 || z !== 0) world.setCell(new Vec3(x, y, z), "air");
+}
+
+/** A giver on a floor at `giverY` and `Dev` at (`devX`, 64) over two blocks of water, its feet bobbing 64 to 64.9. */
+function friendAtAnotherHeight(clock: FakeClock, options: { giverY: number; devX: number; ticksPerSecond: number }) {
+  const { giverY, devX, ticksPerSecond } = options;
+  const made = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: giverY, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+  digPoolAndBank(made.harness.world);
+  made.harness.world.setCell(new Vec3(0, giverY - 1, 0), "stone");
+  for (const y of [64, 65]) made.harness.world.setCell(new Vec3(Math.floor(devX), y, 0), "water");
+  const dev = made.harness.otherPlayers.join("Dev", new Vec3(devX, 64, 0.5));
+  let next = 64.9;
+  const bob = () => {
+    dev.moveTo(new Vec3(devX, next, 0.5));
+    next = next === 64 ? 64.9 : 64;
+  };
+  return { ...made, bobbing: clock.every(bob, 50) };
+}
+
+const noPath = { status: "stopped", elapsedMs: 5, reason: "no path" };
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const { where, giverY, waited, unwaited } of OUT_OF_STANCE_HEIGHTS) {
+    for (const devX of [2, 4]) {
+      dropTest(`hand-over over water: a friend ${where} at x = ${devX} is walked to, and a route that stops says where they are (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+        const { bot, bobbing } = friendAtAnotherHeight(clock, { giverY, devX, ticksPerSecond });
+        let walks = 0;
+        const navigate = (async () => {
+          walks += 1;
+          return noPath;
+        }) as never;
+        const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, recipientWaitMs: 5_000 }), createDiscardedItems()));
+        bobbing();
+        const text = formatDropItemResult(result);
+        assert.ok(walks > 0, `the giver walked toward the friend's floor: ${text}`);
+        assert.match(text, /RECIPIENT_OUT_OF_REACH/);
+        // Beside them the still wait reads the bottom of the bob; farther off no wait has run.
+        assert.match(text, devX === 2 ? waited : unwaited);
+      });
+    }
+  }
+
+  dropTest(`hand-over over water: the walk reaches the floor of a friend 1 above and tosses from it (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = friendAtAnotherHeight(clock, { giverY: 63, devX: 2, ticksPerSecond });
+    harness.world.setCell(new Vec3(0, 63, 0), "stone");
+    let walks = 0;
+    const navigate = (async () => {
+      walks += 1;
+      // The walk up climbs to their floor; the walk after the toss steps off it.
+      if (walks === 1) bot.entity.position.y = 64;
+      else bot.entity.position.x -= 3;
+      return { status: "completed", elapsedMs: 5 };
+    }) as never;
+    const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000 }), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+  });
+
+  // Review 2027-01-02 (last-rest) nit 4: with the pool dug out, a friend 3 below is walked down to, and the toss goes from their floor.
+  dropTest(`hand-over over water: a friend 3 below over the pool is walked down to and tossed to (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, bobbing } = friendAtAnotherHeight(clock, { giverY: 67, devX: 2, ticksPerSecond });
+    let walks = 0;
+    const navigate = (async () => {
+      walks += 1;
+      // The walk down to the floor beside them, at their height (64); the walk after the toss is the same stub, so it ends there too.
+      bot.entity.position.x = 0.5;
+      bot.entity.position.y = 64;
+      bot.entity.position.z = 1.5;
+      return { status: "completed", elapsedMs: 5 };
+    }) as never;
+    const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+    bobbing();
+    assert.ok(walks > 0, "the giver walked down to the friend's floor");
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+  });
+
+  // Review 2027-01-02 (task 21, blocking): with no height read yet, a giver higher than the friend must still walk down to them.
+  dropTest(`hand-over over water: a friend 3 below, four blocks off, with no wait read yet, is walked down to and tossed to (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, bobbing } = friendAtAnotherHeight(clock, { giverY: 67, devX: 4, ticksPerSecond });
+    const navigate = navigateAskingGoal(bot, [new Vec3(4.5, 64, 1.5)]);
+    const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+  });
+
+  dropTest(`hand-over over water: a friend 3 above on deep water, four blocks off, is told so (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, harness } = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+    harness.world.setCell(new Vec3(0, 63, 0), "stone");
+    for (let y = 60; y <= 67; y += 1) harness.world.setCell(new Vec3(4, y, 0), "water");
+    harness.otherPlayers.join("Dev", new Vec3(4, 67, 0.5));
+    const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate: (async () => noPath) as never, recipientWaitMs: 5_000 }), createDiscardedItems()));
+    assert.match(formatDropItemResult(result), /RECIPIENT_OUT_OF_REACH\] Dev stands still 3 blocks above me/);
+  });
+
+  dropTest(`hand-over over water: a route that stops beside a friend at the peak of the bob is tossed from there (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, harness, recipient, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    bobbing();
+    for (const y of [64, 65]) harness.world.setCell(new Vec3(4, y, 0), "water");
+    recipient.moveTo(new Vec3(4, 65.9, 0.5));
+    const stopsBeside = () => {
+      bot.entity.position.x = 2.5;
+      // The peak was the moment of the arrival: the wait then reads the bottom of the bob.
+      void clock.sleep(50).then(() => recipient.moveTo(new Vec3(4, 64, 0.5)));
+      return noPath;
+    };
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000, stopsBeside), createDiscardedItems()));
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+  });
+
+  dropTest(`hand-over over water: beside a friend at the peak of the bob with a wall between, the walk goes round and digs nothing (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    bobbing();
+    for (const y of [64, 65, 66]) harness.world.setCell(new Vec3(1, y, 0), "stone");
+    const movements: unknown[] = [];
+    const createMovements = ((_bot: unknown, overrides: unknown) => {
+      movements.push(overrides);
+      return {};
+    }) as never;
+    await run(dropItem(bot, handOverRequest, {}, deps({ navigate: (async () => noPath) as never, createMovements }), createDiscardedItems()));
+    assert.deepEqual(movements[0], { allowDigging: false, scaffolding: false });
+  });
+}
+
+// Review 2027-01-02 (last-rest) finding 1: the walk up judged its goal at the friend's height of the moment, the peak of the bob.
+// A route met where the giver stood then ended with no step, and the wait read the bottom and said "away". The stand-in asks the
+// real goal (`goal.resolve`) whether a cell is good, as the search does, so this test is red on the walk's goal alone.
+const BOB_START_STEPS = [0, 2.5, 5, 7.5, 10, 12.5, 15, 17.5];
+
+/** The friend's feet at `step` of a 20-step bob between 64 and 65.9, 50 ms a step: the peak at step 0, the bottom at step 10. */
+const bobFeetAt = (step: number) => 64.95 + 0.95 * Math.cos((2 * Math.PI * step) / 20);
+
+/**
+ * A navigation stand-in that asks the real goal: a goal already met where the bot stands ends the route at once, with no step,
+ * as the search does; otherwise the route goes to the first of `cells` the goal holds at, and with none it is `noPath` with
+ * the bot where it was. `world` answers the goal's block questions (`holdsInWorld`).
+ */
+function navigateAskingGoal(bot: FakeBot, cells: readonly Vec3[], world: object = {}) {
+  const holdsAt = (goal: Goal, feet: { x: number; y: number; z: number }): boolean => {
+    const friend = bot.players.Dev!.entity!;
+    const resolved = goal.resolve({
+      ...observation(),
+      position: { x: feet.x, y: feet.y, z: feet.z },
+      entities: new Map([[friend.id, { id: friend.id, position: friend.position, width: friend.width, height: friend.height }]]),
+    });
+    if (resolved.kind !== "active") return false;
+    const node = { feet: { x: Math.floor(feet.x), y: Math.floor(feet.y), z: Math.floor(feet.z) }, remainingScaffolds: 0, overlayId: "" };
+    return resolved.isSatisfied(node, world as never);
+  };
+  return (async ({ goal }: { goal: Goal }) => {
+    if (holdsAt(goal, bot.entity.position)) return { status: "completed", elapsedMs: 5 };
+    const cell = cells.find((candidate) => holdsAt(goal, candidate));
+    if (!cell) return noPath;
+    bot.entity.position.x = cell.x;
+    bot.entity.position.y = cell.y;
+    bot.entity.position.z = cell.z;
+    return { status: "completed", elapsedMs: 5 };
+  }) as never;
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const phase of BOB_START_STEPS) {
+    dropTest(`hand-over over water: a friend 3 below, bobbing from step ${phase}, is walked down to and tossed to, not ended at the peak of the bob (${ticksPerSecond} tps, finding 1)`, async ({ clock, run }) => {
+      const { bot, harness } = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: 67, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+      digPoolAndBank(harness.world);
+      for (const y of [64, 65]) harness.world.setCell(new Vec3(2, y, 0), "water");
+      const dev = harness.otherPlayers.join("Dev", new Vec3(2, bobFeetAt(phase), 0.5));
+      let step = phase;
+      const stopBob = clock.every(() => {
+        step += 1;
+        dev.moveTo(new Vec3(2, bobFeetAt(step), 0.5));
+      }, 50);
+      const navigate = navigateAskingGoal(bot, [new Vec3(0.5, 64, 1.5)]);
+      const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+      stopBob();
+      assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+    });
+  }
+}
+
+// Review 2027-01-02 (final) SF3: with a fence between the giver and the friend, the walk's sides judged the live height of the
+// bob (`holds`, `holdsInWorld`), so at the peak no side passed the toss test and the route said "no path". Each bob is seen at
+// eight starting phases, 20 and 10 ticks a second; none may be refused.
+for (const ticksPerSecond of [20, 10]) {
+  for (const top of [64.9, 65.9]) {
+    for (const phase of BOB_START_STEPS) {
+      dropTest(`hand-over over water: a fence between, a friend bobbing 64 to ${top} from step ${phase} is tossed to from a side (${ticksPerSecond} tps, SF3)`, async ({ clock, run }) => {
+        const { bot, harness } = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.7, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+        for (const y of [62, 63, 64]) harness.world.setCell(new Vec3(2, y, 0), "water");
+        harness.world.setCell(new Vec3(1, 64, 0), "oak_fence");
+        const bobAt = (step: number) => 64 + ((top - 64) / 2) * (1 + Math.cos((2 * Math.PI * step) / 20));
+        const dev = harness.otherPlayers.join("Dev", new Vec3(2.5, bobAt(phase), 0.5));
+        let step = phase;
+        const stopBob = clock.every(() => {
+          step += 1;
+          dev.moveTo(new Vec3(2.5, bobAt(step), 0.5));
+        }, 50);
+        const sides = [new Vec3(2.5, 64, 1.5), new Vec3(2.5, 64, -0.5), new Vec3(3.5, 64, 0.5)];
+        const navigate = navigateAskingGoal(bot, sides, { blockAt: liveBlockReader(bot) });
+        const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+        stopBob();
+        assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+      });
+    }
+  }
+}
 
 dropTest("hand-over: a toss nobody took is no deliberate discard any more, so pick_up_items can take it back (F6, trade s1d)", async ({ clock, run }) => {
   const { bot } = handOver(clock);

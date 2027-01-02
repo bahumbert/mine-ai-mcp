@@ -10,6 +10,7 @@ import { type BlockPosition, type WorldView, blockLabel, loadedObservation } fro
 import { waterMiningStance } from "../world/water.js";
 import type { EffectFailureCause, NavigationBot } from "../bot.js";
 import { prepareExcavation } from "../movements/excavation.js";
+import { eyesWetStandingAt } from "../search/dig-context.js";
 
 export interface BreakBlockInPlaceOptions {
   readonly movements: MovementPolicy;
@@ -62,7 +63,10 @@ function inPlaceExcavationPolicy(
   };
 }
 
-/** Execute every prepared column dig from the current stance under the same support requirement. */
+/**
+ * Execute every prepared column dig from the current stance under the same support requirement. With the eyes under
+ * water a dig that outlasts a breath is refused for this stance (`prepareExcavation`).
+ */
 export async function breakBlockInPlace(
   dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
   options: BreakBlockInPlaceOptions,
@@ -83,6 +87,8 @@ export async function breakBlockInPlace(
       onGround: observation.stance === "supported",
       aquaAffinity: observation.player.aquaAffinity,
       effects: observation.player.effects,
+      breathesUnderWater: observation.player.breathesUnderWater,
+      eyesWetStanding: eyesWetStandingAt((x, y, z) => dependencies.world.blockAt(x, y, z), observation.position),
     },
     policy,
   });

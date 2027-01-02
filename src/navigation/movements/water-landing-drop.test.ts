@@ -42,7 +42,7 @@ function dropsEast(
     .generate(
       planningStart({ x: 0, y: top, z: 0 }),
       { world, policy: createMovementPolicy({ allowDigging: false, allowPlacing: false, ...reach }), player: WELL_FED },
-      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+      { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false },
     )
     .toArray()
     .filter((m) => m.to.x === 1 && m.to.z === 0 && (m.step.kind === "drop" || m.step.kind === "bucket_drop"))
@@ -60,7 +60,7 @@ test("unarmed landing steps match the serialized pre-change fixtures", () => {
     const world = pillarOverPool(top, depth);
     const rows = createMovementCatalogue().generate(planningStart({ x: 0, y: top, z: 0 }), {
       world, player: WELL_FED, policy: createMovementPolicy({ allowDigging: false, allowPlacing: false, maximumBucketDrop }),
-    }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+    }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }).toArray();
     assert.equal(JSON.stringify(rows.find((m) => m.to.x === 1 && m.to.z === 0)?.step), expected);
   }
 });
@@ -72,7 +72,7 @@ test("a 25-block fall into three-deep water is planned, landing in the water", (
     world: pillarOverPool(30, 3), player: WELL_FED,
     policy: createMovementPolicy({ allowDigging: false, allowPlacing: false, hurtingDrop: { budget: 2, rule: { safe: 3, multiplier: 1 } } }),
     refusedDrop: (drop) => refusals.push(drop),
-  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false }).toArray();
   const water = movements.find((movement) => movement.to.x === 1 && movement.to.y === 3 && movement.to.z === 0);
   assert.equal(water?.step.hurtingDrop, undefined);
   assert.equal(water?.step.cost.hazardPenalty, 54);

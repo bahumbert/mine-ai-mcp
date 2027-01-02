@@ -10,7 +10,7 @@ import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
-import { applyBuilds, builds, GLASS_RECIPES, knowing, levelingWorld } from "../skills/skill-fixtures.test.ts";
+import { applyBuilds, builds, GLASS_RECIPES, HOUSE_RECIPES, knowing, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -505,9 +505,9 @@ for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old r
     assert.deepEqual(drops.filter((item) => item === "arrow"), scenario === "archer" || scenario === "low arrows" || scenario === "arrow only" ? ["arrow"] : []);
     const ranged = input?.opportunities.find((item) => item.text.includes("stance prefers ranged"));
     assert.equal(Boolean(ranged), scenario === "archer" || scenario === "old runtime" || scenario === "arrow only");
-    if (scenario === "archer") assert.match(ranged!.text, /get_items bow \(from stick\).*arrows.*from flint.*skeleton/u);
-    if (scenario === "low arrows") assert.ok(input?.opportunities.some((item) => /your bow has 15 arrows; get_items arrow.*flint.*skeleton/u.test(item.text)));
-    if (scenario === "old runtime" || scenario === "arrow only") assert.doesNotMatch(ranged!.text, /get_items (?:null|undefined)/u);
+    if (scenario === "archer") assert.match(ranged!.text, /craft_item makes bow from what you carry, get_items fetches what is short \(from stick\).*arrows.*from flint.*skeleton/u);
+    if (scenario === "low arrows") assert.ok(input?.opportunities.some((item) => /your bow has 15 arrows; craft_item makes arrow from what you carry, get_items fetches what is short \(from flint.*skeleton/u.test(item.text)));
+    if (scenario === "old runtime" || scenario === "arrow only") assert.doesNotMatch(ranged!.text, /(?:craft_item makes|get_items) (?:null|undefined)/u);
   });
 }
 
@@ -1489,27 +1489,26 @@ test("a step whose items keep increasing is not stopped, and a collect step is l
   }
 });
 
-test("a step whose target never rises but another item does is not stopped; one where nothing rises still is", async () => {
-  // Live 2026-10-10 run 8: "get 48 dark_oak_stairs" gathered 20 dark_oak_log for its planks and was stopped for no stairs.
+test("a fetch whose declared input rises is not stopped (live 2026-10-10 run 8: the logs for the planks for the stairs)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
   const runtime = new FakeRuntime();
-  runtime.durations.collect_mob_drop = 300;
+  runtime.simulateInventory = true;
+  runtime.recipes = { oak_planks: HOUSE_RECIPES.oak_planks };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }] };
+  runtime.durations.collect_block = 300;
   const { agent, chat, action, stop } = clockedAgentFor(clock, runtime, {}, QUICK_GAIN);
-  const gains = clock.every(() => runtime.addItem("dark_oak_log", 1), 30);
+  // Logs come only while they are being collected: rising before the collect, there would be nothing to collect.
+  const gains = clock.every(() => {
+    if (runtime.submitted.some((call) => call.tool === "collect_block")) runtime.addItem("oak_log", 1);
+  }, 30);
   try {
-    chat.reply({ say: "Okay!", route: "act", request: "get 8 ink_sac" }, { say: "Got them!" });
-    action.reply(HUNT, { done: "got the ink" });
-    await settleInSlices(clock, agent.handle(say("Steve", "get me 8 ink sacs")));
+    chat.reply({ say: "Okay!", route: "act", request: "get 4 oak_planks" }, { say: "Got them!" });
+    action.reply({ step: { skill: "get_items", items: [{ item: "oak_planks", count: 4 }] } }, { done: "got the planks" });
+    await settleInSlices(clock, agent.handle(say("Steve", "get me 4 oak planks")));
     await untilInSlices(clock, () => runtime.said.length === 2, 5_000);
-    assert.equal(runtime.cancelled.length, 0, "logs rising against a 120 ms window: the chain is progressing");
-    gains();
-    runtime.durations.collect_mob_drop = 100_000;
-    chat.reply({ say: "Okay!", route: "act", request: "get 8 ink_sac" }, { say: "No squid, sorry!" });
-    action.reply(HUNT, { give_up: "no squid" });
-    await settleInSlices(clock, agent.handle(say("Steve", "get me 8 ink sacs again")));
-    await untilInSlices(clock, () => runtime.said.length === 4, 5_000);
-    assert.equal(runtime.cancelled.length, 1, "nothing rose: stopped as before");
+    assert.equal(runtime.cancelled.length, 0, "logs rising against a 120 ms window: the planks' input");
+    assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1);
   } finally {
     gains();
     await stop();

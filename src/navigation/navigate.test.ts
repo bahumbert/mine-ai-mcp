@@ -643,7 +643,7 @@ for (const rate of [20, 10] as const) {
 }
 
 test("the escape's hurting retry is asked with held as the failed search has it: held on the pillar, not held after a search that went 10 blocks", async () => {
-  const live = { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } };
+  const live = { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 };
   const rows = [
     { scene: pillarScene(), goal: exactBlockGoal({ x: 2, y: 63, z: 0 }), held: true },
     { scene: { start: new Vec3(-4.5, 63, 0.5) }, goal: exactBlockGoal({ x: -5, y: 70, z: 0 }), held: false },

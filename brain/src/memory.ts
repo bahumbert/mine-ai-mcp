@@ -71,6 +71,8 @@ export interface ShelterHole {
   readonly z: number;
   readonly depth: number;
   readonly roofed: boolean;
+  /** The dimension it was dug in; a note saved before it was kept has none. */
+  readonly dimension?: string;
   readonly at: string;
 }
 
@@ -316,7 +318,7 @@ const memorySchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("shelter"),
-    hole: z.object({ x: z.number(), y: z.number(), z: z.number(), depth: z.number().int().min(0), roofed: z.boolean(), at: z.string() }),
+    hole: z.object({ x: z.number(), y: z.number(), z: z.number(), depth: z.number().int().min(0), roofed: z.boolean(), dimension: z.string().min(1).optional(), at: z.string() }),
   }),
   z.object({
     kind: z.literal("activity_time"),

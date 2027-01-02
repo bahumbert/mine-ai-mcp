@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseViewStatusRequest, viewStatusResultSchema } from "./contract.js";
 import { createViewStatusAction, formatViewStatusResult, observeLiveSituation } from "./view-status.js";
+import { watchNightFacts } from "./night-facts.js";
+import { hearSleepCount } from "../../test-support/fake-bot/fake-bot-sleep.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { idleActivity, registry, FEET, loaded, liveBot } from "./view-status-fixtures.test.js";
 import { emitFakeTags } from "../../test-support/fake-bot/fake-bot-tags.js";
@@ -776,6 +778,18 @@ test("a carried diamond_sword reports families [sword]; item_families names ship
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
   assert.equal((await observeLiveSituation(bot, data, idleActivity)).item_families.source, "server");
+});
+
+test("the night line says the night ends only if nobody sleeps, and the clock carries the sleepers the server needs", async (t) => {
+  const bot = liveBot();
+  const watch = watchNightFacts(bot);
+  t.after(() => watch.dispose());
+  hearSleepCount(bot, 1, 2);
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const situation = await observeLiveSituation(bot, data, idleActivity);
+  assert.equal(situation.clock.sleepersNeeded, 2);
+  assert.equal(situation.clock.lastNightsMinutes, undefined, "no night was seen end, so none is listed");
+  assert.match(formatViewStatusResult({ status: "succeeded", situation }), /day breaks in 9633 ticks \(~8 min\) if nobody sleeps/);
 });
 
 test("a carried raw food names its cooked form", async (t) => {

@@ -1,6 +1,6 @@
 /** What one navigation run reports about itself: status while live, evidence when settled. */
 import type { SearchEvidence } from "../search/search-result.js";
-import type { MovementKind } from "../movements/movement.js";
+import type { MovementKind, PlannedStep } from "../movements/movement.js";
 import type { BlockPosition, NavigationObservation } from "../world/world.js";
 import type { UnrestoredPassage } from "../execution/opened-passages.js";
 import type { RefusedDrop } from "../movements/catalogue.js";
@@ -73,6 +73,8 @@ export interface NavigationEvidence {
   readonly escapeRelaxed?: readonly string[];
   /** The farmland block this run came down on as its last resort; absent when it came down on none. */
   readonly farmlandLanding?: BlockPosition;
+  /** Steps completed onto a cell beside lava at rest. */
+  readonly besideLavaSteps?: number;
   readonly searches: number;
   readonly searchSlices: number;
   readonly plans: number;
@@ -110,19 +112,26 @@ export type NavigationFailure =
   | {
       readonly kind: "no_path";
       readonly refusedDrop?: RefusedDrop;
-      /** The drop below a held walk that was not taken (`hurting-drop.ts`). */
+      /** The drop below a held walk, or the jump that is the only way on, that was not taken (`hurting-drop.ts`). */
       readonly heldDrop?: HeldDrop;
+      /** The request can accept a jump (`hurtingDrop`): its answer names one itself, so the failure text does not. */
+      readonly acceptsRisk?: true;
+      /** The run took its consent to a certain drop and it led nowhere: a jump left out is then gone to by its landing. */
+      readonly dropLedNowhere?: true;
       readonly health?: number;
       readonly criticalHealth?: number;
       readonly search: SearchEvidence;
       readonly closest: ClosestNodeEvidence;
       readonly after?: MovementFailure;
+      /** The consented step a route with nothing before it was cut before, for a proof to name. */
+      readonly cutBefore?: PlannedStep;
     }
   | {
       readonly kind: "search_limit";
       readonly search: SearchEvidence;
       readonly limit: SearchLimitEvidence;
       readonly after?: MovementFailure;
+      readonly cutBefore?: PlannedStep;
     }
   | {
       readonly kind: "no_progress";

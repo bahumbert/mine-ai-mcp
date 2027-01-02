@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-lava-touch-damage
+tags:
+  - contract
+  - exclusive
+description: The health one tick in a lava cell costs a body at rest, its burn taken out (each on_fire hurt is 1 health). Contract check tests/minecraft/contract/checks/lava-touch-damage.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts).
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: lava-touch-damage
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - gamerule naturalRegeneration false
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 240 # seconds: a burn of 300 ticks (15 s) and the settle, at 20 and at 10 tps
+  goals:
+    - kind: completion
+      who: Actor

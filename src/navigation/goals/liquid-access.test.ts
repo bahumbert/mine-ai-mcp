@@ -10,7 +10,7 @@ import { IncrementalSearch } from "../search/search.js";
 
 const source = { x: 3, y: 62, z: 0 };
 const lid = { ...source, y: 63 };
-const dry = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} };
+const dry = { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {}, breathesUnderWater: false, eyesWetStanding: false };
 
 function pocket() {
   const world = flatWorld();

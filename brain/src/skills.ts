@@ -76,7 +76,7 @@ export interface SkillContext {
    * The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its
    * own trip. Beside them the drop a held `go_to` told of, which the same `go_to` may take.
    */
-  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip" | "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop">;
+  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip"> & import("./skills/held-drop.ts").DropMemory;
   /** Told what a step took from its own chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
   readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
   /** Told what a recovered death pile brought back, with the death it came from. */
@@ -166,6 +166,8 @@ export interface SkillContext {
   readonly progress?: (fact: string, how?: true | { readonly now?: boolean }) => void;
   /** Told where a fetch is travelling to (a place it saw the block), and null when it arrived or gave up: getting nearer counts as progress for the no-gain stop. */
   readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
+  /** Told the item names the step's work needs on the way to what it was asked: only those and its targets reset the no-gain stop. */
+  readonly wants?: (items: Iterable<string>) => void;
   /** Told that the step is alive without doing anything the brain can see (a follower holding beside a player who stands still): resets the silence limit. */
   readonly alive?: () => void;
   /** Told that the step's work is another activity from now on (the house's site preparation is terraforming). */
@@ -225,7 +227,7 @@ export interface SkillContext {
   readonly animalUseNotes?: () => readonly AnimalUse[];
   /** The agent's hostile-interruption memory, retained across objectives and gatherings. */
   readonly hostileInterruptions?: HostileInterruptions;
-  /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
+  /** The creatures whose kept places an explore already told in this objective (by name), kept for its life by the agent: once all of an explore's creatures are in it, that explore walks. Absent: no explore tells one. */
   readonly toldPlaces?: Set<string>;
   /** The items a told get_items answer named in this objective (`get_items:<item>`), kept with the explore keys: each is told once. Absent once a step of the objective failed, so a refused fetch walks. */
   readonly toldItems?: Set<string>;
@@ -332,15 +334,17 @@ export type SkillResult =
     readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
     /** `noFreeCell` (as on `failed`): a `store_items` whose chest found no free cell at the home, done by its bed. */
     readonly noFreeCell?: true;
-    readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt;
+    readonly partly?: true; readonly built?: true; readonly explored?: ExploreOutcome; readonly told?: true; readonly held?: true; readonly bred?: BreedAnimalsReceipt;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
     /** For a small home told as lacking its sign: its door, and the detail's words that ask for the sign (false once one hangs). */
-    readonly noSign?: { readonly door: Position; readonly words: string };
+    readonly noSign?: { readonly door: Position; readonly words: string; readonly after?: string };
     /** Nothing of the step's work is left: the job it was for is done, no part of it goes on (spec 2026-12-26-l7-goal-end D1). */
     readonly whole?: true;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
+    /** `keptShut`: a shelter left its hole shut (or its open roof as it was) because a hostile mob waits at the way out: the detail names the mob, the stay and the leave (spec 2027-01-01-p5-nights D4). */
+    readonly keptShut?: true;
     /** An errand's give that put `taken` in the asker's own chest, not in their hands; the village board has counted it. */
     readonly inChest?: true;
     /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
