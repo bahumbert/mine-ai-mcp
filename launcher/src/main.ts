@@ -2,7 +2,7 @@
 // entry and the player do exactly that). Each command lives in its own module; this file only routes and reports.
 import { join } from "node:path";
 import { realCliContext, UsageError, type CliContext } from "./cli-context.ts";
-import { EXPECT_CONSOLE_FLAG, realConsoleDeps, runConsole, type ConsoleDeps } from "./client.ts";
+import { EXPECT_CONSOLE_FLAG, realConsoleDeps, runConsole, whereToTypeLine, type ConsoleDeps } from "./client.ts";
 import { runConfigureCommand, type ConfigureDeps } from "./configure-command.ts";
 import { realControlCommandDeps, runBotCommand, runStatusCommand, runStopCommand, type ControlCommandDeps } from "./control-commands.ts";
 import { realDoctorDeps, runDoctor, type DoctorDeps } from "./doctor.ts";
@@ -14,7 +14,8 @@ import { guardWithJobObject, realStartDeps, runStartCommand, type StartDeps } fr
 
 export const COMMANDS = ["console", "start", "stop", "status", "doctor", "install", "configure", "bot", "help"] as const;
 
-export const USAGE = `Usage: craftyfolk <command>
+export const usage = (appRoot: string): string => `Usage: craftyfolk <command>
+${whereToTypeLine(appRoot)}
   help | --help | -h            show this text (nothing is started)
   console                       open CraftyFolk (starts it if needed; closing the window stops it)
   start                         run the background launcher (the console does this for you)
@@ -80,7 +81,7 @@ const ARGUMENTS_TAKEN: Readonly<Record<Exclude<(typeof COMMANDS)[number], "insta
   stop: { allowed: [] },
   status: { allowed: [] },
   doctor: { allowed: [] },
-  // The flag the console passes; it is not in USAGE, so the refusal never offers it (typed by hand it makes the launcher quit).
+  // The flag the console passes; it is not in the usage text, so the refusal never offers it (typed by hand it makes the launcher quit).
   start: { allowed: [EXPECT_CONSOLE_FLAG] },
   bot: { max: 2 },
 };
@@ -125,7 +126,7 @@ export async function runCli(argv: readonly string[], context: CliContext, overr
   const [command = "", ...args] = argv;
   // Before any routing: no command may start a program when the player only asked how to use it.
   if (command === "help" || argv.some((argument) => HELP_FLAGS.includes(argument))) {
-    context.out(USAGE);
+    context.out(usage(context.appRoot));
     return 0;
   }
   try {
@@ -133,7 +134,7 @@ export async function runCli(argv: readonly string[], context: CliContext, overr
   } catch (error) {
     const isUsage = error instanceof UsageError || (error as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS") === true;
     context.err((error as Error).message);
-    if (isUsage) context.err(USAGE);
+    if (isUsage) context.err(usage(context.appRoot));
     return isUsage ? 2 : 1;
   }
 }

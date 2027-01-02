@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { bannerLines, emphasise, runConsole, startBackgroundLauncher, type ConsoleDeps } from "./client.ts";
+import { bannerLines, emphasise, realConsoleDeps, runConsole, startBackgroundLauncher, type ConsoleDeps } from "./client.ts";
 import { startControlServer, type LauncherLock } from "./control.ts";
 import type { StackStatus } from "./stack.ts";
-import { freeTestPort, RecordingHandlers, STATUS as RUNNING } from "./cli-test-support.ts";
+import { freeTestPort, RecordingHandlers, STATUS as RUNNING, until } from "./cli-test-support.ts";
 
 const STATUS: StackStatus = { ...RUNNING, bots: [] };
 
@@ -21,11 +21,14 @@ interface Harness {
   deps: ConsoleDeps;
 }
 
+const APP = "C:/Users/p/AppData/Local/Programs/MineAI";
+
 function harness(find: () => LauncherLock | null, extra: Partial<ConsoleDeps> = {}): Harness {
   const h: Harness = { out: [], enterWaits: 0, sleeps: 0, deps: undefined as unknown as ConsoleDeps };
   let time = 0;
   h.deps = {
     logsFolder: "C:\\MineAI\\logs",
+    appRoot: APP,
     findRunningLauncher: async () => find(),
     startLauncher: () => {},
     fetch,
@@ -47,14 +50,15 @@ test("a running launcher: the client prints the banner, then the lines, and ends
   control.publish("Ayla is running (host port 25575).");
   const h = harness(() => ({ pid: 1, controlPort: control.port, startedAt: 0 }));
   const finished = runConsole(h.deps);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await until(() => h.out.includes("Ayla is running (host port 25575)."));
   control.publish("Brea is running (host port 25576).");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await until(() => h.out.includes("Brea is running (host port 25576)."));
   await control.close();
   assert.equal(await finished, 0);
   const text = h.out.join("\n");
   assert.match(text, /localhost:25565/u);
   assert.match(text, /settings\.json/u);
+  assert.ok(h.out.includes(`To type a craftyfolk command, open ${APP} in File Explorer, type cmd in the address bar and press Enter.`));
   assert.ok(h.out.indexOf("Ayla is running (host port 25575).") > h.out.findIndex((line) => line.includes("localhost:25565")), "the banner comes first");
   assert.ok(h.out.includes("Brea is running (host port 25576)."));
   assert.match(h.out.at(-1)!, /stopped/u);
@@ -232,13 +236,13 @@ for (const [label, status, patterns, absent] of [
   [
     "no settings file has no Model line (the defaults are not the player's choice) and no settings text of its own (the stack's line is the one the player reads)",
     { ...STATUS, server: "none", join: null, settingsFound: false },
-    [/Settings: C:\/MineAI\/settings\.json/u, /Close this window to stop/u],
+    [/Settings: C:\/MineAI\/settings\.json/u, /Close this window to stop/u, /To type a craftyfolk command, open C:\/Users\/p\/AppData\/Local\/Programs\/MineAI in File Explorer/u],
     [/Model:/u, /No settings file/u, /No Minecraft server is set/u],
   ],
   ["a local server names the model and tells that closing the window stops everything", STATUS, [/gemma4:12b/u, /Close this window to stop/u], []],
 ] as const) {
   test(`the banner of ${label}`, () => {
-    const text = bannerLines(status).join("\n");
+    const text = bannerLines(status, APP).join("\n");
     for (const pattern of patterns) assert.match(text, pattern);
     for (const pattern of absent) assert.doesNotMatch(text, pattern);
   });
@@ -271,10 +275,10 @@ for (const [label, status, emphasised] of [
   ["remote server", { ...STATUS, server: "remote", join: "play.example:25570", commands: { prefix: "!", audience: "disabled" } }, ["The bots join play.example:25570. That server must be vanilla or Paper Minecraft 1.21.4 with online-mode=false.", "Chat commands are off (commands.enabled is false in the settings file)."]],
 ] as const) {
   test(`the ${label} banner: the join line and the chat-commands line are bold with color on and no other line is; with color off nothing changes`, () => {
-    const plain = bannerLines(status);
-    assert.deepEqual(bannerLines(status, (line) => emphasise(line, false)), plain);
+    const plain = bannerLines(status, APP);
+    assert.deepEqual(bannerLines(status, APP, (line) => emphasise(line, false)), plain);
     assert.deepEqual(
-      bannerLines(status, (line) => emphasise(line, true)),
+      bannerLines(status, APP, (line) => emphasise(line, true)),
       plain.map((line) => ((emphasised as readonly string[]).includes(line) ? BOLD(line) : line)),
     );
     assert.equal(plain.filter((line) => (emphasised as readonly string[]).includes(line)).length, 2, "both lines are lines of the banner");
@@ -307,14 +311,18 @@ for (const [label, commands, patterns, absent] of [
   ["commands turned off", { prefix: "!", audience: "disabled" }, [/chat commands are off/iu, /commands\.enabled/u], [/!bot start/u, /command-players/u]],
 ] as const) {
   test(`the banner tells the chat commands for ${label}`, () => {
-    const text = bannerLines({ ...STATUS, commands }).join("\n");
+    const text = bannerLines({ ...STATUS, commands }, APP).join("\n");
     for (const pattern of patterns) assert.match(text, pattern);
     for (const pattern of absent) assert.doesNotMatch(text, pattern);
   });
 }
 
 test("the banner of a stack with no server says nothing about chat commands", () => {
-  assert.doesNotMatch(bannerLines({ ...STATUS, server: "none", join: null }).join("\n"), /chat command/iu);
+  assert.doesNotMatch(bannerLines({ ...STATUS, server: "none", join: null }, APP).join("\n"), /chat command/iu);
+});
+
+test("the real console deps carry the app folder, not the data folder", () => {
+  assert.equal(realConsoleDeps("C:/data", "C:/app").appRoot, "C:/app");
 });
 
 test("the background launcher is started detached, hidden, with no console handles", () => {

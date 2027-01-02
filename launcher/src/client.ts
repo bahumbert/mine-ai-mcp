@@ -18,6 +18,8 @@ export const EXPECT_CONSOLE_FLAG = "--expect-console";
 
 export interface ConsoleDeps {
   readonly logsFolder: string;
+  /** The program folder of this install: where `craftyfolk.cmd` is, for the line that says where to type a command. */
+  readonly appRoot: string;
   findRunningLauncher(): Promise<LauncherLock | null>;
   startLauncher(): void;
   fetch: typeof fetch;
@@ -39,6 +41,9 @@ function chatCommandsLine({ prefix, audience }: StackStatus["commands"]): string
   return "Chat commands are off (commands.enabled is false in the settings file).";
 }
 
+/** The setup puts `craftyfolk.cmd` in the program folder and changes no PATH, so a command is typed from that folder. */
+export const whereToTypeLine = (appRoot: string): string => `To type a craftyfolk command, open ${appRoot} in File Explorer, type cmd in the address bar and press Enter.`;
+
 const BOLD_ON = "\x1b[1m";
 const STYLE_OFF = "\x1b[0m";
 
@@ -54,7 +59,7 @@ export function emphasise(line: string, color: boolean): string {
  * With no settings file the status holds the defaults, so neither a model nor a server problem is the player's choice:
  * the stack's own line (`noServerLine`, replayed to every console from the backlog) is the one text about it.
  */
-export function bannerLines(status: StackStatus, mark: (line: string) => string = (line) => line): string[] {
+export function bannerLines(status: StackStatus, appRoot: string, mark: (line: string) => string = (line) => line): string[] {
   // `!== false`: a launcher started before this field existed does not send it.
   const settingsFound = status.settingsFound !== false;
   const lines = ["CraftyFolk"];
@@ -64,7 +69,7 @@ export function bannerLines(status: StackStatus, mark: (line: string) => string 
     lines.push(mark(`The bots join ${status.join}. That server must be vanilla or Paper Minecraft ${status.minecraftVersion} with online-mode=false.`));
   } else if (settingsFound) lines.push(`No Minecraft server is set. Put one in ${status.settingsPath} ("server"), then open CraftyFolk again.`);
   if (status.server !== "none") lines.push(mark(chatCommandsLine(status.commands)));
-  lines.push(`Settings: ${status.settingsPath}`, "Close this window to stop CraftyFolk.", "");
+  lines.push(`Settings: ${status.settingsPath}`, whereToTypeLine(appRoot), "Close this window to stop CraftyFolk.", "");
   return lines;
 }
 
@@ -170,7 +175,7 @@ export async function runConsole(deps: ConsoleDeps): Promise<number> {
     await deps.waitForEnter();
     return 1;
   }
-  for (const line of bannerLines(ready.status, (line) => emphasise(line, deps.color))) deps.write(line);
+  for (const line of bannerLines(ready.status, deps.appRoot, (line) => emphasise(line, deps.color))) deps.write(line);
   if ((await showAttachedStream(deps, ready.launcher)) === "error") await deps.waitForEnter();
   return 0;
 }
@@ -190,6 +195,7 @@ export function waitForEnterOnConsole(): Promise<void> {
 export function realConsoleDeps(root: string, appRoot: string): ConsoleDeps {
   return {
     logsFolder: join(root, "logs"),
+    appRoot,
     findRunningLauncher: () => findRunningLauncher(root, realLockDeps),
     startLauncher: () => startBackgroundLauncher(process.execPath, appRoot),
     fetch,

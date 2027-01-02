@@ -1,6 +1,6 @@
 # Local Claude Minecraft run
 
-A Bun-based container runs vanilla Minecraft 1.21.4, CraftyFolk, and the installed Claude
+A Bun-based container runs a Minecraft 1.21.4 server (Paper by default), CraftyFolk, and the installed Claude
 Code CLI. Claude's completion ends the run: the launcher disconnects the bot and
 saves/stops Minecraft. `docker compose stop` follows the same shutdown path.
 
@@ -21,7 +21,7 @@ to Git commits:
 - Mine Labs: `08e7c0d4c8ea12d103f25e89af287731e3546e48`.
 - Block highlighter: `8fe2983f3be5fc562437d25cc8afbb715d5103c5`.
 
-Mine Labs is a development dependency; this playthrough runs vanilla Minecraft directly.
+Mine Labs is a development dependency; this playthrough does not use it.
 
 ## Run a playthrough
 

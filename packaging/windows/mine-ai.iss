@@ -282,7 +282,7 @@ end;
 
 // Right after the files are copied, in both modes and before any launcher call: the data folder, the marker that lets the
 // uninstaller delete it, and {app}\data-root.txt (one UTF-8 line) that tells the launcher where the folder is. Without the
-// last the launcher would work in the default folder, so a failure ends the setup (AllSetupStepsSucceed reads this).
+// last the launcher would work in the old MineAI folder, so a failure ends the setup (AllSetupStepsSucceed reads this).
 procedure WriteDataFolderFiles();
 var
   Folder: String;
@@ -1811,7 +1811,7 @@ begin
   end
   else if CurPageID = ModelPage.ID then
   begin
-    // Without data-root.txt the launcher steps of this page would work in the default folder.
+    // Without data-root.txt the launcher steps of this page would work in the old MineAI folder.
     if DataFolderFailure <> '' then
     begin
       MsgBox(DataFolderFailure, mbError, MB_OK);
@@ -1912,7 +1912,7 @@ begin
 end;
 
 // The uninstaller's questions. The data folder is read here once and every later use takes UninstallDataDir: by usPostUninstall
-// Inno has removed the uninstall key it comes from, and a late read would fall back to the default folder.
+// Inno has removed the uninstall key it comes from, and a late read would fall back to the old MineAI folder.
 function InitializeUninstall(): Boolean;
 begin
   Result := True;

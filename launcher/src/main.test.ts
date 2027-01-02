@@ -13,9 +13,10 @@ import type { DoctorDeps } from "./doctor.ts";
 import { INSTALL_STEP_NAMES } from "./install-command.ts";
 import { appRoot } from "./paths.ts";
 import { EXPECT_CONSOLE_FLAG } from "./client.ts";
-import { COMMANDS, runCli, USAGE, type CliDeps } from "./main.ts";
+import { COMMANDS, runCli, usage, type CliDeps } from "./main.ts";
 
 const setup = () => cliContext("main", appRoot());
+const USAGE = usage(appRoot());
 
 const doctorDeps: DoctorDeps = {
   diskLines: async () => [],
@@ -52,6 +53,14 @@ const nothingMayRun: Partial<CliDeps> = {
   doctorDeps: () => assert.fail("doctor deps were used"),
   guardChildren: () => assert.fail("install guard was used"),
 };
+
+test("the usage says where a craftyfolk command is typed", async () => {
+  for (const argv of [["--help"], ["fly"]]) {
+    const t = cliContext("usage", "C:/Games/CraftyFolk");
+    await runCli(argv, t.context, nothingMayRun);
+    assert.ok(t.out.some((text) => text.split("\n")[1] === "To type a craftyfolk command, open C:/Games/CraftyFolk in File Explorer, type cmd in the address bar and press Enter."), argv.join(" "));
+  }
+});
 
 test("--help or -h prints the usage and exits 0, whatever the command", async () => {
   assert.match(USAGE, /install disk \[--server-program paper\|vanilla\][\s\S]*disk only[\s\S]*saved[\s\S]*without saving/u);

@@ -39,8 +39,9 @@ graphics card, through Ollama, or on any OpenAI-compatible service.
 
 Every character has a file that says who it is. Fifteen examples come with the setup: Ayla is a cheerful wanderer who
 treats you as her travel partner, and Dirk is a prospector who never trades without a profit. You can change them or
-write your own. There are no command words to learn. You say what you want in the chat, and what a character does
-about it is its own decision: a companion will usually help, and a rival may well say no.
+write your own. You talk to them in your own words; the chat commands only list, start and stop them. What you say in
+the chat is a request, and what a character does about it is its own decision: a companion will usually help, and a
+rival may well say no.
 
 Left alone, they live in the world the way a player does. In our test games they cut wood, mine for iron, craft
 tools, eat, fight monsters or hide from them at night, and build themselves a house. Farming and keeping animals

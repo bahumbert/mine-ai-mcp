@@ -138,12 +138,13 @@ program folder, and an Ollama folder inside either of the others.
 **An update keeps the folders of the first install**: the folder pages do not show again. To move your data, uninstall
 and keep the data, move the folder yourself, then install again and choose the new place.
 
-If you installed an earlier version, which was called Mine AI, an update keeps your folders under their old name, `MineAI`. If you removed it and kept your data, the setup proposes that data folder again: keep it to find your worlds and bots.
+If you installed an earlier version, which was called Mine AI, an update keeps your folders under their old name, `MineAI`. If you removed it and kept your data, the setup proposes `%LOCALAPPDATA%\MineAI` again when your data is there. If you remove CraftyFolk or Mine AI and keep your data in a folder you chose, choose that folder again on the data folder page when you reinstall.
 
 ## Settings, data and logs
 
-Everything of yours is in your data folder, `%LOCALAPPDATA%\CraftyFolk\` unless you chose another (the launcher reads its
-place from `data-root.txt` in the program folder, or from the `MINE_AI_DATA_ROOT` environment variable):
+Everything of yours is in your data folder. It is `%LOCALAPPDATA%\CraftyFolk\` for a new install, `%LOCALAPPDATA%\MineAI\` if Mine AI
+kept it there before, or the folder you chose. The launcher reads its place from `data-root.txt` in the program folder, or from
+the `MINE_AI_DATA_ROOT` environment variable. The data folder holds:
 
 | Path | Holds |
 |---|---|
@@ -293,7 +294,7 @@ you leave out keeps the choice saved by an earlier install, else the first value
 | `/EULA=` | `accept` | Accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA). A local server (`/SERVER=local`) fails the install without it. |
 | `/CHECKUPDATES=` | `0` or `1` | Whether CraftyFolk checks for a newer release at each start. Left out: the saved choice at an update, on at a first install. |
 | `/STARTNOW=` | `0` or `1` | Start CraftyFolk when the install ends (default `0`). |
-| `/DATADIR=` | folder | Where CraftyFolk keeps your data (default `%LOCALAPPDATA%\CraftyFolk`). |
+| `/DATADIR=` | folder | Where CraftyFolk keeps your data. Left out: an update keeps the folder of the first install; a first install takes `%LOCALAPPDATA%\MineAI` when it holds data you kept and `%LOCALAPPDATA%\CraftyFolk` holds none, else `%LOCALAPPDATA%\CraftyFolk`. |
 | `/OLLAMADIR=` | folder | Where Ollama is installed when this setup installs it (default: Ollama's own folder). |
 | `/DELETEDATA=` | `0` or `1` | Uninstall only; see below (default `0`). |
 
