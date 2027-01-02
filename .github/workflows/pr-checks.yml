@@ -60,9 +60,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Bun version the setup ships
+        id: bun-pin
+        run: node -e 'console.log("version=" + require("./packaging/manifest.json").bun.url.match(/bun-v([0-9.]+)\//)[1])' >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: ${{ steps.bun-pin.outputs.version }}
       - run: bun install --frozen-lockfile
       - name: Tests with coverage
         shell: bash
@@ -100,9 +103,12 @@ jobs:
           submodules: true
           token: ${{ secrets.AGENT_REPO_TOKEN }}
           persist-credentials: false
+      - name: Bun version the setup ships
+        id: bun-pin
+        run: node -e 'console.log("version=" + require("./packaging/manifest.json").bun.url.match(/bun-v([0-9.]+)\//)[1])' >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: ${{ steps.bun-pin.outputs.version }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

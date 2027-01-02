@@ -89,7 +89,7 @@ test("supply chain: no submodule, no credential kept, Bun pinned to the manifest
   const manifestBun = /bun-v(\d+\.\d+\.\d+)\//u.exec(manifest.bun.url)?.[1];
   assert.ok(manifestBun, "the manifest's bun.url names bun-v<x.y.z>");
   const setupBun = stepUsing(build, "oven-sh/setup-bun");
-  assert.equal(setupBun.with?.["bun-version"], manifestBun);
+  assert.equal(setupBun.with?.["bun-version"], "${{ steps.bun-pin.outputs.version }}");
   assert.equal(setupBun.with?.["no-cache"], true);
   const thirdParty = allSteps.filter((step) => /^(oven-sh|signpath)\//u.test(step.uses ?? ""));
   assert.equal(thirdParty.length, 2);

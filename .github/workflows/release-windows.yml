@@ -68,11 +68,15 @@ jobs:
           fi
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "tagged=true" >> "$GITHUB_OUTPUT"
+      - name: Bun version the setup ships
+        id: bun-pin
+        timeout-minutes: 10
+        run: node -e 'console.log("version=" + require("./packaging/manifest.json").bun.url.match(/bun-v([0-9.]+)\//)[1])' >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         id: bun
         timeout-minutes: 10
         with:
-          bun-version: 1.4.2
+          bun-version: ${{ steps.bun-pin.outputs.version }}
           no-cache: true
       - name: Manifest version (branch run)
         id: manifest
