@@ -137,6 +137,28 @@ test("a navigate that ends in deep water fails the explore, and each explore aft
   assert.equal(back.status, "done", JSON.stringify(back));
 });
 
+test("a walk of one leg that then meets water with no land seen stops there, naming the boat when none is carried", async () => {
+  // Red first: before the change the stop is `exploring east stopped (east is water as far as you have seen (90% of the next 2 chunks)): now 32 blocks east`.
+  // No boat: the walk stops at the water with the note. A boat carried: the walk crosses the water, so there is no stop to note.
+  const noBoat = new FakeRuntime();
+  noBoat.walkOnNavigate = true;
+  noBoat.snapshot = { ...noBoat.snapshot, position: { x: 8, y: 64, z: 8 }, inventory: [] };
+  noBoat.water = { "3,0": 0.9, "4,0": 0.9 };
+  // chunks 8: the walk is longer than its first leg, so the water is met on the second leg.
+  const stopped = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8 }), contextFor(noBoat));
+  assert.equal(stopped.status, "failed", JSON.stringify(stopped));
+  assert.match(detailOf(stopped), /^exploring east stopped \(east is water as far as you have seen \(90% of the next 2 chunks\) \(deep water on the way needs a boat: get_items oak_boat\)\): now 32 blocks east/u);
+  assert.equal(navigateInputs(noBoat).length, 1, "one dry leg, none over the water");
+
+  const boat = new FakeRuntime();
+  boat.walkOnNavigate = true;
+  boat.snapshot = { ...boat.snapshot, position: { x: 8, y: 64, z: 8 }, inventory: [{ name: "oak_boat", count: 1 }] };
+  boat.water = { "3,0": 0.9, "4,0": 0.9 };
+  const crossed = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8 }), contextFor(boat));
+  assert.equal(crossed.status, "done", JSON.stringify(crossed));
+  assert.doesNotMatch(detailOf(crossed), /deep water on the way/u);
+});
+
 test("an abort while the water is read ends the explore stopped, with no navigate", async () => {
   const runtime = new FakeRuntime();
   runtime.walkOnNavigate = true;

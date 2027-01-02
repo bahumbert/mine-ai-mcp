@@ -489,7 +489,7 @@ test("explore stopped on the way says why and where it got to; known water ahead
   shore.snapshot = { ...shore.snapshot, position: { x: 8, y: 64, z: 8 } };
   shore.water = { "3,0": 1, "4,0": 1 };
   const stopped = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(shore));
-  assert.match(stopped.status === "failed" ? stopped.detail : "", /^exploring east stopped \(east is water as far as you have seen \(100% of the next 2 chunks\)\): now 32 blocks east/u);
+  assert.match(stopped.status === "failed" ? stopped.detail : "", /^exploring east stopped \(east is water as far as you have seen \(100% of the next 2 chunks\) \(deep water on the way needs a boat: get_items oak_boat\)\): now 32 blocks east/u);
 });
 
 test("explore for an item that only drops from blocks names those blocks and says the drop is rare", async () => {
@@ -1049,7 +1049,7 @@ test("explore that a leg opened an area names it when a later leg meets water an
   walkWithEvidence(runtime, [{ status: "succeeded", error: null, result: navigation(ownStored) }]);
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east" }), contextFor(runtime));
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match("detail" in result ? result.detail : "", /^exploring east stopped \(east is water as far as you have seen \(100% of the next 2 chunks\)\): now 32 blocks east.*; opened Ayla's protected area #4 \(owner Someone\) to leave it$/u);
+  assert.match("detail" in result ? result.detail : "", /^exploring east stopped \(east is water as far as you have seen \(100% of the next 2 chunks\) \(deep water on the way needs a boat: get_items oak_boat\)\): now 32 blocks east.*; opened Ayla's protected area #4 \(owner Someone\) to leave it$/u);
 });
 
 test("explore that a leg opened an area names it when a creature comes into sight at the leg's end", async () => {

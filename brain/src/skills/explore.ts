@@ -354,7 +354,8 @@ async function waterLeg(context: SkillContext, step: ExploreStep, walk: ExploreW
   const ahead = land !== null
     ? `${step.toward} is water ahead (${percent}); land seen about ${land.distance} blocks ${step.toward}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z}${await boatNote(context.runtime)}`
     : `${step.toward} is water as far as you have seen (${percent})`;
-  if (walked > 0) return { kind: "stop", text: ahead };
+  // A stop with no land seen names the boat too: the next walk needs one to cross (the land-seen text has it already).
+  if (walked > 0) return { kind: "stop", text: land === null ? `${ahead}${await boatNote(context.runtime)}` : ahead };
   if (land !== null) return { kind: "result", result: { status: "failed", detail: `${ahead}${walk.knownNote}` } };
   return { kind: "result", result: await waterAheadRefusal(context, walk.start, ahead, walk.knownNote) };
 }
