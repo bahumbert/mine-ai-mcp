@@ -36,16 +36,19 @@ export function bodyHarmOf(policy: MovementPolicy, weighed: boolean, accepted = 
 
 /**
  * A price that only steers never makes a goal unreachable (spec `2027-01-01-p5-routes`): a search that paid it and found no route
- * is answered by one more without it, once a feet cell of one run. The stretch beside lava is still walked and marked there.
+ * is answered by one more without it, once a question of one run (feet cell, goal revision, world revision). The stretch beside
+ * lava is still walked and marked there. A search that paid nothing is owed none, so a question costs at most one search more.
  */
 export class LavaPriceWaiver {
   #charges = 0;
+  #searches = 0;
   /** `owed`: the next search pays no price; `running`: the search under way pays none and has not answered yet. */
   #state: "none" | "owed" | "running" = "none";
-  readonly #tried = new Set<number>();
+  readonly #tried = new Set<string>();
 
   /** Taken as a search starts. The returned reading says whether any step has been priced since. */
   searchStarts(): () => boolean {
+    this.#searches += 1;
     if (this.#state === "owed") this.#state = "running";
     const before = this.#charges;
     return () => this.#charges > before;
@@ -70,9 +73,14 @@ export class LavaPriceWaiver {
     this.#charges += 1;
   }
 
-  /** Whether the failed search from `feet` is owed one more without the price, once a feet cell of the run. */
-  openFor(paid: boolean, feet: BlockPosition): boolean {
-    const key = blockKey(feet);
+  /** The number of searches started: what one search read is dropped when the next begins. */
+  get searches(): number {
+    return this.#searches;
+  }
+
+  /** Whether this failed search is owed one more without the price, once a question of the run. */
+  openFor(paid: boolean, feet: BlockPosition, goalRevision: string, worldRevision: number): boolean {
+    const key = `${blockKey(feet)}|${goalRevision}|${worldRevision}`;
     if (!paid || this.#state !== "none" || this.#tried.has(key)) return false;
     this.#tried.add(key);
     this.#state = "owed";
@@ -90,14 +98,20 @@ interface LavaReading {
 
 /**
  * The lava reading of one search, or null where no harm is weighed or the policy cannot say what touches lava.
- * The touch reading is kept per cell for this one search; a waived price leaves every decision as it was.
+ * The touch reading is kept per cell until the next search begins (one policy serves the searches of a loop, and lava moves
+ * between them); a waived price leaves every decision as it was.
  */
 function lavaReadingOf(policy: MovementPolicy, harm: BodyHarm | null, world: WorldView, waiver: LavaPriceWaiver, unpriced: boolean): LavaReading | null {
   const touchesLava = policy.touchesLava;
   if (!harm || !touchesLava) return null;
-  const touching = new Map<string, boolean>();
+  const touching = new Map<number, boolean>();
+  let readFor = waiver.searches;
   const touches = (cell: BlockPosition): boolean => {
-    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (readFor !== waiver.searches) {
+      touching.clear();
+      readFor = waiver.searches;
+    }
+    const key = blockKey(cell);
     let answer = touching.get(key);
     if (answer === undefined) {
       answer = touchesLava(cell.x, cell.y, cell.z, world);

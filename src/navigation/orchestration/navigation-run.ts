@@ -1023,7 +1023,7 @@ export class NavigationRun {
       this.#events.emit({ kind: "farmland_landing_opened", start: { x: feet.x, y: feet.y, z: feet.z } });
       return { kind: "retry", reason: "calculation_failure" };
     }
-    if (this.#lava.openFor(paidLava, feet)) return { kind: "retry", reason: "calculation_failure" };
+    if (this.#lava.openFor(paidLava, feet, this.#goalRevision, this.context.world.revision)) return { kind: "retry", reason: "calculation_failure" };
     // Shut in by blocks inside a region of its own (live 2026-10-11, Theo in his house's scaffold): one more search
     // with the bot's own regions open, once per run. Other owners' regions stay forbidden.
     if (failure.kind === "no_path" && this.#openOwnRegionsAt(feet)) return { kind: "retry", reason: "calculation_failure" };

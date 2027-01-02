@@ -16,7 +16,7 @@ export function describeEscape(relaxed: readonly string[], drops: NavigationResu
 
 /** The line of a walk that went beside lava at rest. */
 export function describeBesideLava({ steps, damage }: NonNullable<NavigationEvidence["besideLava"]>): string {
-  return `- Passed beside lava (${steps} steps): about ${damage} health if touched.`;
+  return `- Passed beside lava (${steps} ${steps === 1 ? "step" : "steps"}): about ${damage} health if touched.`;
 }
 
 /** What is not taken and what it costs: a held walk's drop, or the jump that is the only way on, held here or further on. */

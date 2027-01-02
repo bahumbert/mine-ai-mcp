@@ -42,8 +42,13 @@ export function offerOverGap(
     columns: [...crossed, ...overshootColumn(context, landing, dx, dz)],
     originY: from.y + JUMP_APEX,
     landing,
-    landingByLava: context.policy.touchesLava?.(landing.x, landing.y, landing.z, context.view) === true,
+    landingByLava: touches(context, landing),
   });
+}
+
+/** Whether a body in `cell` can touch lava, as this search's overlay shows the world. */
+function touches(context: MovementGenerationContext, cell: BlockPosition): boolean {
+  return context.policy.touchesLava?.(cell.x, cell.y, cell.z, context.view) === true;
 }
 
 /** Offer the open row of a drop: a miss carries the body one column further than its landing. */
@@ -61,9 +66,10 @@ export function offerOverDrop(context: MovementGenerationContext, out: MovementC
 /** Refuse the row and report it, or offer it with what a miss costs. */
 function offerWeighed(context: MovementGenerationContext, out: MovementCandidates, body: BodyHarm, move: WeighedMove): void {
   let miss: Miss = missHarm(context.view.blockAt, move.columns, move.originY, body);
-  // The stretch beside a landing is priced where the route enters it (`priceLavaStep`), so lava found only there adds no price.
-  const lavaPriced = miss.kind === "lava";
-  if (move.landingByLava && !lavaPriced) {
+  // One price a stretch: a step that starts or lands touching lava has its price already (`priceLavaStep`, where the route
+  // entered the stretch), and so has a miss found only beside the landing. Any other miss into lava pays its own.
+  const ownPrice = miss.kind === "lava" && !touches(context, context.state.node.feet) && !touches(context, move.landing);
+  if (move.landingByLava && miss.kind !== "lava") {
     const beside = lavaMiss(body, 0);
     if (worseMiss(miss, beside, body) === beside) miss = beside;
   }
@@ -74,7 +80,7 @@ function offerWeighed(context: MovementGenerationContext, out: MovementCandidate
   }
   if (damage === 0) return out.offer();
   const needsAccepted = needsConsent(kind, damage, body);
-  const lavaTicks = lavaPriced ? (context.policy.riskLavaPrice?.() ?? lavaPrice(body.lavaDamage)) : 0;
+  const lavaTicks = ownPrice ? (context.policy.riskLavaPrice?.() ?? lavaPrice(body.lavaDamage)) : 0;
   out
     .risk({ blocks, damage, kind, ...(needsAccepted && { needsAccepted: true as const }) }, lavaTicks + (needsAccepted ? HARM_TICKS_PER_HP * damage : 0))
     .offer();

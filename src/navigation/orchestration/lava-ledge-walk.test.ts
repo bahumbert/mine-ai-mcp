@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { describeBesideLava } from "../../actions/navigate/describe-escape.js";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { lavaAt } from "../../test-support/lava-world.js";
 import { FakeNavigationBot, observation, onEvent, settle } from "../../test-support/navigation.js";
@@ -103,16 +104,24 @@ for (const [name, lava, searches] of [
     assert.equal(walked.searches, searches);
   });
 
+/** The bot's policy where a search started with `slow` set runs out of time at its first lava reading. */
+function slowOnDemand(clock: ReturnType<typeof createFakeClock>) {
+  const policy = policyOfFakeBot();
+  const state = { slow: false };
+  const slowPolicy: MovementPolicy = { ...policy, touchesLava: (x, y, z, view) => {
+    // Just past the limit: several slow searches must not add up to a planning stall.
+    if (state.slow) clock.spend(600);
+    state.slow = false;
+    return policy.touchesLava!(x, y, z, view);
+  } };
+  return { state, extra: { policy: slowPolicy, searchLimits: { failureTimeoutMs: 500 } } };
+}
+
 test("a knock during the unpriced search leaves it owed: the walk still completes", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const policy = policyOfFakeBot();
-  let slow = true;
-  const slowPolicy: MovementPolicy = { ...policy, touchesLava: (x, y, z, world) => {
-    if (slow) clock.spend(10_000);
-    slow = false;
-    return policy.touchesLava!(x, y, z, world);
-  } };
+  const { state, extra } = slowOnDemand(clock);
+  state.slow = true;
   const nav = new FakeNavigationBot();
   nav.current = observation(0, 63, 0);
   let finished = 0;
@@ -122,24 +131,58 @@ test("a knock during the unpriced search leaves it owed: the walk still complete
     const home = nav.current;
     nav.current = observation(1, 63, 0);
     queueMicrotask(() => { nav.current = home; });
-  }) }), { goal: exactBlockGoal({ x: 0, y: 63, z: 2 }), policy: slowPolicy, searchLimits: { failureTimeoutMs: 500 } });
+  }) }), { goal: exactBlockGoal({ x: 0, y: 63, z: 2 }), ...extra });
   assert.equal(outcome.kind, "completed");
+});
+
+test("the unpriced search is owed again when its route was thrown away before its first step", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { state, extra } = slowOnDemand(clock);
+  const world = uTurn();
+  let started = 0, changed = false;
+  const walked = await walk(world, 0, { x: 0, z: 2 }, extra, (event) => {
+    if (event.kind === "search_started") state.slow = ++started % 2 === 1;
+    if (event.kind !== "route_committed" || changed) return;
+    changed = true;
+    world.load({ x: 1, y: 62, z: 0 }, { stateId: 2 }); // the floor of the first step becomes another solid block
+  });
+  assert.equal(walked.outcome, "completed");
+  assert.equal(walked.searches, 4, "priced and unpriced, twice");
+});
+
+test("a goal that moves with every unpriced search costs one priced and one unpriced search a move, and no more", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { state, extra } = slowOnDemand(clock);
+  const moves = 3;
+  let moved = 0, started = 0;
+  const goal = { resolve: (seen: Parameters<ReturnType<typeof exactBlockGoal>["resolve"]>[0]) => {
+    const resolved = exactBlockGoal({ x: moved % 2, y: 63, z: 2 }).resolve(seen);
+    return resolved.kind === "active" ? { ...resolved, revision: `move-${moved}` } : resolved;
+  } };
+  const walked = await walk(uTurn(), 0, { x: 0, z: 2 }, { ...extra, goal }, (event) => {
+    if (event.kind === "search_started") state.slow = ++started % 2 === 1;
+    if (event.kind === "search_finished" && event.result === "complete" && moved < moves) moved += 1;
+  });
+  assert.equal(walked.outcome, "completed");
+  assert.equal(walked.searches, 2 * (moves + 1));
+});
+
+test("the walk's lava line counts one step in the singular", () => {
+  assert.match(describeBesideLava({ steps: 1, damage: 19 }), /\(1 step\):/);
+  assert.match(describeBesideLava({ steps: 2, damage: 19 }), /\(2 steps\):/);
 });
 
 test("a priced search that runs out of time is answered by the unpriced one, whose route is still walked beside the lava", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const policy = policyOfFakeBot();
   // The first reading of the lava takes all of the first search's time, before any cell near the goal is known.
-  let slow = true;
-  const slowPolicy: MovementPolicy = { ...policy, touchesLava: (x, y, z, world) => {
-    if (slow) clock.spend(10_000);
-    slow = false;
-    return policy.touchesLava!(x, y, z, world);
-  } };
+  const { state, extra } = slowOnDemand(clock);
+  state.slow = true;
   // The corridor first leads away from the goal, so a search cut short holds no segment worth walking and reports its limit.
   const answers: string[] = [];
-  const walked = await walk(uTurn(), 0, { x: 0, z: 2 }, { policy: slowPolicy, searchLimits: { failureTimeoutMs: 500 } }, (event) => {
+  const walked = await walk(uTurn(), 0, { x: 0, z: 2 }, extra, (event) => {
     if (event.kind === "search_finished") answers.push(event.result);
   });
   assert.deepEqual(answers, ["limit", "complete"]);

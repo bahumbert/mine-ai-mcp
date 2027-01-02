@@ -56,6 +56,24 @@ function offer(world: MemoryWorld, kind: string, to: Cell, harm: BodyHarm | null
 const JUMP = { x: 2, y: 63, z: 0 };
 const jumpOver = (depth: number, harm: BodyHarm | null) => offer(pits({ 1: depth }), "jump", JUMP, harm);
 
+const LAVA_PRICE = 100;
+/** The price of the jump or drop to `to`, with lava touching the body in column `touching` only. */
+function lavaMissPrice(world: MemoryWorld, kind: string, to: Cell, touching: number | null) {
+  return offer(world, kind, to, WELL, { touchesLava: (x) => x === touching, riskLavaPrice: () => LAVA_PRICE })
+    .movement?.step.cost.hazardPenalty;
+}
+
+test("a miss into lava pays no price of its own where the takeoff or the landing already touches lava", () => {
+  const gap = () => pool(pits({ 1: 2 }), 1, 1, 1, LAVA);
+  assert.equal(lavaMissPrice(gap(), "jump", JUMP, null), LAVA_PRICE);
+  for (const touching of [0, 2]) assert.equal(lavaMissPrice(gap(), "jump", JUMP, touching), 0, `jump, x ${touching}`);
+  const shore = () => pool(ground((x) => (x >= 1 ? 1 : 0)), 2, 1, 1, LAVA);
+  const landing = { x: 1, y: 62, z: 0 };
+  // A drop carries its own hazard tick beside any lava price.
+  assert.equal(lavaMissPrice(shore(), "drop", landing, null), LAVA_PRICE + 1);
+  for (const touching of [0, 1]) assert.equal(lavaMissPrice(shore(), "drop", landing, touching), 1, `drop, x ${touching}`);
+});
+
 test("a hurt body takes a one-deep jump free, and is refused a two-deep and a three-deep one", () => {
   const one = jumpOver(1, HURT);
   assert.ok(one.movement);
