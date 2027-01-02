@@ -338,7 +338,7 @@ export type SkillResult =
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
     /** For a small home told as lacking its sign: its door, and the detail's words that ask for the sign (false once one hangs). */
-    readonly noSign?: { readonly door: Position; readonly words: string };
+    readonly noSign?: { readonly door: Position; readonly words: string; readonly after?: string };
     /** Nothing of the step's work is left: the job it was for is done, no part of it goes on (spec 2026-12-26-l7-goal-end D1). */
     readonly whole?: true;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */

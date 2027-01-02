@@ -232,9 +232,9 @@ export function builtHouseEnd(plan: HousePlan, complete: string, whose: FirstSte
 const overDoorOpen = (plan: HousePlan, whose: FirstStepChoices): string =>
   `; the cell over its door is open: carry one full block, then ${buildAgain(plan, whose)} again`;
 
-/** The result's note that `end` ({@link builtHouseEnd}) asks for the small home's sign: a sign hung right after the step takes the words back. */
-export function askedForSign(plan: HousePlan, end: string): { readonly noSign?: { readonly door: Position; readonly words: string } } {
-  return plan.template.starter === true && hangsDoor(plan) && plan.sign === null ? { noSign: { door: plan.site.door, words: end } } : {};
+/** The result's note that `end` ({@link builtHouseEnd}) asks for the small home's sign: a sign hung right after the step takes the words back, and `after` (the build-is-complete words, unless the cell over the door is open) ends the step then. */
+export function askedForSign(plan: HousePlan, end: string, after: string = BUILD_COMPLETE): { readonly noSign?: { readonly door: Position; readonly words: string; readonly after: string } } {
+  return plan.template.starter === true && hangsDoor(plan) && plan.sign === null ? { noSign: { door: plan.site.door, words: end, after } } : {};
 }
 
 /** What the bag may spend of each block it holds: what a trade owes or holds is left out. */
@@ -410,10 +410,11 @@ export async function standingSmallHome(context: SkillContext, asked: Template, 
   const end = builtHouseEnd(plan, claim === null || claimWritten(claim) ? BUILD_COMPLETE : "", whose);
   // The cell over the door is still open: the ending says so where the build-is-complete words would be; `whole` is as before.
   const open = home.overDoorLeftOut && end === BUILD_COMPLETE;
-  const complete = open ? overDoorOpen(plan, whose) : end;
+  const afterSign = home.overDoorLeftOut ? overDoorOpen(plan, whose) : BUILD_COMPLETE;
+  const complete = open ? afterSign : end;
   const said = `${called} at ${placeText(house.door)}`;
   if (unchanged && claim?.status === "standing") return { status: "done", whole: true, detail: open ? `${said}: nothing was built${complete}` : `${said} is already finished: nothing was built` };
-  const marks = { ...askedForSign(plan, complete), ...wholeIfComplete(end) };
+  const marks = { ...askedForSign(plan, complete, afterSign), ...wholeIfComplete(end) };
   if (unchanged) return { status: "done", ...marks, detail: `${said}: nothing was built${claimClause(claim, house.owner)}${complete}` };
   return { status: "done", ...marks, detail: `${said}${got}${claimClause(claim, house.owner)}${complete}` };
 }

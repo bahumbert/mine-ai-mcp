@@ -7,6 +7,8 @@ import { TillFacts } from "../farming/site.ts";
 import { unfinishedHousePlan } from "../building/house-facts.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SignReading } from "../runtime-client.ts";
+import { runStep } from "../skills.ts";
+import { agent, AT_DOOR, site, STEP } from "../skills/small-home-fixtures.test.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -523,6 +525,20 @@ test("a build that asked for the home's sign is told complete when the sign is h
   const result = { status: "done", detail: `your small home at x=0 y=64 z=0 now has its door${words}`, noSign: { door: DOOR, words } } as const;
   assert.equal(signedAfter(result.detail, result, DOOR), "your small home at x=0 y=64 z=0 now has its door; its sign hangs now; the build is complete: nothing of it is left to build");
   for (const at of [undefined, FAR_DOOR]) assert.equal(signedAfter(result.detail, result, at), result.detail);
+});
+
+test("a sign hung right after a step that left the cell over a home's door open does not call the home complete", async () => {
+  const runtime = site([{ name: "dirt", count: 26 }]);
+  runtime.placesSigns();
+  const { context } = agent(runtime);
+  assert.equal((await runStep(STEP, context)).status, "done");
+  runtime.world.set("0,66,2", "air");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "oak_door", count: 1 }] };
+  const done = await runStep(AT_DOOR, context);
+  assert.ok(done.status === "done", JSON.stringify(done));
+  const after = signedAfter(done.detail, done, { x: 0, y: 64, z: 2 });
+  assert.match(after, /the cell over its door is open: carry one full block/u, after);
+  assert.doesNotMatch(after, /nothing of it is left to build/u);
 });
 
 const HANG = `you carry oak_sign, and your small home has its door and no sign: {"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":0} hangs it`;
