@@ -16,9 +16,9 @@
 ; code (7 for a wrong parameter, 100 for a failed step) and the error and hint in the /LOG= file. Pass /SUPPRESSMSGBOXES
 ; too: Setup's own error boxes are not silent without it.
 ; iss-compile.test.ts compiles it with ISCC (a stand-in stage folder) when Inno Setup is installed; W5 walks every page.
-; The [Code] section is split in three files: this one, endpoint-page.iss (the endpoint page and its key box) and server-page.iss (the
-; server page and the local server's program), pulled in by `#include` where their code used to stand. ISCC reads an included file from
-; this file's folder; the tests read the three as one (iss-test-support.ts).
+; The [Code] section is split in four files: this one, folders.iss (the data folders), endpoint-page.iss (the endpoint page and its key
+; box) and server-page.iss (the server page and the local server's program), pulled in by `#include` where their code used to stand.
+; ISCC reads an included file from this file's folder; the tests read the four as one (iss-test-support.ts).
 
 #ifndef StageDir
   #error StageDir is not defined: build with launcher/src/build/build-windows.ts.
@@ -191,88 +191,7 @@ var
 
 // ---------- folders: the app, the data and the Ollama folder are the player's to choose ----------
 
-// The data folder of a player who chose none (and of every install before the folders were a choice).
-function DefaultDataDir(): String;
-begin
-  Result := ExpandConstant('{localappdata}\MineAI');
-end;
-
-function NormalFolder(const Folder: String): String;
-begin
-  Result := RemoveBackslashUnlessRoot(ExpandFileName(Trim(Folder)));
-end;
-
-// The data folder of this run, for `{code:DataDir}` and every other use: Setup, the page's value (set from /DATADIR= when
-// silent, from the previous install on an update); the uninstaller, the value read in InitializeUninstall.
-function DataDir(Ignored: String): String;
-begin
-  if IsUninstaller() then
-    Result := UninstallDataDir
-  else if DataPage <> nil then
-    Result := NormalFolder(DataPage.Values[0])
-  else
-    Result := DefaultDataDir();
-end;
-
-// The data folder of the install being updated, '' at a first install. An install made before the folders were a choice saved
-// no DataDir: when there is a previous program folder (WizardForm.PrevAppDir) its data is in the default folder.
-function PreviousDataDir(): String;
-begin
-  Result := GetPreviousData(DATA_DIR_KEY, '');
-  if (Result = '') and (WizardForm.PrevAppDir <> '') then
-    Result := DefaultDataDir();
-end;
-
-// A full path (a drive letter, a colon, a backslash): a relative one would resolve from Setup's own current folder.
-function IsFullFolder(const Folder: String): Boolean;
-var
-  Text: String;
-begin
-  Text := Trim(Folder);
-  Result := (Length(Text) >= 3) and (Text[2] = ':') and (Text[3] = '\') and (Uppercase(Text[1]) >= 'A') and (Uppercase(Text[1]) <= 'Z');
-end;
-
-function SameFolder(const A, B: String): Boolean;
-begin
-  Result := CompareText(NormalFolder(A), NormalFolder(B)) = 0;
-end;
-
-// True for the folder itself too.
-function FolderIsInside(const Inner, Outer: String): Boolean;
-begin
-  Result := Pos(AddBackslash(Lowercase(NormalFolder(Outer))), AddBackslash(Lowercase(NormalFolder(Inner)))) = 1;
-end;
-
-function FolderHoldsFiles(const Folder: String): Boolean;
-var
-  Found: TFindRec;
-begin
-  Result := False;
-  if FindFirst(AddBackslash(Folder) + '*', Found) then
-  begin
-    try
-      repeat
-        if (Found.Name <> '.') and (Found.Name <> '..') then
-          Result := True;
-      until Result or (not FindNext(Found));
-    finally
-      FindClose(Found);
-    end;
-  end;
-end;
-
-// What the uninstaller may delete. `unins000.exe` and `settings.json` sit in many other programs' folders, so neither proves a
-// folder ours: the program folder holds the launcher, the data folder the marker (or is the default folder of a data folder
-// made before there was a marker). Never the Ollama folder: Ollama's own setup and uninstaller own it.
-function FolderIsOurs(const Folder, Kind: String): Boolean;
-begin
-  if Kind = 'app' then
-    Result := FileExists(AddBackslash(Folder) + '{#LauncherScript}') or FileExists(AddBackslash(Folder) + '{#SourceLauncherScript}')
-  else if Kind = 'data' then
-    Result := FileExists(AddBackslash(Folder) + DATA_MARKER_FILE) or SameFolder(Folder, DefaultDataDir())
-  else
-    Result := False;
-end;
+#include "folders.iss"
 
 // The folder itself when it exists, else its nearest existing parent; '' when not even the drive exists.
 function NearestExistingFolder(const Folder: String): String;
@@ -1966,14 +1885,14 @@ begin
     Result := SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
 end;
 
-// The data folder the install chose, from the value Setup saved in the uninstall key (SetPreviousData); the default folder
+// The data folder the install chose, from the value Setup saved in the uninstall key (SetPreviousData); the old MineAI folder
 // when there is none (an install made before the folders were a choice). Registry strings are Unicode, so a folder with an
 // accent comes back exact.
 function SavedDataDir(): String;
 var
   Value: String;
 begin
-  Result := DefaultDataDir();
+  Result := LegacyDataDir();
   if RegQueryStringValue(HKCU, UNINSTALL_KEY, UNINSTALL_DATA_DIR_VALUE, Value) and (Trim(Value) <> '') then
     Result := NormalFolder(Value);
 end;

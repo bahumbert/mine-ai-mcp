@@ -6,16 +6,51 @@ import test from "node:test";
 import { STOP_REFUSED_EXIT_CODE } from "../control-commands.ts";
 import { code, codeFunctions, functionBody, iss, scriptLines } from "./iss-test-support.ts";
 
-// W7: the player picks the data folder, so the default `{localappdata}\MineAI` is written once, in the function that
-// answers "no folder chosen"; every other place asks `DataDir`. A second spelling would read or delete a folder the player did
+// The text of a function body with its line breaks and runs of spaces as one space, so a test pins the statements, not the layout.
+const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
+
+// W7: the player picks the data folder, so each default spelling is written once: the old `{localappdata}\MineAI` in LegacyDataDir
+// (the folder of an install made before the folders were a choice), the new `{localappdata}\CraftyFolk` in NewDataDir. Every other
+// place calls one of those functions or asks `DataDir`, never a second spelling: that would read or delete a folder the player did
 // not choose (H4 of the W5 host run and the uninstaller's DelTree both named the default).
-test("the default data folder is written once, in DefaultDataDir; every other use asks DataDir", () => {
-  const spellings = scriptLines.map((line, index) => ({ line, index })).filter(({ line }) => /localappdata\}\\MineAI/iu.test(line));
-  assert.equal(spellings.length, 1, spellings.map(({ line }) => line.trim()).join(" | "));
-  const header = scriptLines.slice(0, spellings[0]!.index).reverse().find((line) => /^\s*(?:function|procedure)\b/u.test(line));
-  assert.match(header ?? "", /function DefaultDataDir\b/u);
+test("each default data folder spelling is written once, in its own function", () => {
+  const spellings = [
+    { spelling: /localappdata\}\\MineAI/iu, owner: "LegacyDataDir" },
+    { spelling: /localappdata\}\\CraftyFolk/iu, owner: "NewDataDir" },
+  ];
+  for (const { spelling, owner } of spellings) {
+    const lines = scriptLines.map((line, index) => ({ line, index })).filter(({ line }) => spelling.test(line));
+    assert.equal(lines.length, 1, `${spelling.source}: ${lines.map(({ line }) => line.trim()).join(" | ")}`);
+    const header = scriptLines.slice(0, lines[0]!.index).reverse().find((line) => /^\s*(?:function|procedure)\b/u.test(line));
+    assert.match(header ?? "", new RegExp(`function ${owner}\\b`, "u"));
+  }
+});
+
+// The personas folder and the data folder's entry take the chosen folder through DataDir, never a spelling of a default.
+test("the personas folder and the data folder entry take the chosen folder, DataDir", () => {
   assert.match(iss, /DestDir: "\{code:DataDir\}\\personas"/u);
   assert.match(iss, /^Name: "\{code:DataDir\}"; Flags: uninsneveruninstall/mu);
+});
+
+// The default is the old folder only while the new folder has no marker and the old one has it: a copy interrupted before the marker
+// leaves the new folder without one, and a PC with both folders gets the new one. Both branches are pinned, so a swap turns it red.
+test("DefaultDataDir answers the old folder only when the new one has no marker and the old one has, else the new folder", () => {
+  assert.equal(oneLine(functionBody("DefaultDataDir")), "begin if (not FileExists(AddBackslash(NewDataDir()) + DATA_MARKER_FILE)) and FileExists(AddBackslash(LegacyDataDir()) + DATA_MARKER_FILE) then Result := LegacyDataDir() else Result := NewDataDir(); end;");
+});
+
+// An update and the uninstaller find the old folder for an install that saved none: PreviousDataDir's branch for a previous program
+// folder, and SavedDataDir's default. Neither may answer the new folder, which holds nothing of that install.
+test("PreviousDataDir and SavedDataDir answer LegacyDataDir for an install that saved no data folder", () => {
+  assert.match(oneLine(functionBody("PreviousDataDir")), /\(WizardForm\.PrevAppDir <> ''\) then Result := LegacyDataDir\(\); end;$/u);
+  assert.doesNotMatch(functionBody("PreviousDataDir"), /DefaultDataDir/u);
+  assert.match(oneLine(functionBody("SavedDataDir")), /begin Result := LegacyDataDir\(\); if RegQueryStringValue\(HKCU, UNINSTALL_KEY, UNINSTALL_DATA_DIR_VALUE, Value\)/u);
+  assert.doesNotMatch(functionBody("SavedDataDir"), /DefaultDataDir/u);
+});
+
+// The folder check takes an existing data folder with files as ours by its marker or as either default folder. The uninstaller's
+// DeleteDataFolder needs the marker alone, so this function never decides what the uninstaller deletes.
+test("FolderIsOurs takes a data folder by its marker or as either default folder", () => {
+  assert.match(oneLine(functionBody("FolderIsOurs")), /else if Kind = 'data' then Result := FileExists\(AddBackslash\(Folder\) \+ DATA_MARKER_FILE\) or SameFolder\(Folder, NewDataDir\(\)\) or SameFolder\(Folder, LegacyDataDir\(\)\) else Result := False; end;$/u);
 });
 
 test("the default app folder is written once, in [Setup], and the app folder is the player's to choose", () => {
