@@ -15,6 +15,8 @@ interface WeighedMove {
   readonly landing: BlockPosition;
   /** A jump whose landing touches lava: a miss near it ends in the lava. */
   readonly landingByLava: boolean;
+  /** The blocks a step down goes; absent for a jump. */
+  readonly stepDown?: number;
 }
 
 /** The column one past the landing, where a body that carries on can come down; none where a wall stands in the way. */
@@ -60,6 +62,7 @@ export function offerOverDrop(context: MovementGenerationContext, out: MovementC
     originY: context.state.node.feet.y,
     landing,
     landingByLava: false,
+    stepDown: Math.max(0, context.state.node.feet.y - landing.y),
   });
 }
 
@@ -72,7 +75,8 @@ function offerWeighed(context: MovementGenerationContext, out: MovementCandidate
   if (move.landingByLava && miss.kind !== "lava") miss = worseMiss(miss, lavaMiss(body, 0), body);
   const { blocks, damage, kind, fall } = miss;
   if (refusesRisk(kind, damage, body)) {
-    if (out.validRefusal()) context.refusedRisk?.({ blocks, damage, landing: move.landing, kind });
+    const stepDown = move.stepDown !== undefined && { stepDown: move.stepDown };
+    if (out.validRefusal()) context.refusedRisk?.({ blocks, damage, landing: move.landing, kind, ...stepDown });
     return;
   }
   if (damage === 0) return out.offer();

@@ -1,8 +1,9 @@
 // A run's hurting drop or jump: an escape's retry, the look at a held walk's drop, the proof that a refused jump is the
 // only way on, and the caller's consent to take one drop or jump.
-import { admissible, fallBudget } from "../../world/fall-damage.js";
+import { admissible, fallBudget, fallDamage } from "../../world/fall-damage.js";
+import type { CutRoutePlan } from "../search/route-plan.js";
 import type { RouteExecutionRequest } from "../execution/route-execution-contract.js";
-import type { PlannedStep, RefusedDrop, RoutePlan } from "../movements/movement.js";
+import { type PlannedStep, type RefusedDrop, type RoutePlan, stepDownOf } from "../movements/movement.js";
 import type { HarmKind } from "../movements/step-harm.js";
 import type { HurtingDropSnapshot, MovementPolicy } from "../movements/policy.js";
 import { navigationFeet } from "../world/block-geometry.js";
@@ -38,6 +39,12 @@ export interface HeldDrop {
   readonly criticalHealth: number;
   /** The drop leaves health strictly above the danger line. */
   readonly takeable: boolean;
+  /** A jump or step that is not a jump: the blocks the move itself goes down (0: level or up). Absent for a jump. */
+  readonly stepDown?: number;
+  /** A fall whose `damage` is what a lava touch costs: the miss can end in either. */
+  readonly orLava?: true;
+  /** The goal lies past one search's reach, so the request that sends a number cannot take this jump: go to `landing` first. */
+  readonly goFirst?: true;
 }
 
 type DropRequest = Pick<NavigationRequest, "policy" | "escape" | "hurtingDrop" | "hurtingDropRetry">;
@@ -57,6 +64,8 @@ export class HurtingDrops {
   #look: { readonly first: NoPath; readonly cell: number } | null = null;
   /** The failure a proof search began from: it accepts every risk, to see whether a jump is the way on. */
   #proof: NoPath | null = null;
+  /** Proofs dropped: the plain search after one is a new question, though it reads like the run's first. */
+  #droppedProofs = 0;
   /** The consented drop led nowhere in this run, so the takeable drop it names no longer stands in for a jump. */
   #consentedDropFailed = false;
   readonly #lookedFrom = new Set<number>();
@@ -73,7 +82,7 @@ export class HurtingDrops {
 
   /** Part of a search's identity: an armed or looking search is a new question from the same place. */
   get fingerprint(): string {
-    return `${this.#armed !== null}:${this.#look !== null}:${this.#proof !== null}`;
+    return `${this.#armed !== null}:${this.#look !== null}:${this.#proof !== null}:${this.#droppedProofs}`;
   }
 
   /** The damage of a jump or drop miss the next search accepts: all of it for a proof, else the unspent consent's. */
@@ -115,20 +124,27 @@ export class HurtingDrops {
 
   /**
    * The route of a proof search: the failure the run ends with, naming the worst jump it uses, or null when it is walked
-   * (no proof under way, or a way with no jump opened).
+   * (no proof under way, or a way with no jump opened). A route cut short of the goal names the jump it was cut before.
    */
-  provenFailure(plan: RoutePlan): NavigationCalculationFailure | null {
+  provenFailure(plan: CutRoutePlan): NavigationCalculationFailure | null {
     const proof = this.#proof;
     if (!proof) return null;
     this.#proof = null;
-    if (!plan.complete) return proof;
+    if (!plan.complete) return this.#namingJump(proof, plan.cutBefore, true);
     const jump = worstConsentStep(plan.steps);
-    const live = this.#request.policy.hurtingDropNow?.();
-    if (!jump) return null;
-    if (!live) return proof;
-    const { blocks, damage, kind } = jump.risk;
-    const { health, criticalHealth } = live;
-    return { ...proof, heldDrop: { risk: kind, blocks, damage: Math.ceil(damage), landing: jump.to, health, criticalHealth, takeable: true } };
+    return jump ? this.#namingJump(proof, jump, false) : null;
+  }
+
+  /**
+   * The walk was asked something else (its goal, its start or its world changed), so the proof under way judges a question
+   * no one asks: drop it and search plainly again. Returns `reason` for the caller's next search.
+   */
+  dropProofIfChanged<Reason extends string>(reason: Reason): Reason {
+    if (this.#proof && (reason === "goal_revised" || reason === "start_changed" || reason === "world_changed")) {
+      this.#proof = null;
+      this.#droppedProofs += 1;
+    }
+    return reason;
   }
 
   /** The policy of the pit check from a drop's landing: no drop admitted, and the body as the drop leaves it. */
@@ -204,7 +220,8 @@ export class HurtingDrops {
     const proof = this.#proof;
     if (proof) {
       this.#proof = null;
-      return { kind: "failed", failure: proof };
+      // A proof cut short may have a way past its jump; one that ran out of places has none to claim.
+      return { kind: "failed", failure: searched.kind === "search_limit" ? this.#namingJump(proof, searched.cutBefore, true) : proof };
     }
     const verdict = this.#judgeDrop(searched, observation);
     return verdict.kind === "retry" ? verdict : this.#proveJump(verdict.failure);
@@ -217,11 +234,28 @@ export class HurtingDrops {
   #proveJump(failure: NavigationCalculationFailure): DropVerdict {
     const { hurtingDrop, escape } = this.#request;
     if (!hurtingDrop || escape || failure.kind !== "no_path") return { kind: "failed", failure };
-    const answered: NoPath = { ...failure, acceptsRisk: true };
     const dropStands = failure.heldDrop?.takeable && !this.#consentedDropFailed;
-    if (!failure.search.refusedRisk || dropStands || !this.#allowed(failure)) return { kind: "failed", failure: answered };
-    this.#proof = answered;
+    if (!failure.search.refusedRisk || dropStands || !this.#allowed(failure)) return { kind: "failed", failure };
+    this.#proof = failure;
     return { kind: "retry" };
+  }
+
+  /**
+   * `failure` naming the jump of `step`, the only way found; without a step or a body to weigh it, `failure` as it was, so
+   * its text still says which jump was left. `goFirst`: the jump is short of the goal, so only a walk to its landing takes it.
+   */
+  #namingJump(failure: NoPath, step: PlannedStep | undefined, goFirst: boolean): NoPath {
+    const live = this.#request.policy.hurtingDropNow?.();
+    if (!step?.risk || !live) return failure;
+    const { blocks, damage, kind } = step.risk;
+    const { health, criticalHealth, rule } = live;
+    const stepDown = stepDownOf(step);
+    // A fall's own damage falls short of the lava touch that shares the miss; one block of margin for a ragged floor.
+    const orLava = kind === "fall" && damage > fallDamage(blocks + 1, rule);
+    return { ...failure, acceptsRisk: true, heldDrop: {
+      risk: kind, blocks, damage: Math.ceil(damage), landing: step.to, health, criticalHealth, takeable: true,
+      ...(stepDown !== undefined && { stepDown }), ...(orLava && { orLava: true as const }), ...(goFirst && { goFirst: true as const }),
+    } };
   }
 
   /** What the drops make of one failed search: an escape's or a consent's drop, and the look that names one. */

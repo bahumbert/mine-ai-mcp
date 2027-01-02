@@ -8,7 +8,12 @@ import {
   searchCount as searches, stoppedResult as stopped,
 } from "../../test-support/held-walk.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
+import type { PlannedStep } from "../movements/movement.js";
+import { createMovementPolicy } from "../movements/policy.js";
 import { createMovements } from "../runtime.js";
+import type { CutRoutePlan } from "../search/route-plan.js";
+import type { NavigationObservation } from "../world/world.js";
+import { HurtingDrops } from "./hurting-drop.js";
 
 /** r52ac Mira: a lone log six blocks over grass, nothing carried. */
 const branch: Scene = { cells: { "0,68,0": "oak_log" }, groundY: 62, start: [0.5, 69, 0.5], goal: { x: 6, y: 63, z: 0 } };
@@ -348,3 +353,25 @@ for (const rate of [20, 10]) {
     assert.equal(result.status, "completed", JSON.stringify(result));
   });
 }
+
+/** A proof under way for a body of health 3, and the route it found: one jump of the given fall whose miss costs `damage`. */
+function proven(damage: number, complete: true) {
+  const landing = { x: 3, y: 69, z: 0 };
+  const drops = new HurtingDrops({
+    hurtingDrop: {},
+    policy: createMovementPolicy({ hurtingDropNow: () => ({ health: 3, criticalHealth: 8, budget: null, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 }) }),
+  });
+  const search = { queued: 0, visited: 2, farthestVisited: 10, generated: 2, slices: 1, computeMs: 0, refusedRisk: { blocks: 8, damage, landing, kind: "fall" as const } };
+  const failure = { kind: "no_path" as const, search, closest: { position: landing, heuristic: 1, routeCost: 1, basis: "best_heuristic_search_node" as const } };
+  const observation = { position: new Vec3(0.5, 69, 0.5), worldRevision: 0, resourceRevision: 0 } as unknown as NavigationObservation;
+  assert.equal(drops.judge(failure, observation).kind, "retry");
+  const jump = { kind: "jump" as const, from: { x: 1, y: 69, z: 0 }, to: landing, risk: { blocks: 8, damage, kind: "fall" as const, needsAccepted: true as const } } as PlannedStep;
+  const answer = drops.provenFailure({ complete, steps: [jump] } as unknown as CutRoutePlan);
+  return answer?.kind === "no_path" ? answer.heldDrop : undefined;
+}
+
+test("a proven jump whose miss costs more than its own fall says it can end in lava; a plain fall does not", () => {
+  assert.equal(proven(19, true)?.orLava, true);
+  assert.equal(proven(6, true)?.orLava, undefined);
+  assert.equal(proven(6, true)?.goFirst, undefined, "a jump on a complete route is taken by this walk");
+});

@@ -66,3 +66,25 @@ test("a held jump is told as a fall, lava or beside lava, held here or further o
   ];
   for (const [held, line] of rows) assert.match(describeHeldDrop(held), line);
 });
+
+test("a jump past the reach of one search names where to go first, whatever number was sent", () => {
+  for (const sent of [undefined, 6]) {
+    const far = jump("fall", 8, true, sent);
+    const line = describeHeldDrop({ ...far, risk: { ...far.risk, goFirst: true } });
+    assert.match(line, /^- Held here: the only way found goes over a jump over a fall of 8 blocks at 3 69 0, about 6 health if missed \(you have 3\)\. Go to 3 69 0 first with `accept_fall_damage: 6`: that request can take it\. No block carried/u);
+    assert.doesNotMatch(line, /The same request|did not take it/u);
+  }
+});
+
+test("a step down is no jump, and a fall that lava makes dearer names both", () => {
+  const rows: readonly [ReturnType<typeof jump>, Record<string, unknown>, RegExp][] = [
+    [jump("fall", 4), { stepDown: 2 }, /the only way on is a step down of 2 blocks with a fall of 4 past it at 3 69 0/u],
+    [jump("fall", 8), { orLava: true }, /the only way on is a jump over a fall of 8 blocks or into lava at 3 69 0/u],
+    [jump("fall", 4), { stepDown: 1, orLava: true }, /a step down of 1 block with a fall of 4 past it or into lava at/u],
+    [jump("lava", 0), { stepDown: 2 }, /a step down of 2 blocks beside lava at/u],
+    [jump("lava", 3), { stepDown: 2 }, /a step down of 2 blocks over lava at/u],
+    [jump("fall", 4), { stepDown: 0 }, /a step beside a fall of 4 blocks at/u],
+    [jump("lava", 0), { stepDown: 0 }, /a step beside lava at/u],
+  ];
+  for (const [held, how, line] of rows) assert.match(describeHeldDrop({ ...held, risk: { ...held.risk, ...how } }), line);
+});

@@ -74,7 +74,7 @@ test("a walk that cannot take a refused jump is told it was not taken, as a fall
   // No period of its own: the callers add one.
   for (const [risk, words] of [[{}, "over a fall of 8 blocks"], [{ kind: "lava", blocks: 2 }, "over lava"], [{ kind: "lava", blocks: 0 }, "beside lava"]] as const) {
     const text = refusedJump(risk);
-    assert.ok(text.endsWith(`nearer. One jump ${words} (landing 3 69 0) was not taken`), text);
+    assert.ok(text.endsWith(`nearer. One jump ${words} (landing 3 69 0) was not taken; go_to 3 69 0 tells what it costs`), text);
     assert.doesNotMatch(text, /dead end/u);
   }
 });
@@ -86,7 +86,7 @@ test("a refused jump told before what was replanned around leaves no stray perio
     closest,
     after: { kind: "operation_failed", stepId: "s", phase: "breaking", observation: "The pickaxe is gone." },
   });
-  assert.match(text, /was not taken, while replanning after a movement failure: The pickaxe is gone\.$/u);
+  assert.match(text, /was not taken; go_to 3 69 0 tells what it costs, while replanning after a movement failure: The pickaxe is gone\.$/u);
 });
 
 test("a walk that can accept a jump gets neither sentence from the failure text", () => {

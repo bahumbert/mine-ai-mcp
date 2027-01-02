@@ -5,6 +5,7 @@
  * caller resolves — navigation does not decide whether the process is done.
  */
 import type { PlanningNode } from "../goals/goal.js";
+import { type PlannedStep, type RefusedRisk, stepDownOf } from "../movements/movement.js";
 import { LAVA_SPREAD_REASON } from "../movements/policy.js";
 import type { HarmKind } from "../movements/step-harm.js";
 import { MINIMUM_PARTIAL_ROUTE_BLOCKS } from "../search/search.js";
@@ -78,10 +79,40 @@ function describeStartRefusals(refusals: Readonly<Record<string, number>> | unde
 /** What a model reads after a search that ran out of time or radius: the next move it has. */
 const SEARCH_LIMIT_NEXT_STEP = "Try a nearer target, or walk part of the way first and ask again.";
 
-/** A jump a miss of which could hurt, in words: over a fall of `blocks`, over lava, or (0 blocks down) beside it. */
-export function jumpWords(kind: HarmKind, blocks: number): string {
-  if (kind === "lava") return blocks > 0 ? "jump over lava" : "jump beside lava";
-  return `jump over a fall of ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+const blockCount = (blocks: number): string => `${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+
+/**
+ * A move a miss of which could hurt, in words: over a fall of `blocks`, over lava, or (0 blocks down) beside it. `stepDown`
+ * is set for a move that is no jump: the blocks it goes down itself. `orLava`: the same miss can end in lava.
+ */
+export function jumpWords(kind: HarmKind, blocks: number, { stepDown, orLava }: { readonly stepDown?: number | undefined; readonly orLava?: true | undefined } = {}): string {
+  const jumped = stepDown === undefined;
+  const move = jumped ? "jump" : stepDown > 0 ? `step down of ${blockCount(stepDown)}` : "step";
+  if (kind === "lava") return `${move} ${blocks > 0 ? "over" : "beside"} lava`;
+  const fall = `a fall of ${blockCount(blocks)}`;
+  const miss = orLava ? " or into lava" : "";
+  if (jumped) return `jump over ${fall}${miss}`;
+  return stepDown > 0 ? `${move} with a fall of ${blocks} past it${miss}` : `step beside ${fall}${miss}`;
+}
+
+/** The consented step a route was cut before, as the refused-jump sentence reads one. */
+function leftJump(step: PlannedStep | undefined): RefusedRisk | undefined {
+  if (!step?.risk) return undefined;
+  const { kind, blocks, damage } = step.risk;
+  const stepDown = stepDownOf(step);
+  return { kind, blocks, damage, landing: step.to, ...(stepDown !== undefined && { stepDown }) };
+}
+
+/**
+ * What is said of a jump or step the walk left. Beside a certain drop the bot may take, no walk to the landing would
+ * price it (that drop is named for any goal), so its damage is said here.
+ */
+function leftSentence(left: RefusedRisk, failure: NavigationCalculationFailure): string {
+  const landing = `${left.landing.x} ${left.landing.y} ${left.landing.z}`;
+  const dropNamed = failure.kind === "no_path" && failure.heldDrop?.takeable === true && failure.heldDrop.risk === undefined;
+  const words = jumpWords(left.kind, left.blocks, left);
+  const next = dropNamed ? ` (about ${Math.ceil(left.damage)} health if missed)` : `; go_to ${landing} tells what it costs`;
+  return `. One ${words} (landing ${landing}) was not taken${next}`;
 }
 
 /** The one sentence every caller reports for a failed calculation: what ran out, how close it got, and what it was replanning around. */
@@ -102,16 +133,15 @@ export function describeCalculationFailure(failure: NavigationCalculationFailure
   // (no_path) shows nothing else is reachable; a timeout or radius limit may just have stopped too soon. The
   // refusals counted at the start explain it only when the search never left the start cell (run 15 review).
   const shutIn = near === undefined || !neverLeftStart(failure.search) ? "" : describeStartRefusals(failure.search.startRefusals);
-  // A jump left out is a way the search did not look down, so an exhausted search is no dead end then.
-  const refused = failure.kind === "no_path" ? failure.search.refusedRisk : undefined;
+  // A jump left out is a way the search did not look down, so an exhausted search is no dead end then: refused by the
+  // body, or offered by a consent and cut from a route that could not reach the goal.
+  const refused = failure.kind === "no_path" ? failure.search.refusedRisk ?? leftJump(failure.cutBefore) : undefined;
   const standing =
     near === undefined
       ? ""
       : `; the node nearest the goal is within ${near} blocks of where the bot stands, so no route found gets it more than ${near} blocks nearer` +
         (shutIn !== "" ? shutIn : failure.kind === "no_path" && !refused ? "; every reachable place was searched, so this direction is a dead end from here" : "");
-  const notTaken = refused && !(failure.kind === "no_path" && failure.acceptsRisk)
-    ? `. One ${jumpWords(refused.kind, refused.blocks)} (landing ${refused.landing.x} ${refused.landing.y} ${refused.landing.z}) was not taken`
-    : "";
+  const notTaken = refused && !(failure.kind === "no_path" && failure.acceptsRisk) ? leftSentence(refused, failure) : "";
   const what = `${stopped}; ${work}; ${where}${standing}${notTaken}`;
   const replanning = failure.after ? `${what}, while replanning after a movement failure: ${failure.after.observation}` : what;
   // A search that ran out of time or radius says nothing about the goal's reachability; the model's move is a shorter ask.

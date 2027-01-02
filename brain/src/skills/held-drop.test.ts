@@ -366,6 +366,41 @@ const RISK_WORDS: readonly { readonly name: string; readonly risk: { kind: strin
   { name: "a jump over a fall of one block", risk: { kind: "fall", landing: HERE }, blocks: 1, lead: "the only way on is a jump over a fall of 1 block (about 3 health if missed, you have 20)" },
 ];
 
+const MOVE_WORDS = [
+  { how: { stepDown: 2 }, words: "a step down of 2 blocks with a fall of 4 past it" },
+  { how: { stepDown: 0 }, words: "a step beside a fall of 4 blocks" },
+  { how: { orLava: true as const }, words: "a jump over a fall of 4 blocks or into lava" },
+] as const;
+
+for (const { how, words } of MOVE_WORDS) test(`${words} is worded so in the held lead`, () => {
+  const lead = heldDropLead({ blocks: 4, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk: { kind: "fall", landing: HERE, ...how } }, false);
+  assert.ok(lead.startsWith(`You are held here: the only way on is ${words} (`), lead);
+});
+
+test("a jump past the reach of one search is told with its landing to walk to first, and no go_to takes it from here", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const far = { kind: "fall", landing: { x: 3, y: 69, z: 0 }, goFirst: true as const };
+  runtime.failNext.navigate = held({ risk: far });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `You are held here: the only way found goes over a jump over a fall of 6 blocks (about 3 health if missed, you have 20). go_to 3 69 0 first: the jump is asked about there, and the same go_to again takes it. ${CARRIED} ${STOPPED}`);
+  assert.ok(detail.indexOf("go_to 3 69 0") < STEP_DETAIL_CHARS, "the next step survives the cut of older steps");
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, undefined]);
+});
+
+test("a third go_to after an untaken jump sends no number", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK });
+  await go(runtime, failed);
+  assert.deepEqual(numbers(runtime), [undefined, 3, undefined]);
+});
+
 for (const { name, risk, blocks, lead } of RISK_WORDS) test(`${name} is named so in the held lead`, () => {
   assert.equal(heldDropLead({ blocks, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk }, false), `You are held here: ${lead}. Send this same go_to again to take it. ${CARRIED} `);
 });

@@ -192,6 +192,14 @@ export interface RefusedRisk {
   readonly damage: number;
   readonly landing: BlockPosition;
   readonly kind: HarmKind;
+  /** Set for a move that is no jump: the blocks it goes down itself (0: level). */
+  readonly stepDown?: number;
+}
+
+/** The blocks a step goes down when it is no jump (0: level or up); undefined for a jump. */
+export function stepDownOf(step: Pick<PlannedStep, "kind" | "from" | "to">): number | undefined {
+  const jumped = step.kind === "jump" || step.kind === "sprint_jump" || step.kind === "parkour";
+  return jumped ? undefined : Math.max(0, step.from.y - step.to.y);
 }
 
 /** What an opened door or gate must read as before the route walks through it. */

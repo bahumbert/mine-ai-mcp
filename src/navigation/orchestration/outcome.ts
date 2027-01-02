@@ -1,6 +1,6 @@
 /** What one navigation run reports about itself: status while live, evidence when settled. */
 import type { SearchEvidence } from "../search/search-result.js";
-import type { MovementKind } from "../movements/movement.js";
+import type { MovementKind, PlannedStep } from "../movements/movement.js";
 import type { BlockPosition, NavigationObservation } from "../world/world.js";
 import type { UnrestoredPassage } from "../execution/opened-passages.js";
 import type { RefusedDrop } from "../movements/catalogue.js";
@@ -121,12 +121,15 @@ export type NavigationFailure =
       readonly search: SearchEvidence;
       readonly closest: ClosestNodeEvidence;
       readonly after?: MovementFailure;
+      /** The consented step a route with nothing before it was cut before, for a proof to name. */
+      readonly cutBefore?: PlannedStep;
     }
   | {
       readonly kind: "search_limit";
       readonly search: SearchEvidence;
       readonly limit: SearchLimitEvidence;
       readonly after?: MovementFailure;
+      readonly cutBefore?: PlannedStep;
     }
   | {
       readonly kind: "no_progress";

@@ -23,8 +23,9 @@ export function describeBesideLava({ steps, damage }: NonNullable<NavigationEvid
 function heldHead({ blocks, damage, risk }: NonNullable<NavigationEvidence["heldDrop"]>): string {
   if (!risk) return `- Held here: the only way down is a drop of ${blocks} blocks, about ${damage} health`;
   const { x, y, z } = risk.landing;
-  const opening = risk.held ? "- Held here: the only way on is" : "- The only way on is";
-  return `${opening} a ${jumpWords(risk.kind, blocks)} at ${x} ${y} ${z}, about ${damage} health if missed`;
+  const way = risk.goFirst ? "the only way found goes over" : "the only way on is";
+  const opening = risk.held ? `- Held here: ${way}` : `- ${way.charAt(0).toUpperCase()}${way.slice(1)}`;
+  return `${opening} a ${jumpWords(risk.kind, blocks, risk)} at ${x} ${y} ${z}, about ${damage} health if missed`;
 }
 
 /**
@@ -34,6 +35,11 @@ function heldHead({ blocks, damage, risk }: NonNullable<NavigationEvidence["held
 export function describeHeldDrop(held: NonNullable<NavigationEvidence["heldDrop"]>): string {
   const { damage, health, criticalHealth, takeable, carried, acceptedDamage } = held;
   const head = heldHead(held);
+  // The goal lies past one search: a number sent with this request is not used for the jump, only one sent to its landing.
+  if (held.risk?.goFirst) {
+    const { x, y, z } = held.risk.landing;
+    return `${head} (you have ${roundedHealth(health)}). Go to ${x} ${y} ${z} first with \`accept_fall_damage: ${damage}\`: that request can take it. ${carried}`;
+  }
   if (takeable && acceptedDamage !== undefined && acceptedDamage >= damage) {
     return `${head} (you have ${roundedHealth(health)}). The walk was sent \`accept_fall_damage: ${acceptedDamage}\` and did not take it. ${carried}`;
   }

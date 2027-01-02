@@ -4,6 +4,8 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { LAVA_TOUCH_DAMAGE } from "../../survival/perception/burn.js";
 import { type HeldScene, feetText, gapCorridor, heldBot, heldWalk, searchCount, stoppedResult } from "../../test-support/held-walk.js";
+import type { Goal } from "../goals/goal.js";
+import { exactBlockGoal } from "../goals/index.js";
 import { installNativeDigClock } from "../mineflayer/native-dig-clock.js";
 import { createMovements } from "../runtime.js";
 import type { NavigationEvent } from "../telemetry/index.js";
@@ -120,7 +122,8 @@ for (const rate of [20, 10]) {
     // The pit below is still named as a drop that may not be taken, as before.
     assert.equal(stoppedResult(result).heldDrop?.risk, undefined, JSON.stringify(result));
     assert.match(stoppedResult(result).reason, /no path found/u);
-    assert.doesNotMatch(stoppedResult(result).reason, /was not taken/u);
+    // No jump is a way on, so the one the walk left is still told, with the walk that would price it.
+    assert.match(stoppedResult(result).reason, /\. One jump over a fall of 8 blocks \(landing 3 69 0\) was not taken; go_to 3 69 0 tells what it costs$/u);
     assert.equal(searchCount(events), 3);
   });
 
@@ -130,7 +133,7 @@ for (const rate of [20, 10]) {
     using _timers = f.clock.install();
     const { result, events } = await heldWalk(f, scene.goal);
     assert.equal(stoppedResult(result).heldDrop, undefined);
-    assert.match(stoppedResult(result).reason, /\. One jump over a fall of 8 blocks \(landing 3 69 0\) was not taken$/u);
+    assert.match(stoppedResult(result).reason, /\. One jump over a fall of 8 blocks \(landing 3 69 0\) was not taken; go_to 3 69 0 tells what it costs$/u);
     assert.equal(searchCount(events), 1);
   });
 
@@ -335,5 +338,138 @@ for (const rate of [20, 10]) {
     assert.equal(f.bot.controlState.forward, false);
     const second = await heldWalk(f, scene.goal);
     assert.equal(second.result.status, "completed", JSON.stringify(second.result));
+  });
+}
+
+/** The bot's movements; the first look at a cell past x = 10 takes all the time a search has. */
+function slowPastTen(f: ReturnType<typeof heldBot>) {
+  const own = createMovements(f.bot);
+  const touchesLava: NonNullable<typeof own.touchesLava> = (x, y, z, view) => {
+    if (x >= 10) f.clock.spend(2_100);
+    return own.touchesLava!(x, y, z, view);
+  };
+  return Object.freeze({ ...own, touchesLava });
+}
+
+/** A jump of small damage with a dry way round it 30 blocks longer, and past it a deep pit with none: the first goal lies past that pit. */
+function shortcutAndLongWayRound(): { scene: HeldScene; safeGoal: { x: number; y: number; z: number } } {
+  const corridor = gapCorridor({ gaps: [6, 10], depth: 7, end: 12 });
+  const cells = { ...corridor.cells };
+  for (let y = 61; y <= 66; y++) cells[`6,${y},0`] = "bedrock";
+  const path: [number, number][] = [];
+  for (let z = 1; z <= 16; z++) path.push([4, z], [8, z]);
+  for (let x = 5; x <= 7; x++) path.push([x, 16]);
+  const open = new Set([...path.map(([x, z]) => `${x},${z}`), "4,0", "8,0"]);
+  for (const [x, z] of path) {
+    for (let y = 69; y <= 72; y++) delete cells[`${x},${y},${z}`];
+    cells[`${x},68,${z}`] = "bedrock";
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      if (open.has(`${x + dx},${z + dz}`)) continue;
+      for (let y = 68; y <= 72; y++) cells[`${x + dx},${y},${z + dz}`] = "bedrock";
+    }
+  }
+  return { scene: { ...corridor, cells }, safeGoal: { x: 8, y: 69, z: 0 } };
+}
+
+for (const rate of [20, 10]) {
+  for (const { when, gap } of [
+    { when: "a search that runs out of time two cells past the pit", gap: 2 },
+    { when: "a pit that is the first step", gap: 1 },
+  ] as const) test(`${when}: the jump is named with its landing and the next step, nothing is walked (${rate} tps)`, async () => {
+    const scene = gapCorridor({ gaps: [gap], depth: 7, end: 40 });
+    const f = heldBot(scene, rate, HURT);
+    using _timers = f.clock.install();
+    const before = feetText(f);
+    const { result, events } = await heldWalk(f, scene.goal, { movements: slowPastTen(f), hurtingDrop: {} });
+    assert.deepEqual(named(result), JUMP, JSON.stringify(result));
+    assert.equal(stoppedResult(result).heldDrop?.goFirst, true);
+    assertLandsPast(result, gap);
+    assert.equal(feetText(f), before);
+    assert.ok(!events.some((event) => event.kind === "route_committed"), "the proof route is not walked");
+    assert.equal(searchCount(events), 3);
+    // The next action: the walk to the named landing, with the damage told, takes the jump.
+    const taken = await heldWalk(f, stoppedResult(result).heldDrop!.landing, { movements: slowPastTen(f), hurtingDrop: { consent: consentFor(6) } });
+    assert.equal(taken.result.status, "completed", JSON.stringify(taken.result));
+  });
+
+  test(`a body knocked up during the proof is still told the jump (${rate} tps)`, async () => {
+    const scene = gapCorridor({ gaps: [8], depth: 7, end: 12 });
+    const f = heldBot(scene, rate, HURT);
+    using _timers = f.clock.install();
+    let searches = 0;
+    const { result } = await heldWalk(f, scene.goal, { hurtingDrop: {} }, (event) => {
+      if (event.kind === "search_started" && ++searches === 2) {
+        f.bot.entity.position.y += 1.2;
+        f.bot.entity.onGround = false;
+      }
+    });
+    assert.equal(stoppedResult(result).heldDrop?.risk, "fall", JSON.stringify(result));
+  });
+
+  test(`a jump refused beside a drop that may be taken names its damage and no walk that would not price it (${rate} tps)`, async () => {
+    const scene = gapCorridor({ gaps: [2], depth: 7, end: 5 });
+    const f = heldBot(scene, rate, { health: 13, criticalHealth: 8 });
+    using _timers = f.clock.install();
+    const { result } = await heldWalk(f, scene.goal, { hurtingDrop: {} });
+    assert.equal(stoppedResult(result).heldDrop?.takeable, true, JSON.stringify(result));
+    assert.match(stoppedResult(result).reason, /\. One jump over a fall of 8 blocks \(landing 3 69 0\) was not taken \(about 6 health if missed\)$/u);
+  });
+
+  test(`a refused step down in a walk with no hurtingDrop is no jump (${rate} tps)`, async () => {
+    const corridor = gapCorridor({ gaps: [], depth: 8, end: 5 });
+    const cells = { ...corridor.cells };
+    const top = (x: number) => (x <= 1 ? 68 : 68 - 2 * (x - 1));
+    for (let x = 2; x <= 5; x++) for (let y = top(x) + 1; y <= 68; y++) cells[`${x},${y},0`] = "air";
+    const f = heldBot({ ...corridor, cells }, rate, HURT);
+    using _timers = f.clock.install();
+    const { result } = await heldWalk(f, { x: 5, y: top(5) + 1, z: 0 });
+    assert.match(stoppedResult(result).reason, /\. One step down of 2 blocks with a fall of 4 past it \(landing 2 67 0\) was not taken; go_to 2 67 0 tells what it costs$/u);
+  });
+
+  test(`a jump and then a certain drop: no route with no step is committed and the jump is named (${rate} tps)`, async () => {
+    const corridor = gapCorridor({ gaps: [2], depth: 13, end: 9 });
+    const cells = { ...corridor.cells };
+    for (let x = 5; x <= 9; x++) for (let y = 64; y <= 68; y++) cells[`${x},${y},0`] = "air";
+    const scene: HeldScene = { ...corridor, cells, goal: { x: 9, y: 64, z: 0 } };
+    for (const sent of [undefined, 10, 12]) {
+      const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+      using _timers = f.clock.install();
+      const consent = sent === undefined ? undefined : consentFor(sent);
+      const { result, events } = await heldWalk(f, scene.goal, { hurtingDrop: { ...(consent && { consent }) } });
+      assert.equal(events.filter((event) => event.kind === "route_committed" && event.plan.steps.length === 0).length, 0, `sent ${sent}`);
+      const stopped = stoppedResult(result);
+      assert.doesNotMatch(stopped.reason, /repeated_search|\|/u, `sent ${sent}`);
+      // The drop into the pit may be taken and is named, so a walk to the landing would not price the jump: its damage is said here.
+      assert.match(stopped.reason, /One jump over a fall of \d+ blocks \(landing \d+ 69 0\) was not taken \(about 12 health if missed\)/u, `sent ${sent}`);
+      if (sent === 12) assert.equal(consent!.spent, false, "nothing was walked, so nothing was spent");
+    }
+  });
+
+  test(`a step down two blocks is told as a step down, not a jump (${rate} tps)`, async () => {
+    const corridor = gapCorridor({ gaps: [], depth: 8, end: 5 });
+    const cells = { ...corridor.cells };
+    const top = (x: number) => (x <= 1 ? 68 : 68 - 2 * (x - 1));
+    for (let x = 2; x <= 5; x++) for (let y = top(x) + 1; y <= 68; y++) cells[`${x},${y},0`] = "air";
+    const scene: HeldScene = { ...corridor, cells, goal: { x: 5, y: top(5) + 1, z: 0 } };
+    const f = heldBot(scene, rate, HURT);
+    using _timers = f.clock.install();
+    const { result } = await heldWalk(f, scene.goal, { hurtingDrop: {} });
+    assert.equal(stoppedResult(result).heldDrop?.stepDown, 2, JSON.stringify(result));
+  });
+
+  test(`a goal that moves to a safe way during the proof walks the safe way (${rate} tps)`, async () => {
+    const { scene, safeGoal } = shortcutAndLongWayRound();
+    const f = heldBot(scene, rate, HURT);
+    using _timers = f.clock.install();
+    let moved = false;
+    let searches = 0;
+    const goal: Goal = { resolve: (observation) => exactBlockGoal(moved ? safeGoal : scene.goal).resolve(observation) };
+    const { result, events } = await heldWalk(f, scene.goal, { goal, hurtingDrop: {} }, (event) => {
+      // A walk that goes past five blocks is not held, so no look runs: the second search is the proof. The goal moves as it starts.
+      if (event.kind === "search_started" && ++searches === 2) moved = true;
+    });
+    assert.ok(moved);
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    assert.equal(committedSteps(events).filter((step) => step.risk?.needsAccepted).length, 0, "no jump the body may not take");
   });
 }

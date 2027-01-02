@@ -255,6 +255,8 @@ export const navigationEvidenceSchema = z.strictObject({
       acceptedDamage: z.number().optional(),
       risk: z
         .strictObject({ kind: z.enum(["fall", "lava"]), landing: positionSchema, held: z.literal(true).optional() })
+        // A move that is no jump: the blocks it goes down. A fall whose miss can end in lava. A jump past one search: go to `landing` first.
+        .extend({ stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() })
         .optional(),
     })
     .optional()

@@ -10,7 +10,7 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
   if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   if (route.status === "stopped" && route.heldDrop) {
-    const { blocks, damage, health, criticalHealth, takeable, risk, landing } = route.heldDrop;
+    const { blocks, damage, health, criticalHealth, takeable, risk, landing, stepDown, orLava, goFirst } = route.heldDrop;
     const { x, y, z } = bot.entity.position;
     evidence.heldDrop = {
       blocks,
@@ -21,7 +21,10 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
       carried: buildingBlockFacts(bot),
       at: { x, y, z },
       ...(sentDamage !== undefined && { acceptedDamage: sentDamage }),
-      ...(risk && { risk: { kind: risk, landing: { x: landing.x, y: landing.y, z: landing.z }, ...(route.held && { held: true as const }) } }),
+      ...(risk && { risk: {
+        kind: risk, landing: { x: landing.x, y: landing.y, z: landing.z }, ...(route.held && { held: true as const }),
+        ...(stepDown !== undefined && { stepDown }), ...(orLava && { orLava }), ...(goFirst && { goFirst }),
+      } }),
     };
   }
   if (route.status === "completed" && route.openDoorways) evidence.openDoorways = route.openDoorways;

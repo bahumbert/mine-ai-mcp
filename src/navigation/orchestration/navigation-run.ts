@@ -424,7 +424,7 @@ export class NavigationRun {
       const planning = carried ? { kind: "plan" as const, latestGoal: goal, ...carried } : await this.#planFromHere(goal, node, searchReason);
       if (planning.kind === "outcome") return planning.outcome;
       if (planning.kind === "retry") {
-        searchReason = planning.reason;
+        searchReason = this.#drops.dropProofIfChanged(planning.reason);
         continue;
       }
       const proven = this.#drops.provenFailure(planning.plan); // a jump proven to be the way on is told, never walked
@@ -661,7 +661,7 @@ export class NavigationRun {
       this.#noteSearchSettled(searchId, update.kind === "complete" ? "complete" : update.kind === "segment_ready" ? "partial" : "failed", census);
       if (update.kind === "no_path" || update.kind === "limit") {
         const after = this.#lastMovementFailure ? { after: this.#lastMovementFailure } : {};
-        return { kind: "calculation_failed", observation, paidLava: started.paidLava(), failure: calculationFailureOf(update, after) };
+        return { kind: "calculation_failed", observation, paidLava: started.paidLava(), failure: { ...calculationFailureOf(update, after), ...(search.consentCut && { cutBefore: search.consentCut }) } };
       }
       if (update.kind === "segment_ready" && this.#drops.owesLandingCheck(update.evidence.queued, update.plan)) {
         const pit = await this.#landsInPit(goal, update.plan, observation, signal);
