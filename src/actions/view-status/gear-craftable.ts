@@ -1,6 +1,5 @@
 /** Craftable gear improvements from carried ingredients, memoised by inventory and tags. */
 import type { Bot } from "mineflayer";
-import { createRequire } from "node:module";
 import type { Item as PrismarineItem } from "prismarine-item";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
 import { CRAFTING_STATION } from "../../world/workstations.js";
@@ -12,7 +11,6 @@ import { planCraftingFromInventory } from "../../utils/craft-plan.js";
 export interface CraftableGear { readonly slot: GearSlot; readonly item: string; readonly table: boolean }
 type Planner = typeof planCraftingFromInventory;
 const memo = new WeakMap<Bot, { key: string; planner: Planner; result: CraftableGear[] }>();
-const require = createRequire(import.meta.url);
 
 /** The best craftable improvement for each slot, each planned independently from the carried inventory. */
 export function gearCraftable(bot: Bot, planner: Planner = planCraftingFromInventory): CraftableGear[] {

@@ -6,7 +6,6 @@
  * asking for forward motion, so it lives beside the other world facts rather
  * than inside either owner.
  */
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { Position3 } from "../utils/index.js";
@@ -27,7 +26,8 @@ interface ProbedState {
   isInWeb: boolean;
 }
 
-const { PlayerState } = createRequire(import.meta.url)("prismarine-physics") as {
+// A literal `require`: the bundle follows it (one made from the module's URL looks for the package at run time, and the app folder has none).
+const { PlayerState } = require("prismarine-physics") as {
   PlayerState: new (bot: Bot, controls: Record<string, boolean>) => ProbedState;
 };
 

@@ -1,5 +1,4 @@
 /** A carried block tool's next craftable family tier, derived from registry data. */
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
 import { toolClassOf } from "../view-blocks/view-blocks.js";
@@ -26,7 +25,6 @@ type Priority = Pick<Candidate, "gap" | "gain" | "durability" | "id">;
 export function compareUpgradePriority(a: Priority, b: Priority): number {
   return b.gap - a.gap || b.gain - a.gain || (a.gap ? 0 : b.durability - a.durability) || a.id - b.id;
 }
-const require = createRequire(import.meta.url);
 type Selection = Omit<ToolUpgrade, "ingredients" | "ready" | "table" | "missing">;
 const memo = new WeakMap<Bot, { key: string; selection: Selection | null; result: ToolUpgrade | null }>();
 const inputs = (recipe: PrismarineRecipe) => new Set(recipe.delta.filter((item) => item.count < 0).map((item) => item.id));

@@ -3,7 +3,6 @@
  * body, so a jump that grazes a wall for a tick and lands under its forward key is not read as a fall. Asked anew on
  * every read, with what is held then; it moves neither the bot, its controls nor the world.
  */
-import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import type { WorldView } from "../../navigation/world/world.js";
@@ -28,7 +27,8 @@ interface Engine {
   simulatePlayer(state: EnginePlayerState, world: { getBlock(at: Vec3): unknown }): unknown;
 }
 
-const { PlayerState } = createRequire(import.meta.url)("prismarine-physics") as {
+// A literal `require`: the bundle follows it (one made from the module's URL looks for the package at run time, and the app folder has none).
+const { PlayerState } = require("prismarine-physics") as {
   PlayerState: new (bot: Bot, controls: HeldControls) => EnginePlayerState;
 };
 

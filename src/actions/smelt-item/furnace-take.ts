@@ -1,7 +1,6 @@
 // Send furnace shift-clicks and count only the takes the server has had time to answer.
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
-import { createRequire } from "node:module";
 import { sameItemVariant } from "../../world/item-variant.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { SERVER_CLOCK_STOPPED_MS, waitForServerAnswer } from "../../world/world-age.js";
@@ -39,7 +38,6 @@ interface AnswerState {
 
 const answerStates = new WeakMap<WindowAnswers, AnswerState>();
 const closedWindows = new WeakSet<FurnaceWindow>();
-const require = createRequire(import.meta.url);
 
 /** Watch the server's corrections before the first click can be sent. */
 export function watchWindowAnswers(bot: Bot, window: FurnaceWindow): WindowAnswers {

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +19,9 @@ const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const MINECRAFT_VERSION = "1.21.4";
 const PROBE = "launcher/src/build/bundle-probe.ts";
 const RUN_LIMIT_MS = 60_000;
+// The runtime's join fails 5.9-6.4 s after its start on a loaded machine (measured 2027-01-02, 1-minute load about 29); the
+// file's test limit is 20 s, so the kill timer stays below it.
+const RUNTIME_LOAD_WAIT_MS = 12_000;
 
 /** The checkout has no `bun.exe` (the release build downloads it) and no personas (private): `copyAssets` is tested on its own below. */
 const CHECKOUT_ASSETS = APP_ASSETS.filter((asset) => asset !== "bun.exe" && asset !== "personas");
@@ -87,13 +92,62 @@ test("the host bundle starts and reads its arguments (it has no --help, so it na
   assert.doesNotMatch(output, /Cannot find module|Could not resolve/u);
 });
 
-test("the runtime's data files, both workers and the four createRequire modules load from the bundle", () => {
+// The host starts the runtime over IPC with its bootstrap as argv[2] (`src/server/host.ts`). A closed loopback port makes the
+// runtime's join fail: its own join-failure line is printed only once every module of the join path has loaded from the bundle.
+// `Bun.build` follows only a literal `require("x")`, so a module reached through a `createRequire` package fails before that line.
+test("the built runtime, started over IPC as its host starts it, loads its modules and reports the refused join", async () => {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as { port: number };
+  await new Promise((resolve) => server.close(resolve));
+  const configuration = { instanceId: "probe", minecraftHost: "127.0.0.1", minecraftPort: port, username: "probe", auth: "offline", version: MINECRAFT_VERSION, connectTimeoutMs: 3_000, neoforgeComponents: null };
+  const child = fork(join(appDir, "src/server/runtime-process.js"), [JSON.stringify({ configuration })], { cwd: appDir, silent: true });
+  let output = "";
+  child.stdout?.on("data", (chunk: Buffer) => (output += chunk));
+  child.stderr?.on("data", (chunk: Buffer) => (output += chunk));
+  const hung = setTimeout(() => child.kill(), RUNTIME_LOAD_WAIT_MS);
+  try {
+    await once(child, "close");
+  } finally {
+    clearTimeout(hung);
+    child.kill();
+  }
+  assert.match(output, /\[mine-ai-mcp\] the Minecraft join failed/u, output);
+});
+
+test("the runtime's data files, both workers and the four literal-require modules load from the bundle", () => {
   const { code, output } = runBundled("src/server/bundle-probe.js", []);
   assert.equal(code, 0, output);
   const report = JSON.parse(output.split("\n").find((line) => line.startsWith("PROBE "))!.slice("PROBE ".length)) as { schemaBytes: number; walFailures: string[]; freezeRecord: string | null; freezeFiles: number };
   assert.ok(report.schemaBytes > 100, "the bot-data schema is empty");
   assert.deepEqual(report.walFailures, [], "the WAL checkpoint worker did not start");
   assert.ok(report.freezeFiles >= 1 || report.freezeRecord !== null, `the freeze-watch worker recorded nothing: ${output}`);
+});
+
+/** Every source file under a folder, at any depth: `.ts`, `.mjs` and `.js`. */
+function sourceFiles(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(ts|mjs|js)$/u.test(entry.name))
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+// `Bun.build` follows only a literal `require("x")`: a package got through `createRequire` is not in the app, and the shipped
+// runtime fails with "Cannot find module" (installer-build-bundle-and-release facts, 2027-01-02). Tests, test support and
+// `bundle.ts` (it builds the minecraft-data copy with `createRequire`, before the app exists) are the only allowed callers.
+test("no shipped source calls createRequire: each package is a literal require that the bundle follows", () => {
+  const offenders = ["src", join("brain", "src"), join("launcher", "src")]
+    .flatMap((folder) => sourceFiles(join(repoRoot, folder)))
+    .map((file) => relative(repoRoot, file).replaceAll("\\", "/"))
+    .filter((file) => !file.endsWith(".test.ts") && !file.includes("/test-support/") && file !== "launcher/src/build/bundle.ts")
+    .filter((file) => {
+      // Comments out: one-line block comments, then whole lines that are `//` or JSDoc `*` lines.
+      const code = readFileSync(join(repoRoot, file), "utf8")
+        .split("\n")
+        .map((line) => line.replace(/\/\*.*?\*\//gu, "").replace(/^\s*(\/\/|\*).*$/u, ""))
+        .join("\n");
+      return /\bcreateRequire\b/u.test(code);
+    });
+  assert.deepEqual(offenders, [], "a createRequire package is missing from the app folder: use a literal require");
 });
 
 test("the trimmed minecraft-data gives the 1.21.4 data the bots read, from a folder with nothing else", () => {
