@@ -761,6 +761,22 @@ test("go_to says the doorway its walk left open, after the area it opened", asyn
   });
 });
 
+// A walk that passed beside lava says so after the result, on success and on failure (plan 2027-01-01-p5-routes Task 4).
+const BESIDE_LAVA = { steps: 3, damage: 2 };
+
+const BESIDE_LAVA_WALKS = [
+  { name: "on success", walk: { status: "succeeded", error: null, result: { navigation: { besideLava: BESIDE_LAVA } } }, status: "done" },
+  { name: "on failure", walk: { status: "failed", error: "[NAVIGATION_STOPPED] Pathfinder stopped: no path.", result: { navigation: { besideLava: BESIDE_LAVA, end: { x: 0, y: 64, z: 0 }, endDimension: "overworld", toolsLost: [] } } }, status: "failed" },
+] as const;
+
+for (const { name, walk, status } of BESIDE_LAVA_WALKS) test(`go_to says the walk passed beside lava, ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  answerWalksInOrder(runtime, [walk]);
+  const result = await runStep(stepSchema.parse({ skill: "go_to", ...at }), contextFor(runtime));
+  assert.equal(result.status, status);
+  assert.match(result.detail ?? "", /, passed beside lava$/u);
+});
+
 /** A `tool` call that moves the bot to `to` and then fails with `error`, as a walk stopped part way does (plan 2026-12-25-vg1-work Task 6). */
 function failsAfterMoving(runtime: FakeRuntime, tool: string, to: { readonly x: number; readonly y: number; readonly z: number }, error: string): void {
   const submit = runtime.submit.bind(runtime);

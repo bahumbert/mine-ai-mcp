@@ -119,6 +119,8 @@ export interface HeldDropRecord {
   readonly death: string | null;
   readonly damage: number;
   readonly criticalHealth: number;
+  /** A jump over a fall or beside lava that is the only way on (`heldDrop.risk`): taken below the danger line of a certain drop. */
+  readonly risk?: boolean;
 }
 
 /** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
@@ -206,6 +208,7 @@ export class FailedSteps {
    * The damage the go_to of `key` to `to` may take now, or undefined. The record is found by the same walk (`sameWalk`),
    * so a go_to with its height left off takes it too; it then takes that go_to's key. A rule that no longer holds (place,
    * dimension, death, requester, health down to the danger line, age) forgets the record; another walk's record is left alone.
+   * A risk record (`risk`) skips the health rule: the jump is sent at any health.
    */
   takeDrop(key: string, to: WalkTo, now: { readonly snapshot: BotSnapshot; readonly requester: string | undefined }): number | undefined {
     this.countsAlone = null;
@@ -216,7 +219,8 @@ export class FailedSteps {
       && sameDimension(held.dimension, snapshot.dimension)
       && (snapshot.lastDeath?.observedAt ?? null) === held.death
       && held.requester === requester
-      && snapshot.health > held.damage + held.criticalHealth
+      // A risk record (a jump over a fall, the only way on) is taken below the line of a certain drop: its damage is the risk taken.
+      && (held.risk === true || snapshot.health > held.damage + held.criticalHealth)
       && monotonicNow() - held.at <= FAILED_STEP_MINUTES * 60_000;
     if (holds) {
       this.heldDrop = held.key === key ? held : { ...held, key };

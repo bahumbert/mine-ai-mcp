@@ -12,12 +12,25 @@ const pointSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 /** A held walk's evidence (`navigationEvidenceSchema.heldDrop`, src/actions/navigate/contract.ts); loose, as the other evidence reads here. */
 const heldSchema = z.object({
   navigation: z.object({
-    heldDrop: z.object({ blocks: z.number(), damage: z.number(), health: z.number(), criticalHealth: z.number(), takeable: z.boolean(), carried: z.string(), at: pointSchema }),
+    heldDrop: z.object({
+      blocks: z.number(),
+      damage: z.number(),
+      health: z.number(),
+      criticalHealth: z.number(),
+      takeable: z.boolean(),
+      carried: z.string(),
+      at: pointSchema,
+      // A jump over a fall or beside lava that is the only way on (navigationEvidenceSchema.heldDrop.risk).
+      risk: z.object({ kind: z.string(), landing: pointSchema }).optional(),
+    }),
     end: pointSchema,
     endDimension: z.string(),
+    // The walk took a risk jump on its way (navigationEvidenceSchema.tookRisk): a drop it held after that is a new one.
+    tookRisk: z.literal(true).optional(),
   }),
 });
 const tookSchema = z.object({ navigation: z.object({ hurtingDrops: z.array(z.object({ blocks: z.number(), damage: z.number() })) }) });
+const riskTakenSchema = z.object({ navigation: z.object({ tookRisk: z.literal(true) }) });
 
 type HeldDrop = z.output<typeof heldSchema>["navigation"]["heldDrop"];
 
@@ -30,14 +43,25 @@ const HELD_HERE = "You are held here: ";
 /** The error code of a failed step's detail, read after the lead a held go_to puts before it. */
 export const stepErrorCode = (detail: string): string | null => errorCode(detail.startsWith(HELD_HERE) ? detail.slice(detail.indexOf("[")) : detail);
 
+/** The jump's name in a held step's words. Mirrors `jumpWords` (src/navigation/orchestration/process-events.ts): the brain cannot import it. */
+function riskWords(kind: string, blocks: number): string {
+  if (kind === "lava") return blocks > 0 ? "a jump over lava" : "a jump beside lava";
+  return `a jump over a fall of ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+}
+
 /** The words put before a held step's detail: the drop, whether the same go_to takes it, and the block carried to build with. */
-export function heldDropLead({ blocks, damage, health, criticalHealth, takeable, carried }: Omit<HeldDrop, "at">, untaken: boolean): string {
+export function heldDropLead({ blocks, damage, health, criticalHealth, takeable, carried, risk }: Omit<HeldDrop, "at">, untaken: boolean): string {
   const size = `a drop of ${blocks} blocks, about ${damage} health`;
   // One decimal, as view-status.ts rounds the health it shows.
   const have = `you have ${Math.round(health * 10) / 10}`;
   if (!takeable) {
     const reason = damage >= health ? `fatal: ${have}` : `your danger line is ${criticalHealth} and ${have}`;
     return `${HELD_HERE}the only way down is ${size} (${reason}); it will not be taken. ${carried} `;
+  }
+  if (risk !== undefined) {
+    const jump = `${riskWords(risk.kind, blocks)} (about ${damage} health if missed, ${have})`;
+    if (untaken) return `${HELD_HERE}${jump}, could not be taken this time. ${carried} `;
+    return `${HELD_HERE}the only way on is ${jump}. Send this same go_to again to take it. ${carried} `;
   }
   if (untaken) return `${HELD_HERE}${size} (${have}), could not be taken this time. ${carried} `;
   return `${HELD_HERE}the only way down is ${size} (${have}). Send this same go_to again to take it. ${carried} `;
@@ -61,15 +85,19 @@ export function openDropCall(memory: DropMemory, step: DropStep, start: BotSnaps
   const { key, to } = step;
   const sent = memory.takeDrop(key, to, { snapshot: start, requester });
   const taken: { blocks: number; damage: number }[] = [];
+  // A walk that took a risk jump (`tookRisk`) spends the consent: the next walk of this step is a new drop, told afresh.
+  let tookRisk = false;
   return {
-    input: () => (sent === undefined || taken.length > 0 ? {} : { accept_fall_damage: sent }),
+    input: () => (sent === undefined || taken.length > 0 || tookRisk ? {} : { accept_fall_damage: sent }),
     saw: (outcome) => {
       const answer = tookSchema.safeParse(outcome.result);
       if (answer.success) taken.push(...answer.data.navigation.hurtingDrops);
+      if (riskTakenSchema.safeParse(outcome.result).success) tookRisk = true;
     },
     close: (last, result) => {
-      // Spent by the walk's answer, not by the send: a reflex that took the body before any drop leaves the leave open.
-      if (bodyTaken(last) && taken.length === 0) memory.keepDrop(key);
+      // Spent by the walk's answer, not by the send: a reflex that took the body before any drop leaves the leave open, but
+      // not after a risk jump (the leave was spent by that jump).
+      if (bodyTaken(last) && taken.length === 0 && !tookRisk) memory.keepDrop(key);
       else memory.spendDrop(key);
       if (result.status === "done") return sent === undefined ? result : { ...result, detail: `${result.detail}${taken.map(({ blocks, damage }) => `; dropped ${blocks} blocks, about ${damage} health`).join("")}` };
       if (result.status !== "failed") return result;
@@ -77,10 +105,11 @@ export function openDropCall(memory: DropMemory, step: DropStep, start: BotSnaps
       // A drop named away from where the walk ended (a boat ride went on) is no longer the bot's.
       if (!held.success || distanceBetween(held.data.navigation.heldDrop.at, held.data.navigation.end) > HELD_STAY_BLOCKS) return result;
       const { heldDrop, end, endDimension } = held.data.navigation;
-      // A number sent and no drop taken for it: the same drop again is not to be had by sending it once more.
-      const untaken = sent !== undefined && taken.length === 0 && heldDrop.damage <= sent;
+      // A number sent and no drop taken for it: the same drop again is not to be had by sending it once more. A walk that took
+      // the jump on the way is a new drop (`tookRisk`), told afresh.
+      const untaken = sent !== undefined && taken.length === 0 && heldDrop.damage <= sent && !tookRisk;
       if (heldDrop.takeable && !untaken) {
-        memory.holdDrop({ key, to, requester, dimension: endDimension, position: end, death: start.lastDeath?.observedAt ?? null, damage: heldDrop.damage, criticalHealth: heldDrop.criticalHealth });
+        memory.holdDrop({ key, to, requester, dimension: endDimension, position: end, death: start.lastDeath?.observedAt ?? null, damage: heldDrop.damage, criticalHealth: heldDrop.criticalHealth, ...(heldDrop.risk !== undefined && { risk: true }) });
       }
       return { ...result, detail: `${heldDropLead(heldDrop, untaken)}${result.detail}` };
     },

@@ -530,6 +530,12 @@ test("held drop: still sent at 29 minutes, forgotten at 31", async () => {
   assert.equal(asked(failed, onPerch()), undefined);
 });
 
+// A risk record (a jump over a fall, the only way on) is taken below the health line of a certain drop (plan 2027-01-01-p5-routes Task 4).
+test("held drop, a risk jump at health 3 under damage 4 and line 8: sent 4", () => {
+  const failed = holding({ risk: true, damage: 4, criticalHealth: 8 });
+  assert.equal(asked(failed, onPerch({ health: 3 })), 4);
+});
+
 test("held drop: another step reads nothing and leaves it; a newer one replaces it; only its own key spends it", () => {
   const failed = holding();
   assert.equal(failed.takeDrop("another", { x: 40, z: 0 }, { snapshot: onPerch({ position: { x: 40, y: 70, z: 0 } }), requester: "Tom" }), undefined);
