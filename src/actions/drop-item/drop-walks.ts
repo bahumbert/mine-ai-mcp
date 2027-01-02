@@ -18,7 +18,9 @@ import { anyClearSpot, clearOfOthers, type OtherPlayer, otherPlayers, planToss, 
 import { handOverStance, heightBetweenText, heightBlocksStance, HANDOVER_RANGE, inHandOverStance } from "./hand-over-stance.js";
 import { startWalkBound, WALK_AWAY_MAX_BLOCKS, WALK_AWAY_MAX_MS } from "./walk-bound.js";
 import {
+  atStandingHeight,
   awaitStillRecipient,
+  overWater,
   RECIPIENT_STILL_EPSILON,
   RECIPIENT_STILL_TICKS,
   RECIPIENT_WAIT_MS,
@@ -139,17 +141,21 @@ function walkCutOutcome(bot: Bot, name: string, approach: Approach, dependencies
 }
 
 /**
- * The sides the walk up may end on, judged at the height the last wait read over water (the bottom of the bob), not at the
- * recipient's live height: a walk does not end at the peak of the bob, where the wait then reads `away` (review 2027-01-02,
- * last-rest finding 1). With no height read yet the condition stands as it is.
+ * The sides the walk up may end on, judged at the height a recipient over water is walked to: the height the last wait read
+ * (the bottom of the bob), or, before any wait, the height `refusalFeet` gives when the walk starts (their own when below the
+ * giver or more than a bob above, else the giver's, never under the water). Judged once per walk, so one search keeps one
+ * answer; not at the peak of the bob, where a wait reads `away` (review 2027-01-02, last-rest finding 1; task 21 review: a
+ * giver above an unread friend must still reach the floor beside them; final SF3: the cylinder and both tests share one target).
  */
-function atReadHeight(bot: Bot, standing: StillStanding, condition: StanceCondition): StanceCondition {
-  const read = readFeetY(standing);
-  if (read === null) return condition;
+function atReadHeight(bot: Bot, position: Vec3, standing: StillStanding, condition: StanceCondition): StanceCondition {
+  const height = readFeetY(standing) ?? refusalFeet(bot, position, standing).y;
   return {
     ...condition,
-    targetAt: (target) => walkFeet(bot, new Vec3(target.x, target.y, target.z), standing),
-    revision: `${condition.revision}@${read}`,
+    targetAt: (target) => {
+      const at = new Vec3(target.x, target.y, target.z);
+      return overWater(bot, at) ? atStandingHeight(at, height) : at;
+    },
+    revision: `${condition.revision}@${height}`,
   };
 }
 
@@ -175,7 +181,7 @@ async function walkUpToPlayer(
     .navigate({
       movements: dependencies.createMovements(bot, goesRound ? { allowDigging: false, scaffolding: false } : undefined),
       goal: stanceBesideEntityGoal({ id: entity.id }, handOverStance, () =>
-        atReadHeight(bot, approach.standing, goesRound ? tossSides(bot, name) : clearOfOthers(bot, name))),
+        atReadHeight(bot, entity.position, approach.standing, goesRound ? tossSides(bot, name) : clearOfOthers(bot, name))),
       signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline,
     })
     .catch((cause: unknown) => {

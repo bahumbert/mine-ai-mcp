@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
-import type { Goal } from "../../navigation/index.js";
+import { type Goal, liveBlockReader } from "../../navigation/index.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { type FakeBot, type FakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
@@ -480,6 +480,15 @@ for (const ticksPerSecond of [20, 10]) {
     assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
   });
 
+  // Review 2027-01-02 (task 21, blocking): with no height read yet, a giver higher than the friend must still walk down to them.
+  dropTest(`hand-over over water: a friend 3 below, four blocks off, with no wait read yet, is walked down to and tossed to (${ticksPerSecond} tps)`, async ({ clock, run }) => {
+    const { bot, bobbing } = friendAtAnotherHeight(clock, { giverY: 67, devX: 4, ticksPerSecond });
+    const navigate = navigateAskingGoal(bot, [new Vec3(4.5, 64, 1.5)]);
+    const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+  });
+
   dropTest(`hand-over over water: a friend 3 above on deep water, four blocks off, is told so (${ticksPerSecond} tps)`, async ({ clock, run }) => {
     const { bot, harness } = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.5, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
     harness.world.setCell(new Vec3(0, 63, 0), "stone");
@@ -528,10 +537,10 @@ const bobFeetAt = (step: number) => 64.95 + 0.95 * Math.cos((2 * Math.PI * step)
 
 /**
  * A navigation stand-in that asks the real goal: a goal already met where the bot stands ends the route at once, with no step,
- * as the search does; otherwise the route goes to `cell` only if the goal holds there, and with no such cell it is `noPath`
- * with the bot where it was.
+ * as the search does; otherwise the route goes to the first of `cells` the goal holds at, and with none it is `noPath` with
+ * the bot where it was. `world` answers the goal's block questions (`holdsInWorld`).
  */
-function navigateAskingGoal(bot: FakeBot, cell: Vec3) {
+function navigateAskingGoal(bot: FakeBot, cells: readonly Vec3[], world: object = {}) {
   const holdsAt = (goal: Goal, feet: { x: number; y: number; z: number }): boolean => {
     const friend = bot.players.Dev!.entity!;
     const resolved = goal.resolve({
@@ -541,11 +550,12 @@ function navigateAskingGoal(bot: FakeBot, cell: Vec3) {
     });
     if (resolved.kind !== "active") return false;
     const node = { feet: { x: Math.floor(feet.x), y: Math.floor(feet.y), z: Math.floor(feet.z) }, remainingScaffolds: 0, overlayId: "" };
-    return resolved.isSatisfied(node, {} as never);
+    return resolved.isSatisfied(node, world as never);
   };
   return (async ({ goal }: { goal: Goal }) => {
     if (holdsAt(goal, bot.entity.position)) return { status: "completed", elapsedMs: 5 };
-    if (!holdsAt(goal, cell)) return noPath;
+    const cell = cells.find((candidate) => holdsAt(goal, candidate));
+    if (!cell) return noPath;
     bot.entity.position.x = cell.x;
     bot.entity.position.y = cell.y;
     bot.entity.position.z = cell.z;
@@ -565,11 +575,38 @@ for (const ticksPerSecond of [20, 10]) {
         step += 1;
         dev.moveTo(new Vec3(2, bobFeetAt(step), 0.5));
       }, 50);
-      const navigate = navigateAskingGoal(bot, new Vec3(0.5, 64, 1.5));
+      const navigate = navigateAskingGoal(bot, [new Vec3(0.5, 64, 1.5)]);
       const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
       stopBob();
       assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
     });
+  }
+}
+
+// Review 2027-01-02 (final) SF3: with a fence between the giver and the friend, the walk's sides judged the live height of the
+// bob (`holds`, `holdsInWorld`), so at the peak no side passed the toss test and the route said "no path". Each bob is seen at
+// eight starting phases, 20 and 10 ticks a second; none may be refused.
+for (const ticksPerSecond of [20, 10]) {
+  for (const top of [64.9, 65.9]) {
+    for (const phase of BOB_START_STEPS) {
+      dropTest(`hand-over over water: a fence between, a friend bobbing 64 to ${top} from step ${phase} is tossed to from a side (${ticksPerSecond} tps, SF3)`, async ({ clock, run }) => {
+        const { bot, harness } = dropBot({ carried: [{ name: "oak_log", count: 3 }], position: { x: 0.7, y: 64, z: 0.5 }, tossWaitsForSpawn: true, ticksPerSecond }, clock);
+        for (const y of [62, 63, 64]) harness.world.setCell(new Vec3(2, y, 0), "water");
+        harness.world.setCell(new Vec3(1, 64, 0), "oak_fence");
+        const bobAt = (step: number) => 64 + ((top - 64) / 2) * (1 + Math.cos((2 * Math.PI * step) / 20));
+        const dev = harness.otherPlayers.join("Dev", new Vec3(2.5, bobAt(phase), 0.5));
+        let step = phase;
+        const stopBob = clock.every(() => {
+          step += 1;
+          dev.moveTo(new Vec3(2.5, bobAt(step), 0.5));
+        }, 50);
+        const sides = [new Vec3(2.5, 64, 1.5), new Vec3(2.5, 64, -0.5), new Vec3(3.5, 64, 0.5)];
+        const navigate = navigateAskingGoal(bot, sides, { blockAt: liveBlockReader(bot) });
+        const result = await run(dropItem(bot, handOverRequest, {}, deps({ navigate, handoverWallMs: 2_000, recipientWaitMs: 5_000 }), createDiscardedItems()));
+        stopBob();
+        assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+      });
+    }
   }
 }
 

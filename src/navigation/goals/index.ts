@@ -430,13 +430,15 @@ export function stanceBesideEntityGoal(entity: EntityReference, stance: EntitySt
   return {
     resolve(observation) {
       const condition = only?.();
+      // Every test of the stance is judged at the same target: the cylinder, the condition and its world test alike.
       const judged = (target: BlockPosition): BlockPosition => condition?.targetAt?.(target) ?? target;
+      const holdsInWorld = condition?.holdsInWorld;
       return followEntityGoal(
         entity,
         condition ? `${kind}:${condition.revision}` : kind,
-        (feet, target) => inEntityStance(stance, feet, judged(target)) && (condition?.holds(feet, target) ?? true),
+        (feet, target) => inEntityStance(stance, feet, judged(target)) && (condition?.holds(feet, judged(target)) ?? true),
         (feet, target) => ticksToStance(stance, feet, judged(target)),
-        condition?.holdsInWorld,
+        holdsInWorld && ((feet, target, world) => holdsInWorld(feet, judged(target), world)),
       ).resolve(observation);
     },
   };
@@ -444,7 +446,7 @@ export function stanceBesideEntityGoal(entity: EntityReference, stance: EntitySt
 
 /** What a stance must meet besides its cylinder: a test of two feet positions, and a text that changes whenever its answers do. */
 export interface StanceCondition {
-  /** The target the stance is judged at in place of the live one (a walk to a bobbing entity judges the height a wait read); absent: the live target. */
+  /** The target the stance and both tests below are judged at in place of the live one (a walk to a bobbing entity judges the height a wait read); absent: the live target. */
   readonly targetAt?: (target: BlockPosition) => BlockPosition;
   readonly holds: (feet: BlockPosition, target: BlockPosition) => boolean;
   /** A further test that reads the world's blocks, asked only of a cell that meets the cylinder and `holds`, never by the estimate. */

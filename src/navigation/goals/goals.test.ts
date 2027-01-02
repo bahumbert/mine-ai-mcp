@@ -424,17 +424,25 @@ test("a stance with a condition is only the cells that meet it, the others estim
   assert.notEqual(second.revision, first.revision);
 });
 
-test("a condition's targetAt judges the stance at that target: a floor at the height read is a stance for an entity bobbing above it, and without targetAt it is not", () => {
+test("a condition's targetAt, holds and holdsInWorld are judged at the height read: a bobbing entity's peak passes none of them", () => {
   const bobbing = watching({ x: 0.5, y: 63, z: 0.5 }, { position: { x: 2.5, y: 65.9, z: 0.5 }, width: 0.6, height: 1.8 });
   const floorAt64 = node({ x: 1, y: 64, z: 0 });
+  const judgedAt64 = { targetAt: (target: { x: number; y: number; z: number }) => ({ x: target.x, y: 64, z: target.z }), revision: "read-64" };
   const plain = active(stanceBesideEntityGoal({ id: 7 }, handOverLike).resolve(bobbing));
   assert.equal(plain.isSatisfied(floorAt64, goalTestWorld), false, "the live height alone: the floor is below the band");
-  const read = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
-    targetAt: (target) => ({ x: target.x, y: 64, z: target.z }),
-    holds: () => true,
-    revision: "read-64",
-  })).resolve(bobbing));
+  const read = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({ ...judgedAt64, holds: () => true })).resolve(bobbing));
   assert.equal(read.isSatisfied(floorAt64, goalTestWorld), true, "the height read: the floor is in the band");
+  const holdsAtFloor = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    ...judgedAt64,
+    holds: (_feet, target) => target.y === 64,
+  })).resolve(bobbing));
+  assert.equal(holdsAtFloor.isSatisfied(floorAt64, goalTestWorld), true, "holds is asked of the height read, not the peak");
+  const worldAtFloor = active(stanceBesideEntityGoal({ id: 7 }, handOverLike, () => ({
+    ...judgedAt64,
+    holds: () => true,
+    holdsInWorld: (_feet, target) => target.y === 64,
+  })).resolve(bobbing));
+  assert.equal(worldAtFloor.isSatisfied(floorAt64, goalTestWorld), true, "holdsInWorld is asked of the height read, not the peak");
 });
 
 test("a stance's test against the world is asked of a cell in the stance with that world, and by no estimate", () => {
