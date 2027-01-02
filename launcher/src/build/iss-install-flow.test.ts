@@ -24,6 +24,11 @@ test("the default app folder is written once, in [Setup], and the app folder is 
   assert.doesNotMatch(iss, /^DisableDirPage=yes$/mu);
 });
 
+// The data-root failure message joins a sentence and a path: the space after "could not write" is part of the text a player reads.
+test("the data-root failure message keeps the space before its path", () => {
+  assert.match(code, /'CraftyFolk could not write ' \+ ExpandConstant\('\{app\}\\' \+ DATA_ROOT_FILE\)/u);
+});
+
 // The launcher writes its JSON (step results, install-state.json, settings.json) as UTF-8; `String(Raw)` of the AnsiString that
 // LoadStringFromFile returns turned an `é` in a folder into two wrong characters (probe, Inno Setup 6.7.3, 2026-10-31).
 test("every JSON file the .iss reads is decoded as UTF-8", () => {
@@ -75,7 +80,7 @@ test("an update says 'update or repair' on the Ready page and 'Updating' while c
   const say = functionBody("SayUpdateOnPage");
   assert.match(say, /if not IsUpdate\(\) then\s+Exit;/u);
   assert.match(say, /CurPageID = wpReady then[\s\S]*PageNameLabel\.Caption := 'Ready to update or repair'/u);
-  assert.match(say, /PageDescriptionLabel\.Caption := 'Setup will update Mine AI and repair any missing file\. Your data folder, worlds and bots stay as they are; the AI model and server settings are set again on the next pages\.'/u);
+  assert.match(say, /PageDescriptionLabel\.Caption := 'Setup will update CraftyFolk and repair any missing file\. Your data folder, worlds and bots stay as they are; the AI model and server settings are set again on the next pages\.'/u);
   assert.match(say, /NextButton\.Caption := 'Update'/u);
   assert.match(say, /CurPageID = wpInstalling then\s+begin\s+WizardForm\.PageNameLabel\.Caption := 'Updating';/u);
   assert.match(functionBody("CurPageChanged"), /SayUpdateOnPage\(CurPageID\)/u);
@@ -119,7 +124,7 @@ test("the update's Installing and Preparing pages describe an update, never an i
 // T23: "Mine AI is installed." is false on an update; "up to date" is true there and after a first install run again (IsUpdate is true then too).
 test("the Finished page opens with 'up to date' on an update and 'installed' on a first install; a failed run keeps its own text", () => {
   const finish = functionBody("ShowFinishText");
-  assert.match(finish, /if IsUpdate\(\) then\s+Line := 'Mine AI is up to date\.'\s+else\s+Line := 'Mine AI is installed\.';/u);
+  assert.match(finish, /if IsUpdate\(\) then\s+Line := 'CraftyFolk is up to date\.'\s+else\s+Line := 'CraftyFolk is installed\.';/u);
   assert.match(finish, /FinishedLabel\.Caption := Line \+ #13#10#13#10 \+\s+JoinText\(\)/u);
   assert.match(finish, /'Setup did not finish\. Run the installer again to resume: the steps that are done are not repeated\.' \+ #13#10#13#10 \+ 'Details are on the previous page\.'/u);
 });
@@ -130,7 +135,7 @@ test("cancelling an update before the copy asks its own question; a first instal
   const cancel = functionBody("CancelButtonClick");
   const updateBranch = /if IsUpdate\(\) and \(\(CurPageID = wpReady\) or \(CurPageID = wpPreparing\)\) then\s+begin([\s\S]*?)\n  end;/u.exec(cancel)?.[1] ?? "";
   assert.match(updateBranch, /Confirm := False;/u);
-  assert.match(updateBranch, /Cancel := SuppressibleMsgBox\('Stop the update\? Mine AI stays as it was before this update; run the setup again to update it\.', mbConfirmation, MB_YESNO, IDNO\) = IDYES;/u);
+  assert.match(updateBranch, /Cancel := SuppressibleMsgBox\('Stop the update\? CraftyFolk stays as it was before this update; run the setup again to update it\.', mbConfirmation, MB_YESNO, IDNO\) = IDYES;/u);
   assert.doesNotMatch(updateBranch, /installed/u);
   // Confirm is assigned only inside that branch.
   assert.doesNotMatch(cancel.replace(updateBranch, ""), /Confirm :=/u);
@@ -170,9 +175,9 @@ test("the Ready summary lists the folders, and the model and server of an update
 // Finding 2: the copy time was measured wrongly from the log; the next log separates the stop from the copy.
 test("PrepareToInstall logs the stop of a running Mine AI before the copy, and its end", () => {
   const prepare = functionBody("PrepareToInstall");
-  const start = prepare.indexOf("Stopping a running Mine AI before the copy");
+  const start = prepare.indexOf("Stopping a running CraftyFolk before the copy");
   const stop = prepare.indexOf("RunLauncherAndWait('stop'");
-  const end = prepare.indexOf("Stopping a running Mine AI before the copy: done");
+  const end = prepare.indexOf("Stopping a running CraftyFolk before the copy: done");
   assert.ok(start >= 0 && stop > start && end > stop, "the log lines do not surround the stop");
   assert.match(prepare, /InstalledLauncherScript\(\) <> ''/u);
 });

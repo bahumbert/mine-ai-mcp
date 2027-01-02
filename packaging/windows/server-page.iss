@@ -106,7 +106,7 @@ begin
   ServerHostEdit := AddEdit(ServerPage, 178, 0, PortLeft - ScaleX(8));
   ServerPortEdit := AddEdit(ServerPage, 178, PortLeft, ServerPage.SurfaceWidth - PortLeft);
   ServerPortEdit.Text := IntToStr(DEFAULT_SERVER_PORT);
-  AddText(ServerPage, 'An existing server must be vanilla or Paper Minecraft 1.21.4 with online-mode=false (the bots join without a Minecraft account). Mine AI checks it before starting any bot.', 206, 44);
+  AddText(ServerPage, 'An existing server must be vanilla or Paper Minecraft 1.21.4 with online-mode=false (the bots join without a Minecraft account). CraftyFolk checks it before starting any bot.', 206, 44);
   ServerNoneRadio.Checked := True;
   ServerNoneRadio.OnClick := @ServerChoiceChanged;
   ServerLocalRadio.OnClick := @ServerChoiceChanged;

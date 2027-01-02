@@ -200,8 +200,8 @@ test("a saved key that cannot be used is told in the setup's words, never the la
   assert.match(silentText, /^The API key saved earlier cannot be used: [^]*\/LLMKEY=/u);
   assert.doesNotMatch(silentText, /box|Type the key|dots|wizard|page/iu);
   assert.match(text, /if WizardSilent then\s+Result := Lead \+ #13#10 \+ SAVED_KEY_UNUSABLE_SILENT_TEXT\s+else\s+Result := Lead \+ #13#10 \+ SAVED_KEY_UNUSABLE_TEXT/u);
-  assert.match(functionBody("SaveAndTestEndpoint"), /ConfigureFailure\('Mine AI could not save the endpoint\.', Code\)/u);
-  assert.match(functionBody("RunConfigure"), /ConfigureFailure\('Mine AI could not save your choices in settings\.json\.', Code\)/u);
+  assert.match(functionBody("SaveAndTestEndpoint"), /ConfigureFailure\('CraftyFolk could not save the endpoint\.', Code\)/u);
+  assert.match(functionBody("RunConfigure"), /ConfigureFailure\('CraftyFolk could not save your choices in settings\.json\.', Code\)/u);
   // Exit 2 is the launcher's code for any usage error, so a URL its configure refuses (a scheme with nothing after it) must be refused by the
   // setup first, or a good saved key would be reported unusable.
   assert.match(functionBody("RemoteUrlProblem"), /\(Trim\(RemoteUrlEdit\.Text\) = 'http:\/\/'\) or \(Trim\(RemoteUrlEdit\.Text\) = 'https:\/\/'\)/u);

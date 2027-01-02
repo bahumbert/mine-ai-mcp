@@ -77,7 +77,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 ; The tasks page shows at a first install only (ShouldSkipPage); an update keeps what settings.json says (SavedCheckUpdates).
 ; The box is checked by default, unless the data folder's settings already turned the check off (CurPageChanged sets it).
-Name: "checkupdates"; Description: "Check for a newer Mine AI at each start (one request for the latest release on GitHub: GitHub sees this PC's address, nothing else is sent). Privacy: {#PrivacyUrl}"
+Name: "checkupdates"; Description: "Check for a newer CraftyFolk at each start (one request for the latest release on GitHub: GitHub sees this PC's address, nothing else is sent). Privacy: {#PrivacyUrl}"
 
 [Dirs]
 ; The data folder is the player's choice (DataDir in [Code]); the uninstaller deletes it by itself, and only on request.
@@ -149,7 +149,7 @@ const
   UNINSTALL_DATA_DIR_VALUE = 'Inno Setup CodeFile: DataDir';
   // The marker that makes a data folder deletable by the uninstaller; the launcher reads {app}\data-root.txt (paths.ts).
   DATA_MARKER_FILE = 'mine-ai-data.txt';
-  DATA_MARKER_TEXT = 'Mine AI data folder; deleted with its contents when you uninstall Mine AI and choose to delete your data.';
+  DATA_MARKER_TEXT = 'CraftyFolk data folder; deleted with its contents when you uninstall CraftyFolk and choose to delete your data.';
   DATA_ROOT_FILE = 'data-root.txt';
 
 var
@@ -340,17 +340,17 @@ begin
   Result := '';
   Name := FolderKindName(Kind);
   if not IsFullFolder(Folder) then
-    Result := Name + ' must be a full path such as D:\Games\MineAI (got "' + Folder + '").'
+    Result := Name + ' must be a full path such as D:\Games\CraftyFolk (got "' + Folder + '").'
   else if Length(NormalFolder(Folder)) <= 3 then
-    Result := Name + ' cannot be a whole drive: choose a folder on it, for example ' + AddBackslash(NormalFolder(Folder)) + 'MineAI.'
+    Result := Name + ' cannot be a whole drive: choose a folder on it, for example ' + AddBackslash(NormalFolder(Folder)) + 'CraftyFolk.'
   else if (Kind = 'data') and FolderIsInside(Folder, WizardDirValue) then
     Result := Name + ' cannot be the program folder or inside it, because the uninstaller removes the program folder. Choose another folder.'
   else if (Kind = 'ollama') and (FolderIsInside(Folder, WizardDirValue) or FolderIsInside(Folder, DataDir(''))) then
-    Result := Name + ' cannot be inside the Mine AI program or data folder, because Ollama''s own uninstaller owns it. Choose another folder.'
+    Result := Name + ' cannot be inside the CraftyFolk program or data folder, because Ollama''s own uninstaller owns it. Choose another folder.'
   else if DirExists(NormalFolder(Folder)) and FolderHoldsFiles(NormalFolder(Folder)) and (not FolderIsOurs(NormalFolder(Folder), Kind)) then
-    Result := Name + ' ' + NormalFolder(Folder) + ' already holds files that Mine AI did not put there. Choose an empty folder or a new one.'
+    Result := Name + ' ' + NormalFolder(Folder) + ' already holds files that CraftyFolk did not put there. Choose an empty folder or a new one.'
   else if not FolderIsWritable(NormalFolder(Folder)) then
-    Result := 'Mine AI cannot write in ' + NormalFolder(Folder) + '. Choose another folder.';
+    Result := 'CraftyFolk cannot write in ' + NormalFolder(Folder) + '. Choose another folder.';
 end;
 
 // Right after the files are copied, in both modes and before any launcher call: the data folder, the marker that lets the
@@ -366,11 +366,11 @@ begin
   SetArrayLength(Line, 1);
   Line[0] := Folder;
   if not ForceDirectories(Folder) then
-    DataFolderFailure := 'Mine AI could not create the data folder ' + Folder + '. Run the installer again and choose another folder.'
+    DataFolderFailure := 'CraftyFolk could not create the data folder ' + Folder + '. Run the installer again and choose another folder.'
   else if not SaveStringToFile(Folder + '\' + DATA_MARKER_FILE, DATA_MARKER_TEXT + #13#10, False) then
-    DataFolderFailure := 'Mine AI could not write in the data folder ' + Folder + '. Run the installer again and choose another folder.'
+    DataFolderFailure := 'CraftyFolk could not write in the data folder ' + Folder + '. Run the installer again and choose another folder.'
   else if not SaveStringsToUTF8File(ExpandConstant('{app}\' + DATA_ROOT_FILE), Line, False) then
-    DataFolderFailure := 'Mine AI could not write ' + ExpandConstant('{app}\' + DATA_ROOT_FILE) + ', which tells it where your data folder is.';
+    DataFolderFailure := 'CraftyFolk could not write ' + ExpandConstant('{app}\' + DATA_ROOT_FILE) + ', which tells it where your data folder is.';
   if DataFolderFailure <> '' then
     Log(DataFolderFailure)
   else
@@ -737,7 +737,7 @@ begin
   if OllamaInstalledFolder() <> '' then
     Result := OllamaInstalledFolder()
   else if InstallStateHas('"ollama":"installed"') then
-    Result := 'installed by Mine AI (Ollama''s default folder)'
+    Result := 'installed by CraftyFolk (Ollama''s default folder)'
   else if InstallStateHas('"ollama":"preexisting"') then
     Result := 'was already on this PC (not touched)'
   else
@@ -884,8 +884,8 @@ end;
 // personas go straight into it. An update skips it (ShouldSkipPage) and keeps the folder of the first install.
 procedure CreateDataPage();
 begin
-  DataPage := CreateInputDirPage(wpSelectDir, 'Data folder', 'Where should Mine AI keep your data?',
-    'Settings, personas, bot memories, the Minecraft server with its worlds and the logs go here, and so does the AI model when Mine AI installs Ollama. About 10 GB with the local model.', False, 'MineAI');
+  DataPage := CreateInputDirPage(wpSelectDir, 'Data folder', 'Where should CraftyFolk keep your data?',
+    'Settings, personas, bot memories, the Minecraft server with its worlds and the logs go here, and so does the AI model when CraftyFolk installs Ollama. About 10 GB with the local model.', False, 'CraftyFolk');
   DataPage.Add('Data folder:');
   if PreviousDataDir() <> '' then
     DataPage.Values[0] := PreviousDataDir()
@@ -899,7 +899,7 @@ var
   Link: TNewStaticText;
 begin
   EulaPage := CreateCustomPage(ServerPage.ID, 'Minecraft EULA', 'A Minecraft server needs you to accept the Minecraft End User License Agreement.');
-  AddText(EulaPage, 'Mine AI downloads the server from Mojang only after you accept the agreement. Read it here (Back returns to the server choice):', 0, 34);
+  AddText(EulaPage, 'CraftyFolk downloads the server from Mojang only after you accept the agreement. Read it here (Back returns to the server choice):', 0, 34);
   Link := AddText(EulaPage, MINECRAFT_EULA_URL, 38, 16);
   Link.Font.Color := clBlue;
   Link.Font.Style := [fsUnderline];
@@ -918,7 +918,7 @@ end;
 
 procedure CreateStepsPage();
 begin
-  StepsPage := CreateCustomPage(EulaPage.ID, 'Setting up', 'Mine AI is saving your choices and downloading what it needs.');
+  StepsPage := CreateCustomPage(EulaPage.ID, 'Setting up', 'CraftyFolk is saving your choices and downloading what it needs.');
   StepsStatus := AddText(StepsPage, '', 0, 32);
   StepsGauge := AddGauge(StepsPage, 36);
   StepsLog := TNewMemo.Create(StepsPage);
@@ -1348,7 +1348,7 @@ begin
   NoteSavedKeyKeptForOtherUrl();
   Code := RunLauncher('configure ' + RemoteLlmArguments() + CheckUpdatesArgument(), False, EndpointGauge, EndpointStepStatus, Json);
   if Code <> 0 then
-    Failure := ConfigureFailure('Mine AI could not save the endpoint.', Code)
+    Failure := ConfigureFailure('CraftyFolk could not save the endpoint.', Code)
   else
   begin
     NoteClearKeyMigrated();
@@ -1564,7 +1564,7 @@ begin
     NoteSetup('OK   settings saved in ' + DataDir('') + '\settings.json')
   else
   begin
-    SetupFailure := ConfigureFailure('Mine AI could not save your choices in settings.json.', Code);
+    SetupFailure := ConfigureFailure('CraftyFolk could not save your choices in settings.json.', Code);
     NoteSetup('FAIL settings: ' + SetupFailure);
   end;
 end;
@@ -1632,7 +1632,7 @@ begin
   if ParamGiven('DATADIR') then
     Typed := Param('DATADIR', '');
   if (Previous <> '') and ParamGiven('DATADIR') and ((not IsFullFolder(Typed)) or (not SameFolder(Typed, Previous))) then
-    Result := 'Mine AI keeps its data in ' + Previous + '; moving it is not supported: uninstall keeping the data, move the folder, then install with /DATADIR=' + Typed + '.'
+    Result := 'CraftyFolk keeps its data in ' + Previous + '; moving it is not supported: uninstall keeping the data, move the folder, then install with /DATADIR=' + Typed + '.'
   else if WizardForm.PrevAppDir = '' then
     Result := FolderProblem(WizardDirValue, 'app');
   if (Result = '') and (Previous = '') then
@@ -1764,9 +1764,9 @@ begin
   end;
   // "Up to date", not "updated": IsUpdate() is also true for a first install run again after its steps failed, where nothing was updated.
   if IsUpdate() then
-    Line := 'Mine AI is up to date.'
+    Line := 'CraftyFolk is up to date.'
   else
-    Line := 'Mine AI is installed.';
+    Line := 'CraftyFolk is installed.';
   WizardForm.FinishedLabel.Caption := Line + #13#10#13#10 +
     JoinText() + #13#10#13#10 +
     'Program: ' + ExpandConstant('{app}') + #13#10 +
@@ -1791,7 +1791,7 @@ begin
   if CurPageID = wpReady then
   begin
     WizardForm.PageNameLabel.Caption := 'Ready to update or repair';
-    WizardForm.PageDescriptionLabel.Caption := 'Setup will update Mine AI and repair any missing file. Your data folder, worlds and bots stay as they are; the AI model and server settings are set again on the next pages.';
+    WizardForm.PageDescriptionLabel.Caption := 'Setup will update CraftyFolk and repair any missing file. Your data folder, worlds and bots stay as they are; the AI model and server settings are set again on the next pages.';
     WizardForm.NextButton.Caption := 'Update';
     // Inno's line says "Click Install ... or click Back", and Ready is the first page of an update: there is no Back to name.
     WizardForm.ReadyLabel.Caption := 'Click Update to continue.';
@@ -1799,13 +1799,13 @@ begin
   else if CurPageID = wpInstalling then
   begin
     WizardForm.PageNameLabel.Caption := 'Updating';
-    WizardForm.PageDescriptionLabel.Caption := 'Please wait while Setup updates Mine AI on your computer.';
+    WizardForm.PageDescriptionLabel.Caption := 'Please wait while Setup updates CraftyFolk on your computer.';
   end
   else if CurPageID = wpPreparing then
   begin
     // Shown only when the stop of a running Mine AI is refused (PrepareToInstall returns the reason and the update is cancelled).
     WizardForm.PageNameLabel.Caption := 'Preparing to update';
-    WizardForm.PageDescriptionLabel.Caption := 'Setup is preparing to update Mine AI on your computer.';
+    WizardForm.PageDescriptionLabel.Caption := 'Setup is preparing to update CraftyFolk on your computer.';
   end;
 end;
 
@@ -1817,7 +1817,7 @@ begin
   if IsUpdate() and ((CurPageID = wpReady) or (CurPageID = wpPreparing)) then
   begin
     Confirm := False;
-    Cancel := SuppressibleMsgBox('Stop the update? Mine AI stays as it was before this update; run the setup again to update it.', mbConfirmation, MB_YESNO, IDNO) = IDYES;
+    Cancel := SuppressibleMsgBox('Stop the update? CraftyFolk stays as it was before this update; run the setup again to update it.', mbConfirmation, MB_YESNO, IDNO) = IDYES;
   end;
 end;
 
@@ -1922,12 +1922,12 @@ begin
   // finding 2: the time on the Ready page had been counted as copy time).
   if (Result = '') and (InstalledLauncherScript() <> '') then
   begin
-    Log('Stopping a running Mine AI before the copy');
+    Log('Stopping a running CraftyFolk before the copy');
     Code := RunLauncherAndWait('stop', Lines);
     LogLauncherResult('stop', Code, Lines);
-    Log('Stopping a running Mine AI before the copy: done');
+    Log('Stopping a running CraftyFolk before the copy: done');
     if Code = STOP_REFUSED_EXIT_CODE then
-      Result := 'Mine AI is running and did not stop, so the update was cancelled before any file was copied.' + #13#10#13#10 + Lines;
+      Result := 'CraftyFolk is running and did not stop, so the update was cancelled before any file was copied.' + #13#10#13#10 + Lines;
     if Result <> '' then
       Log('Update cancelled: ' + Result);
   end;
@@ -1991,7 +1991,7 @@ begin
   Result := True;
   UninstallDataDir := SavedDataDir();
   Log('Uninstall: data folder ' + UninstallDataDir);
-  DeleteDataOnUninstall := AskDefaultNo('Also delete your Mine AI data (worlds, bot memories, personas, settings and logs in ' + UninstallDataDir + ')?');
+  DeleteDataOnUninstall := AskDefaultNo('Also delete your CraftyFolk data (worlds, bot memories, personas, settings and logs in ' + UninstallDataDir + ')?');
   if InstallStateHas('"modelPulledByUs":true') then
   begin
     // The store we made for our own Ollama (ollamaModels is always <data folder>\models) goes with the folder: no question,
@@ -1999,10 +1999,10 @@ begin
     if DeleteDataOnUninstall and InstallStateHas('"ollamaModels":') then
       RemoveModelOnUninstall := True
     else
-      RemoveModelOnUninstall := AskDefaultNo('Mine AI downloaded the AI model. Delete it too?');
+      RemoveModelOnUninstall := AskDefaultNo('CraftyFolk downloaded the AI model. Delete it too?');
   end;
   if InstallStateHas('"ollama":"installed"') then
-    RemoveOllamaOnUninstall := AskDefaultNo('Mine AI installed Ollama. Remove Ollama too?');
+    RemoveOllamaOnUninstall := AskDefaultNo('CraftyFolk installed Ollama. Remove Ollama too?');
 end;
 
 // usPostUninstall: the data folder goes only when it holds the marker Setup wrote (never a folder that was merely chosen, and
@@ -2012,7 +2012,7 @@ procedure DeleteDataFolder();
 begin
   if (Length(UninstallDataDir) <= 3) or (not FileExists(UninstallDataDir + '\' + DATA_MARKER_FILE)) then
   begin
-    Log('Data folder kept: no Mine AI marker (' + DATA_MARKER_FILE + ') in ' + UninstallDataDir);
+    Log('Data folder kept: no CraftyFolk marker (' + DATA_MARKER_FILE + ') in ' + UninstallDataDir);
     Exit;
   end;
   if DelTree(UninstallDataDir, True, True, True) then
@@ -2021,7 +2021,7 @@ begin
   begin
     Log('Data folder NOT fully deleted: ' + UninstallDataDir);
     if not UninstallSilent then
-      SuppressibleMsgBox('Mine AI could not delete all of your data folder ' + UninstallDataDir + ': a file in it is probably in use. Close the programs that use it, then delete the folder yourself.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('CraftyFolk could not delete all of your data folder ' + UninstallDataDir + ': a file in it is probably in use. Close the programs that use it, then delete the folder yourself.', mbError, MB_OK, IDOK);
   end;
 end;
 
@@ -2101,7 +2101,7 @@ end;
 // The launcher is running and will not stop: what to end, then what to remove by hand (the removals asked for are named, not run).
 function StopRefusedNote(): String;
 begin
-  Result := 'Mine AI did not stop, so some of its files may be left. End bun.exe and java.exe in Task Manager, then delete the folder ' + ExpandConstant('{app}') + ' and the rest by hand.';
+  Result := 'CraftyFolk did not stop, so some of its files may be left. End bun.exe and java.exe in Task Manager, then delete the folder ' + ExpandConstant('{app}') + ' and the rest by hand.';
   if RemoveModelOnUninstall then
     Result := Result + #13#10 + ModelRemoveByHand();
   if RemoveOllamaOnUninstall then
