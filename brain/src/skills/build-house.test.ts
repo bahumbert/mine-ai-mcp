@@ -74,7 +74,7 @@ test("an interrupted house goes on from the first part of its stage and keeps it
     };
     const context = contextFor(runtime, { style: "medieval", building });
     const first = await runStep({ skill: "build", structure: "house", size: "small", materials: row.materials }, context);
-    assert.match(first.status === "failed" ? first.detail : "", /stopped at part 5\/\d+/u);
+    assert.match(first.status === "failed" ? first.detail : "", /stopped at stage 2 of 4 \(walls\)/u);
     assert.deepEqual(building.unfinished?.materials, row.materials);
     assert.deepEqual(building.unfinished?.shapes, row.shapes);
     const sentBefore = builds(runtime).map((call) => call.blocks);
@@ -224,7 +224,7 @@ test("a batch that does not finish stops the build and says where", async () => 
   runtime.failures.build_structure = "3 cells left: nothing_to_place_against";
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval" }));
   assert.equal(result.status, "failed");
-  assert.match(result.detail ?? "", /^a small medieval house stopped at part 1\/\d+: 3 cells left: nothing_to_place_against$/);
+  assert.match(result.detail ?? "", /^a small medieval house stopped at stage 1 of 4 \(floor\): 3 cells left: nothing_to_place_against$/);
   assert.equal(builds(runtime).length, 1);
 });
 
@@ -235,7 +235,7 @@ test("building again resumes an unfinished house at the same site and part, with
   runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
   const context = contextFor(runtime, { style: "medieval", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+: .*; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at stage 1 of 4 \(floor\): .*; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   // Back near the site (get_items walks back to where it started), it resumes there.
   // The stage it stopped in is billed again (nothing of it stands in the fake world): the blocks are carried.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
@@ -388,7 +388,7 @@ test("a build the runtime stopped reports the audit it returned: what was left a
   assert.equal(result.status, "failed");
   assert.match(
     result.detail ?? "",
-    /stopped at part 1\/\d+: \[BUILD_STOPPED\] The build stopped: no progress in two passes\. \(placed 7, dug 2; left 4 not_reached, 1 refused; short of 1 cobblestone\)$/u,
+    /stopped at stage 1 of 4 \(floor\): \[BUILD_STOPPED\] The build stopped: no progress in two passes\. \(placed 7, dug 2; left 4 not_reached, 1 refused; short of 1 cobblestone\)$/u,
   );
 });
 
@@ -1296,7 +1296,7 @@ test("a house stopped at part 8 with too few spare blocks to climb with names th
   const context = contextFor(runtime, { style: "medieval", building, progress });
   const stopped = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(stopped.status, "failed", JSON.stringify(stopped));
-  assert.match(stopped.detail, /stopped at part 8\/10.*; you carry too few spare blocks to climb with: get_items 12 dirt; \{"skill":"build".*\} resumes it$/u);
+  assert.match(stopped.detail, /stopped at stage 3 of 4 \(roof\).*; you carry too few spare blocks to climb with: get_items 12 dirt; \{"skill":"build".*\} resumes it$/u);
   runtime.addItem("dirt", 12);
   const done = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(done.status, "done", JSON.stringify(done));
@@ -1387,7 +1387,7 @@ test("an unfinished house a list of blocks made before is resumed from its saved
     return submit(tool, input, ...rest);
   };
   const stopped = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(detailOf(stopped), /stopped at part \d+\/\d+/u);
+  assert.match(detailOf(stopped), /stopped at stage 1 of 4 \(floor\)/u);
   assert.deepEqual(building.unfinished?.plainRoles, STRUCTURAL_ROLES, "the note of the second stop");
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(result.status, "done", JSON.stringify(result));
@@ -1772,7 +1772,7 @@ test("a build keeps a chest of hers inside the house, a resumed build too", asyn
   runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
   const context = contextFor(runtime, { style: "medieval", self: "Ayla", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at stage 1 of 4 \(floor\)/u);
   // Back near the site (get_items walks back to where it started), it resumes there.
   // The stage it stopped in is billed again (nothing of it stands in the fake world): the blocks are carried.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };

@@ -14,6 +14,7 @@ import type { SkillResult } from "../skills.ts";
 import { sameCell } from "../skills/structure-audit.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { isAnswer, nightOf } from "./bed-shelter.ts";
+import { watchEnd } from "./dig-in.ts";
 import { bedRetry, MOB_REFUSAL_CODE, SECOND_TRY, type MobRefusal, type RetryTally } from "./bed-retry.ts";
 import { cellOf, MAX_RESUMES, stopped, timingsOf } from "./flow-basics.ts";
 import { doorwayNeeds, digDoorwayCells, failed, inRoom, NEXT_WALK_OPENS, openDoorway, plainDig, plainStep, resumed, taken, walkTo, breachSteps, type ShutContext } from "./home-doorway.ts";
@@ -119,20 +120,19 @@ export async function homeShelterFlow(context: ShelterContext, home: HomeShelter
   const deadline = startedByDay && options.minutes !== undefined ? now() + options.minutes * timingsOf(context).minuteMs : Infinity;
   // Whether the last end came from the day (not from the request or the minutes): the exit's words say which.
   const exit = { byDay: false };
-  const originalDayCame = context.dayCame;
-  const shut: ShutContext = { ...context, startedByDay, dayCame: async () => {
-    if (shouldFinish?.() === true) return true;
-    if (now() >= deadline) return true;
-    if (startedByDay) return false;
-    exit.byDay = await originalDayCame();
-    return exit.byDay;
-  } };
+  const end = await watchEnd({ ...context, dayCame: async () => (exit.byDay = await context.dayCame()) }, startedByDay, deadline, shouldFinish);
+  const shut: ShutContext = { ...context, startedByDay, dayCame: end.dayCame };
   const act = retryBusy(shut, (tool, input) => context.body.act(tool, input, HOME_WHY, { signal: context.signal }));
   const night: HomeNight = { causes: [], answered: false, unslept: null, slept: false, mobRefusal: null, retries: { sent: 0 }, secondTry: false };
   const result = home.house.hung === true
     ? await stayBehindDoor({ context: shut, act, layout, night, exit, onDoorGone: options.onDoorGone, shutAgain: () => shutIn(shut, act, layout, night, exit), leave: () => dayExit(shut, act, layout, exit.byDay, night.causes) })
     : await shutIn(shut, act, layout, night, exit);
-  return withResumes(tellNight(result, night), night.causes);
+  const told = withResumes(tellNight(result, night), night.causes);
+  if (told.status !== "done") return told;
+  // A request that came first but was followed by the day's end is not the reason: the day's words stand.
+  const words = await end.words({ byDay: exit.byDay, slept: night.slept });
+  if (words === null) return stopped;
+  return words === "" ? told : { ...told, detail: `${told.detail}${words}` };
 }
 
 /** The night's words after the result: she slept till morning in her bed, or the sleep did not come and why. */

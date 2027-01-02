@@ -194,7 +194,7 @@ test("a stop still reports the tool the leg lost, so the model makes it again", 
   };
   const result = await exploreFor(ownContext(runtime, new Set<string>()), "cow");
   assert.equal(toldOf(result), true);
-  assert.match(textOf(result), /walks on; iron_pickaxe broke on the way; wooden_pickaxe remains$/u);
+  assert.match(textOf(result), /walks on; iron_pickaxe was lost on the way; wooden_pickaxe remains$/u);
 });
 
 test("a leg that failed next to useful animals tells its failure, and a block in reach at that leg's end is found: no stop, no offer", async () => {

@@ -7,7 +7,7 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import type { ShelterHole } from "../shelter/dig-in.ts";
 import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
-import { shelterNightOf } from "../agent/situations.ts";
+import { BEDTIME_START_TICK, DUSK_FROM_TICK, shelterNightOf, TICKS_PER_MINUTE } from "../agent/situations.ts";
 import type { HomeRecord } from "../mind.ts";
 import { HOME_NO_NIGHT } from "../shelter/home-shelter.ts";
 import { digShelter, SHELTER_NO_NIGHT } from "../skills/dig-shelter.ts";
@@ -30,7 +30,10 @@ test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both
     assert.equal(describeStep(step), minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${minutes} min if begun by day)`);
   }
   for (const minutes of [0, 16, 1.5]) assert.equal(stepSchema.safeParse({ skill: "dig_shelter", minutes }).success, false);
-  assert.equal(skillUsage("dig_shelter", "europe"), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out of a dug hole; where you already stand in a closed cell you stay in it (inside, health comes back only while food is 18 or more); add "minutes":<1-15> only to hide by day');
+  const usage = skillUsage("dig_shelter", "rustic");
+  const nightSoon = Math.floor(((BEDTIME_START_TICK - DUSK_FROM_TICK) / TICKS_PER_MINUTE) * 10) / 10;
+  assert.equal(usage, `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out of a dug hole; where you already stand in a closed cell you stay in it (inside, health comes back only while food is 18 or more); it needs "minutes":<1-15> unless night is under ${nightSoon} min away or here; in your own small home add "home":true to shut yourself in there`);
+  assert.doesNotMatch(usage, /only to hide by day/u);
 });
 
 test("the sleep line names the carried bed and the respawn point", () => {

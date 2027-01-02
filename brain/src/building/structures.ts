@@ -15,3 +15,8 @@ export const STRUCTURE_WORDS: Readonly<Record<StructureId, { readonly entry: str
 
 /** Every structure's noun joined by "or" ("house or wall"): what a text names when no one structure is on record. */
 export const STRUCTURE_NOUNS = STRUCTURE_IDS.map((id) => STRUCTURE_WORDS[id].noun).join(" or ");
+
+/** A house's stage in the words a note and a failure text use: `stage` counts from 0, `stages` is how many there are. */
+export function stageWords(stage: number, stages: number, name: string): string {
+  return `stage ${stage + 1} of ${stages} (${name})`;
+}

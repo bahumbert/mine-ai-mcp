@@ -40,7 +40,7 @@ test("the loss failure names the lost family in a fixed field, and the item that
   select(bot, guard, "iron_axe");
   clearSlot(bot, 36);
   await Promise.resolve();
-  assert.match(guard.loss()?.reason ?? "", /^\[TOOL_TIER_LOST\] iron_axe was lost at -?\d+,-?\d+,-?\d+; family: axe; wooden_axe remains\.$/);
+  assert.match(guard.loss()?.reason ?? "", /^\[TOOL_TIER_LOST\] iron_axe was lost at -?\d+,-?\d+,-?\d+; family: axe; wooden_axe remains(; it had \d+ of \d+ uses left when last seen)?\.$/);
   assert.equal(guard.loss()?.class, "axe");
   guard.close();
 });
@@ -203,5 +203,79 @@ test("a loss passes only when the request's blocks need no tool, and never under
   assert.equal(toolLossPasses(bot, "stop", ["dirt"])(loss), true);
   assert.equal(toolLossPasses(bot, "stop", ["dirt", "stone"])(loss), false, "one target that needs a tool stops the run");
   assert.equal(toolLossPasses(bot, "continue", ["dirt"])(loss), false);
+});
+
+/** The server sending a window slot's item again, as a set_slot does when its durability changes. */
+function setSlot(bot: FakeBot, slot: number): void {
+  (bot.inventory.updateSlot as (slot: number, item: Item | null) => void).call(bot.inventory, slot, bot.inventory.slots[slot] ?? null);
+}
+
+test("a loss names the uses left on the lost tool when it was last seen: 1 of 131 left", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" } } });
+  bot.inventory.slots[36]!.durabilityUsed = 130;
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  setSlot(bot, 36);
+  await Promise.resolve();
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  assert.match(guard.loss()?.reason ?? "",
+    /^\[TOOL_TIER_LOST\] stone_pickaxe was lost at -?\d+,-?\d+,-?\d+; family: pickaxe; no pickaxe remains; it had 1 of 131 uses left when last seen\.$/);
+  assert.equal(guard.loss()?.cause, "it had 1 of 131 uses left when last seen");
+  guard.close();
+});
+
+test("a loss names the last uses seen, not the count at the start: 100 of 131 wears down to 40 of 131", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" } } });
+  bot.inventory.slots[36]!.durabilityUsed = 31;
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  bot.inventory.slots[36]!.durabilityUsed = 91;
+  setSlot(bot, 36);
+  await Promise.resolve();
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  assert.equal(guard.loss()?.cause, "it had 40 of 131 uses left when last seen");
+  assert.match(guard.loss()?.reason ?? "", /; no pickaxe remains; it had 40 of 131 uses left when last seen\.$/);
+  guard.close();
+});
+
+test("a death in the measured order names the death as the cause of the loss", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" } } });
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  // `fake-bot-combat.ts:110-122`: entity_status 3 (entityDead), then the inventory clear, then the health packet.
+  bot.emit("entityDead", bot.entity);
+  clearSlot(bot, 36);
+  await Promise.resolve(); // the inspection runs before the health packet is read
+  bot.health = 0;
+  assert.match(guard.loss()?.reason ?? "", /^\[TOOL_TIER_LOST\] stone_pickaxe was lost at .*; family: pickaxe; no pickaxe remains; you died\.$/);
+  assert.equal(guard.loss()?.cause, "you died");
+  guard.close();
+});
+
+test("a respawn after a death leaves the death out of a later loss, which names the uses left", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" } } });
+  bot.inventory.slots[36]!.durabilityUsed = 130;
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  bot.emit("entityDead", bot.entity);
+  bot.emit("respawn");
+  setSlot(bot, 36);
+  await Promise.resolve();
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  assert.equal(guard.loss()?.cause, "it had 1 of 131 uses left when last seen");
+  guard.close();
+});
+
+test("after close() the observer leaves no entityDead or respawn listener on the bot", () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" } } });
+  const deadBefore = bot.listenerCount("entityDead");
+  const respawnBefore = bot.listenerCount("respawn");
+  const guard = observeToolTierLoss(bot);
+  guard.close();
+  assert.equal(bot.listenerCount("entityDead"), deadBefore);
+  assert.equal(bot.listenerCount("respawn"), respawnBefore);
 });
 

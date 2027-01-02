@@ -8,6 +8,7 @@ import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from ".
 import { executeRawAction } from "../raw-action/raw-action.js";
 import type { FakeHarness } from "../../test-support/fake-bot/index.js";
 import { sleepOutcomes } from "./contract.js";
+import { useDayBedWithConfirmation } from "./day-bed-use.js";
 import { beginSleep, executeSleep } from "./sleep.js";
 import { DAY, bedCells, fakeNavigation, setBed, sleeper } from "./sleep-fixtures.test.js";
 import { blockUses } from "./sleep-placing-fixtures.test.js";
@@ -47,7 +48,9 @@ for (const ticksPerSecond of [20, 10]) {
           assert.match(result.sleep?.observation ?? "", /already/i);
           assert.doesNotMatch(result.sleep?.observation ?? "", /not confirmed/i);
           assert.deepEqual(h.server.respawnPoint, serverRespawn, "the repeated use changes nothing on the server");
-        } else if (exit !== "confirmed") assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i);
+        } else if (exit === "refused") assert.ok(result.sleep?.observation?.includes(OBSTRUCTED_TEXT), JSON.stringify(result));
+        else if (exit === "silent") assert.ok(result.sleep?.observation?.includes(NO_ANSWER_TEXT), JSON.stringify(result));
+        else if (exit !== "confirmed") assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i);
       }
       const knowsBed = exit === "confirmed" || exit === "repeated";
       assert.equal(respawnPoint(h.bot)?.kind === "bed", knowsBed);
@@ -55,7 +58,8 @@ for (const ticksPerSecond of [20, 10]) {
         assert.deepEqual(respawnPoint(h.bot), { kind: "bed", dimension: "overworld", x: 1, y: 64, z: 0, distance: 1 });
         assert.deepEqual(h.server.respawnPoint, new Vec3(2.5, 64, 1.5), "the server also keeps the bed spawn");
       }
-      if (exit === "silent" || exit === "refused") assert.equal(h.bot.time.age - age, 40, "no answer expires at the world-age bound");
+      if (exit === "silent") assert.equal(h.bot.time.age - age, 40, "no answer expires at the world-age bound");
+      if (exit === "refused") assert.ok(h.bot.time.age - age < 40, "the obstructed answer ends the wait");
       if (exit === "stopped") assert.equal(h.bot.time.age, age, "wall backstop works while server age stands still");
       assert.equal(added("message"), 0);
       assert.equal(h.clock.pendingGlobalTimers(), globalTimers);
@@ -223,7 +227,7 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(result.status, row.confirmed ? "succeeded" : "failed", `${row.name}: ${JSON.stringify(result)}`);
       assert.equal(result.sleep?.respawnSet, row.confirmed, row.name);
       if (row.confirmed) assert.equal(result.sleep?.observation, sleepOutcomes.daytimeRespawnSet(DAY), `${row.name}: a changed spawn is not already`);
-      else assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i, row.name);
+      else assert.ok(result.sleep?.observation?.includes(NO_NEW_POINT_TEXT), row.name);
       assert.deepEqual(h.server.respawnPoint, bed2Stand, row.name);
     }
   });
@@ -256,5 +260,57 @@ for (const ticksPerSecond of [20, 10]) {
     assert.equal(controller.signal.aborted, true, "the sleep was cancelled");
     assert.equal(added("message"), 0, "the cancelled use left no message listener");
     assert.equal(h.clock.pendingGlobalTimers(), 0, "the cancelled use left no timer");
+  });
+}
+
+/** The four causes a day bed use that is not confirmed can name (plan 2027-01-01-interview-haiku-texts Task 2). */
+const UNCONFIRMED = "Respawn point is not confirmed: ";
+const OBSTRUCTED_TEXT = `${UNCONFIRMED}the server says the bed is obstructed.`;
+const NO_NEW_POINT_TEXT = `${UNCONFIRMED}the server sent no new respawn point, which it also does when your respawn point is already this bed.`;
+const NO_ANSWER_TEXT = `${UNCONFIRMED}the server sent no answer to the bed use. Call sleep again.`;
+const CLOCK_STOPPED_TEXT = `${UNCONFIRMED}the server's clock did not move, so the bed was not used. Call sleep again.`;
+
+for (const ticksPerSecond of [20, 10]) {
+  const settleDayUse = (h: FakeHarness) => h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 60_000);
+  const firstBedFoot = new Vec3(1, 64, 0);
+
+  test(`a day bed use whose clock stopped before the send says so, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", firstBedFoot) });
+    using _timers = h.clock.install();
+    const firstController = new AbortController();
+    const first = executeSleep(h.bot, fakeNavigation, {}, firstController.signal);
+    await h.clock.settle(waitForWorldAge(h.bot, 40, {
+      wallMs: Infinity, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0,
+    }), 1_000);
+    firstController.abort(new Error("first cancelled"));
+    await h.clock.settle(assert.rejects(first, /first cancelled/), 1_000);
+    h.server.stop();
+    const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), SERVER_CLOCK_STOPPED_MS + 1_000);
+    assert.equal(result.sleep?.respawnSet, false);
+    assert.ok(result.sleep?.observation?.includes(CLOCK_STOPPED_TEXT), JSON.stringify(result));
+    h.server.resume();
+    // The queued send reached the server on resume, so it already holds bed 1: the next use sends no new point.
+    // The pending record is gone (no CLOCK_STOPPED again), so the call is answered, not stuck.
+    const next = await settleDayUse(h);
+    assert.equal(next.sleep?.respawnSet, false, JSON.stringify(next));
+    assert.ok(next.sleep?.observation?.includes(NO_NEW_POINT_TEXT), JSON.stringify(next));
+  });
+
+  test(`a day bed answered by another bed key names that key, at ${ticksPerSecond} tps`, async () => {
+    // The bot never picks an occupied bed (findUnoccupiedBed), so the use is made on the block directly.
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, cells: bedCells("white_bed", firstBedFoot, { occupied: true }) });
+    using _timers = h.clock.install();
+    const bed = h.bot.blockAt(firstBedFoot)!;
+    const error = await h.clock.settle(useDayBedWithConfirmation(h.bot, { block: bed }).then(() => null, (e: Error) => e), 60_000);
+    assert.equal(error?.message, `${UNCONFIRMED}the server answered block.minecraft.bed.occupied.`);
+  });
+
+  test(`after an obstructed day bed, the stone gone, the next sleep confirms the bed, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, cells: { ...bedCells("white_bed", firstBedFoot), "1,65,0": "stone", "2,65,0": "stone" } });
+    using _timers = h.clock.install();
+    assert.ok((await settleDayUse(h)).sleep?.observation?.includes(OBSTRUCTED_TEXT));
+    h.world.setCell(new Vec3(1, 65, 0), "air");
+    h.world.setCell(new Vec3(2, 65, 0), "air");
+    assert.equal((await settleDayUse(h)).sleep?.respawnSet, true);
   });
 }

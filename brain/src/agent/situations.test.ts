@@ -207,7 +207,7 @@ test("a dusk point at 12100", async () => {
   const f = fixture(100 / 1189);
   await f.watch.observe(snapshot());
   await f.watch.observe(snapshot(12_150));
-  assert.equal(f.raised[0]?.info.cause, "Night has just fallen (day comes in 9.4 min) if nobody sleeps; enough sleeping players end it sooner");
+  assert.equal(f.raised[0]?.info.cause, "Night is about to fall (day comes in 9.4 min) if nobody sleeps; enough sleeping players end it sooner");
   f.state.busy = ["night"];
   await f.watch.observe(snapshot(12_300));
   assert.deepEqual(f.ended, []);
@@ -509,7 +509,14 @@ test("a night that has fallen tells the sleepers needed and the last nights", as
   const facts = { sleepersNeeded: 2, lastNightsMinutes: [1.4, 9.3] };
   await f.watch.observe(snapshot());
   await f.watch.observe(snapshot(12_150, { clock: { ...snapshot(12_150).clock!, ...facts } }));
-  assert.equal(f.raised[0]?.info.cause, "Night has just fallen (day comes in 9.4 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 1.4, 9.3 min");
+  assert.equal(f.raised[0]?.info.cause, "Night is about to fall (day comes in 9.4 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 1.4, 9.3 min");
+});
+
+test("a dusk raise in the bed window says the night has just fallen", async () => {
+  const f = fixture(100 / 1189);
+  await f.watch.observe(snapshot());
+  await f.watch.observe(snapshot(12_600));
+  assert.equal(f.raised[0]?.info.cause.startsWith("Night has just fallen (day comes in "), true);
 });
 
 test("a route out and a bedtime cause tell the sleepers needed and the last nights", async () => {
@@ -521,10 +528,23 @@ test("a route out and a bedtime cause tell the sleepers needed and the last nigh
   assert.equal(bedtimeCause(snapshot(12_542, { clock: { ...snapshot(12_542).clock!, ...facts } })), "Beds work now (day comes in 9.1 min) if nobody sleeps; 2 sleeping players end the night; your last nights took 9.1 min");
 });
 
+test("an evening death (night flag, day phase) says it is evening, with the minutes to day", () => {
+  const dusk = snapshot(12_100);
+  assert.equal(deathCause(death, dusk, true, []), "It is evening (day comes in 9.5 min). You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
+});
+
 test("a night death with no known hour says it is night, without minutes", () => {
   const atNight = snapshot(14_000);
   const noHour = { ...atNight, clock: { ...atNight.clock!, timeOfDay: undefined } };
   assert.equal(deathCause(death, noHour, true, []), "It is night. You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
+});
+
+test("a night death with no clock, or an unknown phase, says it is night: the evening words need a day phase", () => {
+  const dusk = snapshot(12_100);
+  const noClock = { ...dusk, clock: undefined };
+  assert.equal(deathCause(death, noClock, true, []), "It is night. You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
+  const unknownPhase = { ...dusk, clock: { ...dusk.clock!, phase: null } };
+  assert.equal(deathCause(death, unknownPhase, true, []), "It is night (day comes in 9.5 min). You died 1 min ago at 10 64 -4 (\"Zombie\") and respawned at 0 64 0. Your things lie 11 blocks away");
 });
 
 test("a night death keeps the minutes to day, whatever the sleepers and last nights; a night respawn counts at night", async () => {

@@ -4,7 +4,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { exploreForBlocks } from "../../navigation/processes/mining/block-exploration.js";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { useItemAt } from "../../world/item-use.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import type { BucketCell } from "./contract.js";
@@ -17,6 +17,15 @@ const SHORE = new Vec3(2.5, 64, 0.5);
 const APPROACH_COMPLETE = { status: "completed", elapsedMs: 0 } as const;
 const AUTOMATIC_FILL = { action: "fill", liquid: "water", cell: null } as const;
 const FILL_BOUND_MS = 1_000;
+
+/**
+ * Settle a call that waits on the server's world age: its wall backstop reads the global timers, so the mocked clock is
+ * installed while the call runs (`test-writing` T1). The call is made inside the install.
+ */
+async function settleInstalled<T>(clock: FakeClock, call: () => Promise<T>): Promise<T> {
+  using _installed = clock.install();
+  return await clock.settle(call(), FILL_BOUND_MS);
+}
 const LATE_REFUSAL =
   "[BUCKET_SOURCE_PROTECTED] The water source chosen is now inside a protected region (protected region #7 'garden' (owner TestBot)); nothing was scooped. Fill again to look for another.";
 
@@ -38,7 +47,8 @@ function shoreWithSources(
     ...farmland.map(({ x, y, z }) => [`${x},${y},${z}`, "farmland"] as const),
     ...unloaded.map(({ x, y, z }) => [`${x},${y},${z}`, "void"] as const),
   ]);
-  const { bot, clock, server } = createFakeBot({ cells, position, carried: { bucket: 1 } });
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot, server } = createFakeBot({ cells, position, carried: { bucket: 1 }, clock });
   const dependencies: UseBucketDependencies = {
     createMovements: () => ({}) as never,
     navigate: async () => ({ status: "stopped", elapsedMs: 0, reason: "unexpected approach" }),
@@ -59,7 +69,7 @@ function shoreWithSources(
     clock,
     dependencies,
     fill: (cell: BucketCell | null = null, overrides: Partial<UseBucketDependencies> = {}, liquid: "water" | "lava" = "water") =>
-      clock.settle(useBucket(bot, { action: "fill", liquid, cell }, {}, { ...dependencies, ...overrides }), FILL_BOUND_MS),
+      settleInstalled(clock, () => useBucket(bot, { action: "fill", liquid, cell }, {}, { ...dependencies, ...overrides })),
     garden: (owner = bot.username) => shoreRegion(bot, NEAR_SOURCE, { regionId: 7, label: "garden", owner }),
     arrive: (feet: Vec3) => {
       bot.entity.position.set(feet.x, feet.y, feet.z);
@@ -197,9 +207,9 @@ test("a fill cut off right after the scoop is not scooped again and keeps its so
     },
   });
 
-  await assert.rejects(clock.settle(run({ signal: owner.signal }), FILL_BOUND_MS), /hunger reflex/);
+  await assert.rejects(settleInstalled(clock, () => run({ signal: owner.signal })), /hunger reflex/);
   setProtectedRegionsProvider(bot, () => [garden()]);
-  const result = await clock.settle(run({ signal: new AbortController().signal }), FILL_BOUND_MS);
+  const result = await settleInstalled(clock, () => run({ signal: new AbortController().signal }));
 
   assert.equal(result.status, "succeeded");
   assert.equal(bucketUses(), 1);

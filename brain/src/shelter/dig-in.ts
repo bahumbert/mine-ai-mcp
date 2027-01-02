@@ -410,6 +410,65 @@ async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: S
   }
 }
 
+const REQUEST_WORDS = "; the shelter was ended early for another decision";
+const SKIP_WORDS = "; the night was skipped: the clock jumped to day, as when players sleep";
+/** Ticks the time of day may move beyond the world age's own step before the step counts as a sleep skip. */
+const SKIP_EXCESS_TICKS = 200;
+
+/**
+ * The words that say why a shelter ended early, from the status clocks read at its start and its end: a request to end,
+ * or a time of day that jumped on while the world age did not (players asleep skip the night). Empty when neither applies
+ * or a field is missing.
+ */
+export function endCauseWords(start: BotSnapshot["clock"], end: BotSnapshot["clock"], onRequest: boolean): string {
+  if (onRequest) return REQUEST_WORDS;
+  if (start?.timeOfDay === undefined || start.worldAge === undefined || end?.timeOfDay === undefined || end.worldAge === undefined) return "";
+  const timeStep = (end.timeOfDay - start.timeOfDay + 24_000) % 24_000;
+  return timeStep - (end.worldAge - start.worldAge) > SKIP_EXCESS_TICKS ? SKIP_WORDS : "";
+}
+
+/** The status clock, undefined when the status cannot be read. */
+async function clockOf(runtime: BotRuntime): Promise<BotSnapshot["clock"]> {
+  return (await runtime.status().catch(() => null))?.clock;
+}
+
+/** How a shelter's end is watched: the day check, whether an end was asked, and the end words. */
+export interface EndWatch {
+  /** The day check the flow goes on with: true on a request to end, at the deadline, or when the day came. */
+  readonly dayCame: () => Promise<boolean>;
+  /** Whether any check found a request to end, taken back since or not. */
+  readonly asked: () => boolean;
+  /** The words a done result ends with, "" for none; null when the signal aborted during the end read. */
+  readonly words: (stay: { readonly byDay: boolean; readonly slept: boolean }) => Promise<string | null>;
+}
+
+/**
+ * Watches how a shelter ends: its start clock (none when it began by day), each check for a request to end, and the day or
+ * the deadline. A request taken back no longer counts as the reason, and a night the bot slept through gets no skip words.
+ */
+export async function watchEnd(context: ShelterContext, startedByDay: boolean, deadline: number, shouldFinish?: () => boolean): Promise<EndWatch> {
+  const startClock = startedByDay ? undefined : await clockOf(context.runtime);
+  const now = context.now ?? (() => performance.now());
+  let asked = false;
+  let endedBy: "request" | "other" | undefined;
+  const dayCame = async (): Promise<boolean> => {
+    if (shouldFinish?.() === true) { asked = true; endedBy ??= "request"; return true; }
+    const over = now() >= deadline || (!startedByDay && await context.dayCame());
+    // A request taken back no longer counts: what ends the shelter now is the day or the minutes.
+    endedBy = over ? "other" : undefined;
+    return over;
+  };
+  const words = async ({ byDay, slept }: { readonly byDay: boolean; readonly slept: boolean }): Promise<string | null> => {
+    let endClock: BotSnapshot["clock"];
+    if (!startedByDay) {
+      endClock = await clockOf(context.runtime);
+      if (context.signal.aborted) return null;
+    }
+    return endCauseWords(startClock, slept ? undefined : endClock, endedBy === "request" && !byDay);
+  };
+  return { dayCame, asked: () => asked, words };
+}
+
 /** Digs, shelters until the requested end, and climbs out, resuming interruptions within a bound. */
 export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}, shouldFinish?: () => boolean, onBegun?: (byDay: boolean) => void): Promise<SkillResult> {
   if (context.signal.aborted) return stopped;
@@ -419,15 +478,15 @@ export async function digShelterFlow(context: ShelterContext, options: ShelterOp
   const healthBefore = (await healthNow(context.runtime))?.health ?? null;
   const now = context.now ?? (() => performance.now());
   const deadline = !startedByDay || options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
-  const originalDayCame = context.dayCame;
-  let finishedOnRequest = false;
-  context = { ...context, dayCame: async () => {
-    if (shouldFinish?.() === true) { finishedOnRequest = true; return true; }
-    return now() >= deadline || (!startedByDay && await originalDayCame());
-  } };
+  const end = await watchEnd(context, startedByDay, deadline, shouldFinish);
+  context = { ...context, dayCame: end.dayCame };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
   const result = await runShelter(context, retryBusy(context, act), act, options.spent ?? { causes: [], waitedMs: 0 }, healthBefore);
-  return result.status !== "stopped" && !finishedOnRequest && !startedByDay && options.minutes !== undefined
-    ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
+  if (result.status === "stopped") return result;
+  const minutesNote = !end.asked() && !startedByDay && options.minutes !== undefined
+    ? "; minutes ignored because a shelter begun at night waits for day" : "";
+  const words = result.status === "done" ? await end.words({ byDay: false, slept: false }) : "";
+  if (words === null) return stopped;
+  return minutesNote === "" && words === "" ? result : { ...result, detail: `${result.detail}${minutesNote}${words}` };
 }

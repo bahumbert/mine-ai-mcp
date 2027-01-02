@@ -32,7 +32,7 @@ export async function errandStep(host: TradeWorkHost, work: Work, errand: TradeE
   for (const { item, count } of errand.get) work.wanted.set(item, Math.max(count, work.wanted.get(item) ?? 0));
   const openFacts = { activity: host.activity(), lately: [...host.memory.lately], lastFailed: host.lastFailed() };
   // A night or a hit stops the errand as it stops a step: the walk to the partner stands for it.
-  const own = { activity: "trading" as const, label: `trade with ${partner}`, input: { skill: "trade", partner }, running: { skill: "go_to_player" as const, player: partner } };
+  const own = { activity: "trading" as const, label: `talk with ${partner} to trade`, input: { skill: "trade", partner }, running: { skill: "go_to_player" as const, player: partner } };
   return routineStep(host, work, own, (base) => runErrand(relations, work, errand, {
     ...base, partner, want: errand.get.map(({ item }) => item), terms: { give: errand.give, get: errand.get }, asks: host.asks, trades, openFacts,
   }));

@@ -204,22 +204,25 @@ export const holding = (): ActOutcome => ({ status: "refused", error: "a reflex 
 export const cut = (): ActOutcome => ({ status: "cancelled", error: "a reflex took the body", code: null, preempted: false });
 
 /**
- * The server's night as the shut-in meets it: the time of day moves `tps` ticks each second of the fake clock until
- * `stop()`, and a `sleep` answers only at the wake, with the morning (`src/actions/sleep/sleep.ts` `awaitWake`). The
- * caller's `context` reads the day from that clock, as the skill does. `stop()` also ends the clock's timer.
+ * The server's night as the shut-in meets it: the time of day and the world age both move 20 ticks each step of the fake
+ * clock, a step each `20 / tps` seconds (the game sends its time every 20 ticks, so `tps` ticks a second in all), until
+ * `stop()`. A `sleep` answers only at the wake, with the morning (`src/actions/sleep/sleep.ts` `awaitWake`), and makes no
+ * clock jump: a lone sleeper's night passes. The world age starts at 1000. The caller's `context` reads the day from that
+ * clock, as the skill does. `stop()` also ends the clock's timer.
  */
 export function serverNight(clock: FakeClock, r: HomeRig, { tps, from }: { readonly tps: number; readonly from: number }) {
-  const state = { timeOfDay: from, inBed: false, dugAt: [] as number[] };
+  const state = { timeOfDay: from, worldAge: 1_000, inBed: false, dugAt: [] as number[] };
   const show = () => {
     const timeOfDay = state.timeOfDay % DAY_LENGTH_TICKS;
-    r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: dayPhase(timeOfDay), minutesUntilChange: 5, timeOfDay, sleeping: state.inBed } };
+    r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: dayPhase(timeOfDay), minutesUntilChange: 5, timeOfDay, worldAge: state.worldAge, sleeping: state.inBed } };
   };
   show();
   const stop = clock.every(() => {
-    state.timeOfDay += tps;
+    state.timeOfDay += 20;
+    state.worldAge += 20;
     if (state.inBed && !isBedSleepTime(state.timeOfDay % DAY_LENGTH_TICKS)) state.inBed = false;
     show();
-  }, 1_000);
+  }, (20 * 1_000) / tps);
   const submit = r.runtime.submit.bind(r.runtime);
   const wait = r.runtime.wait.bind(r.runtime);
   r.runtime.submit = async (tool, input) => {

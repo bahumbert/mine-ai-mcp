@@ -3,7 +3,7 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import { billOfMaterials, cellsCountedOnce, isHandDoor, type MaterialCount, type WorldCell } from "../building/blueprint.ts";
 import { readHouse } from "../building/house-read.ts";
-import type { HousePlan } from "../building/plan.ts";
+import { stoppedAt, type HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
 import { isAir } from "../../../src/world/block-classification.ts";
@@ -181,7 +181,8 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
         covered.set(partIndex, buried);
         continue;
       }
-      const end = await partStopped(context, what, options, { toolLosses, outcome, part, partIndex, resumeAt: Math.min(index, plan.batches.length - 1), climb: { plan, withheld, toPlace } });
+      const stopped = auditing ? part : stoppedAt(plan, partIndex);
+      const end = await partStopped(context, what, options, { toolLosses, outcome, where: stopped, partIndex, resumeAt: Math.min(index, plan.batches.length - 1), climb: { plan, withheld, toPlace } });
       if (end !== "again") return end;
       index -= 1;
       continue;
@@ -197,14 +198,14 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
 interface StoppedPart {
   readonly toolLosses: ToolLosses;
   readonly outcome: ActOutcome;
-  readonly part: string;
+  readonly where: string;
   readonly partIndex: number;
   readonly resumeAt: number;
   readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> };
 }
 
 /** "again" once a tool the part lost is made again, so the part is sent once more; else the result that ends the step. */
-async function partStopped(context: SkillContext, what: string, options: PartsOptions, { toolLosses, outcome, part, partIndex, resumeAt, climb }: StoppedPart): Promise<SkillResult | "again"> {
+async function partStopped(context: SkillContext, what: string, options: PartsOptions, { toolLosses, outcome, where, partIndex, resumeAt, climb }: StoppedPart): Promise<SkillResult | "again"> {
   const lost = await toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, climb.plan, partIndex, options.reserved) }, means: true }) }).catch((error: unknown) => {
     options.leave(resumeAt);
     throw error;
@@ -221,7 +222,7 @@ async function partStopped(context: SkillContext, what: string, options: PartsOp
   // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
   // stopped it (the body is then no more than a cell in the audit).
   const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
-  return endFailedPart(context, what, options, { outcome, part, resumeAt, why, blocked, climb });
+  return endFailedPart(context, what, options, { outcome, where, resumeAt, why, blocked, climb });
 }
 
 /** One part's `build_structure` input: its cells, and what its routes keep. */
@@ -290,8 +291,8 @@ async function climbClause(context: SkillContext, plan: HousePlan, result: Reado
  * model is told. `blocked`: the body the runtime named in a refused cell (null: none, or a lost tool stopped the part);
  * `climb`: what the climb clause reads.
  */
-async function endFailedPart(context: SkillContext, what: string, options: PartsOptions, failure: { readonly outcome: ActOutcome; readonly part: string; readonly resumeAt: number; readonly why: string; readonly blocked: string | null; readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> } }): Promise<SkillResult> {
-  const { outcome, part, resumeAt, why, blocked, climb } = failure;
+async function endFailedPart(context: SkillContext, what: string, options: PartsOptions, failure: { readonly outcome: ActOutcome; readonly where: string; readonly resumeAt: number; readonly why: string; readonly blocked: string | null; readonly climb: { readonly plan: HousePlan; readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> } }): Promise<SkillResult> {
+  const { outcome, where, resumeAt, why, blocked, climb } = failure;
   // A refusal is read from the audit's structured groups, not from the error text. One refusal may be transient
   // (an animal in the cell, a route that timed out): the house is kept with the refused cells; the same cell
   // refused again on a resume is the one that would be refused for good, so the site is given up.
@@ -310,7 +311,7 @@ async function endFailedPart(context: SkillContext, what: string, options: Parts
   if (context.signal.aborted) return { status: "stopped" };
   // Players alone in the way: every cell left is a named entity cell (so none is a policy cell, and `repeated` is false), a player in each, and no tool was lost.
   const playersAlone = why === "" && occupied.everyCell && held.length === onlyRefused(outcome.result);
-  return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied.text}${again}`, ...(playersAlone && { reason: "player_in_cell" as const }) };
+  return { status: "failed", detail: `${what} stopped at ${where}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied.text}${again}`, ...(playersAlone && { reason: "player_in_cell" as const }) };
 }
 
 /** Each player whose body meets one of `cells`, with the first such cell. */

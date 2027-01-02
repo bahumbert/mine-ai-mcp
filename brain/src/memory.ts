@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
 import { materialsSchema, plainRolesSchema, shapesSchema } from "./building/material-schemas.ts";
-import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
+import { STRUCTURE_IDS, STRUCTURE_WORDS, stageWords } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
@@ -406,6 +406,14 @@ export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: 
   return { note, context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
 
+/**
+ * Where an unfinished house stopped: its stage from the record's own fields; a wall, a one-stage house and a record without them say the part.
+ */
+function unfinishedAt({ part, structure, stage, stages, stageName }: UnfinishedHouse): string {
+  const namesStage = (structure ?? "house") === "house" && stages !== undefined && stages > 1 && stage !== undefined && stageName !== undefined;
+  return namesStage ? stageWords(stage, stages, stageName) : `part ${part + 1}`;
+}
+
 function describe(memory: Memory, scoring: Scoring | undefined): string {
   switch (memory.kind) {
     case "place": return `I know a place: ${memory.place.name} (${memory.place.detail}).`;
@@ -414,7 +422,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
       const { house } = memory;
       return house === null
         ? "I have no unfinished house any more."
-        : `I left a ${house.kind} unfinished at part ${house.part + 1}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
+        : `I left a ${house.kind} unfinished at ${unfinishedAt(house)}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
     }
     case "farm": {
       const { farm } = memory;

@@ -261,7 +261,7 @@ for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(
     await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === (nested ? "navigate" : "collect_block")));
     if (nested) await h.sample({ health: 7 }); else await h.night();
     const prompt = h.action.requests.at(-1)?.at(-1)?.content ?? "";
-    assert.match(prompt, nested ? /Running now: go to 100 64 0/u : /- Event: Night has just fallen/u);
+    assert.match(prompt, nested ? /Running now: go to 100 64 0/u : /- Event: Night is about to fall/u);
     const whose = requester === null ? "your own goal" : "order from Bob";
     const { health, food } = h.runtime.snapshot;
     const vitals = [`health ${health}/20`, `food ${food}/20, no food carried`];

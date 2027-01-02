@@ -221,7 +221,7 @@ export const navigationEvidenceSchema = z.strictObject({
     .optional()
     .describe("The farmland blocks the bot came down on, each taken only when no other route was found; a crop there may be lost; absent when none."),
   toolsLost: z
-    .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
+    .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable(), cause: z.string() }))
     .optional()
     .describe("Every selected tool tier lost on the way; navigation continues with what is carried. Each remaining item is the best of its class carried when this request settles, or null when none remains; absent when no tier was lost."),
   landLeg: z

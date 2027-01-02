@@ -108,7 +108,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // No change for the shorter "steps so far" rule (plan 2026-12-26-l7-talk-cost Task 3): the facts line's edge is the test's constant `DEATH_TRIP_FACTS_EDGE` (`llm-mind-budget.test.ts`), under the budget.
   // The third join of origin/main (level 7) into the collaboration track (2026-12-31), no change: the facts line is whole from 10990 and the asked-again
   // form keeps its trip deaths from 11014 (a scan in steps of 1 from 10000 to 13000), both under the budget.
-  work: 11042,
+  // The farm line's new clause (plan 2027-01-01-interview-haiku-texts Task 8, 49 characters): the line grows from 702 to 751 characters; the death-trip facts line is whole from 11033 (a scan in steps of 1 from 11018 to 11039, 2027-01-02: red up to 11032, green from 11033), the asked-again form keeps its trip deaths from 11057 (the scan of the test's shed check at 11056, 2027-01-02); raise 11042 -> 11057, the smallest budget that keeps both whole.
+  work: 11057,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

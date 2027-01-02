@@ -5,7 +5,7 @@ import { areaKey, BodyDown, type BotRuntime, type ItemCount, type Position } fro
 import { DOORS_TAG } from "../skills/house-parts.ts";
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import { readHouse } from "./house-read.ts";
-import type { HousePlan } from "./plan.ts";
+import { stageAt, type HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
 import { STRUCTURE_WORDS } from "./structures.ts";
 import { resumeStep, TEMPLATES, type FirstStepChoices, type Stage } from "./templates.ts";
@@ -17,12 +17,6 @@ import { resumeStep, TEMPLATES, type FirstStepChoices, type Stage } from "./temp
  */
 export const buildAgain = (plan: HousePlan, again?: FirstStepChoices): string =>
   resumeStep({ kind: plan.template.kind, template: plan.template.id, site: plan.site }, TEMPLATES.has(plan.template.id) ? TEMPLATES : new Map([[plan.template.id, plan.template]]), again);
-
-/** The stage that holds call `part` (the last one when `part` is past the end). */
-export function stageAt(plan: HousePlan, part: number): number {
-  const found = plan.stages.findIndex((stage) => part <= stage.last);
-  return found === -1 ? plan.stages.length - 1 : found;
-}
 
 /** Whether a door stands at the cell `at`, or may: an unloaded cell and a failed read say yes, so no standing door is swapped or billed again. */
 export async function doorMayStand(runtime: Pick<BotRuntime, "blocksIn">, at: Position): Promise<boolean> {

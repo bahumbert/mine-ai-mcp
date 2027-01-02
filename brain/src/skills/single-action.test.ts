@@ -185,7 +185,7 @@ for (const failed of [false, true]) test(`go_to ${failed ? "failed" : "done"} de
   else runtime.succeedNext.navigate = { result, effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 12, y: 60, z: 2 } }; } };
   const outcome = await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(runtime));
   assert.equal(outcome.status, failed ? "failed" : "done");
-  assert.match("detail" in outcome ? outcome.detail : "", /; iron_pickaxe broke on the way; wooden_pickaxe remains; wooden_shovel broke on the way; no shovel remains$/u);
+  assert.match("detail" in outcome ? outcome.detail : "", /; iron_pickaxe was lost on the way; wooden_pickaxe remains; wooden_shovel was lost on the way; no shovel remains$/u);
   if (failed) assert.match("detail" in outcome ? outcome.detail : "", /^\[NAVIGATION_NO_PATH\]/u);
 });
 

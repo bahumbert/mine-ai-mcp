@@ -557,17 +557,19 @@ test("the end of a stay says the door is shut only after a read that says so", a
   const { clock, installed } = mocked(); using _installed = installed;
   const ended = "the time in my small home ended";
   const byDay = 'dig in with {"skill":"dig_shelter","minutes":<1-15>} instead';
-  for (const [name, atEnd, detail, gone] of [
-    ["inside", () => {}, `${ended}; I am inside behind my shut door`, 0],
-    ["out", (r: HomeRig) => r.moveOutside(), `${ended} while I was out: my small home is left as it is`, 0],
-    ["the door opened", (r: HomeRig) => hang(r, true), openWords(byDay), 0],
-    ["the door gone", unhang, `${ended} and my doorway is open`, 1],
+  const asked = "; the shelter was ended early for another decision";
+  // The asked words come only on a done exit: the door-opened one is a failure, which says its own step instead.
+  for (const [name, atEnd, detail, gone, words] of [
+    ["inside", () => {}, `${ended}; I am inside behind my shut door`, 0, asked],
+    ["out", (r: HomeRig) => r.moveOutside(), `${ended} while I was out: my small home is left as it is`, 0, asked],
+    ["the door opened", (r: HomeRig) => hang(r, true), openWords(byDay), 0, ""],
+    ["the door gone", unhang, `${ended} and my doorway is open`, 1, asked],
   ] as const) {
     const r = hungRig();
     let doorsGone = 0;
     const finish = () => { atEnd(r); return true; };
     const flow = homeShelterFlow({ ...r.context, dayCame: async () => true }, HUNG_HOME, { minutes: 5, onDoorGone: () => { doorsGone += 1; } }, finish);
-    assert.equal(said(await run(clock, r, flow)), `${detail}; resumes: 0`, name);
+    assert.equal(said(await run(clock, r, flow)), `${detail}; resumes: 0${words}`, name);
     assert.equal(doorsGone, gone, name);
   }
 });

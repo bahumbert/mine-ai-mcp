@@ -646,17 +646,18 @@ test("a tool that broke during the run is reported as a field of the result, not
     before: { class: "shovel" as const, rank: 2, item: "wooden_shovel", slot: 36, durabilityLeft: 1, maximumDurability: 59 },
     now: { class: "shovel" as const, rank: 0, item: null, slot: null, durabilityLeft: null, maximumDurability: null },
     remaining: null,
-    reason: "[TOOL_TIER_LOST] wooden_shovel was lost at 1,64,2; family: shovel; no shovel remains.",
+    cause: "it had 1 of 59 uses left when last seen",
+    reason: "[TOOL_TIER_LOST] wooden_shovel was lost at 1,64,2; family: shovel; no shovel remains; it had 1 of 59 uses left when last seen.",
   };
-  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: null });
+  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: null, cause: "it had 1 of 59 uses left when last seen" });
   // A spare carried: the field names it.
-  assert.deepEqual(reportToolLoss(stopped, { ...lost, remaining: "stone_shovel" }).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" });
+  assert.deepEqual(reportToolLoss(stopped, { ...lost, remaining: "stone_shovel" }).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel", cause: "it had 1 of 59 uses left when last seen" });
   // No loss, no field.
   assert.equal("toolLost" in reportToolLoss(stopped, null).collected, false);
   // Spec S1 (2026-11-25): the result schema accepts the remaining item (none or a spare), and the text line prints it.
   const base = { requested: 4, gained: 2, gainedByItem: { dirt: 2 }, blocksBroken: 2, brokenAt: [] };
-  const none = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: null } };
-  const spare = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" } };
+  const none = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: null, cause: "" } };
+  const spare = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel", cause: "" } };
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: none }).success, true);
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: spare }).success, true);
   assert.match(formatCollectBlockResult({ status: "failed", error: "x", collected: none }), /^- Tool lost: wooden_shovel \(shovel; no shovel remained at the loss\)$/mu);
@@ -1880,20 +1881,20 @@ function clearSlot(harness: FakeHarness, slot: number): void {
 const toolLossRows: readonly {
   name: string; block: string; count: number; onToolLoss: "stop" | "continue"; clears: readonly number[];
   seen: readonly (boolean | undefined)[]; carry: number; succeeded: boolean;
-  toolLost: { item: string; class: string; remaining: string | null };
+  toolLost: { item: string; class: string; remaining: string | null; cause: string };
 }[] = [
   { name: "on_tool_loss stop passes a loss of a tool that no target of the request needs: dirt goes on with the spare",
     block: "dirt", count: 2, onToolLoss: "stop", clears: [36], seen: [false], carry: 2, succeeded: true,
-    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe", cause: "it had 131 of 131 uses left when last seen" } },
   { name: "on_tool_loss stop still stops at a loss of the tool stone needs, and reports the spare it keeps",
     block: "stone", count: 1, onToolLoss: "stop", clears: [36], seen: [true], carry: 0, succeeded: false,
-    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe", cause: "it had 131 of 131 uses left when last seen" } },
   { name: "on_tool_loss stop stops at the second tool loss of one run and reports the last loss, with nothing remaining",
     block: "dirt", count: 2, onToolLoss: "stop", clears: [36, 9], seen: [false, true], carry: 0, succeeded: false,
-    toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } },
+    toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "it had 59 of 59 uses left when last seen" } },
   { name: "on_tool_loss continue keeps mining the dirt and reports the first loss with the spare it kept",
     block: "dirt", count: 2, onToolLoss: "continue", clears: [36, 9], seen: [undefined, undefined], carry: 2, succeeded: true,
-    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" } },
+    toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe", cause: "it had 131 of 131 uses left when last seen" } },
 ];
 
 for (const row of toolLossRows) {
@@ -1946,7 +1947,7 @@ test("a reflex that takes the body after a passed loss keeps the watch: a loss m
   const resumed = await run({});
   lifetime.abort();
   assert.equal(runs, 2);
-  assert.deepEqual(resumed.collected.toolLost, { item: "wooden_pickaxe", class: "pickaxe", remaining: null });
+  assert.deepEqual(resumed.collected.toolLost, { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "it had 59 of 59 uses left when last seen" });
 });
 
 for (const rate of [20, 10, "stopped"] as const) {

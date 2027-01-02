@@ -408,7 +408,7 @@ test("two bots of one brain: the trading routine waits for its turn, opens, and 
   // The toss Theo takes, as a runtime that names its recipient answers (a toss that names none is unconfirmed for a partner of this brain).
   ayla.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 4 }], recipient: { collected: true, collectedCount: 4, settled: true } });
   theoRuntime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "iron_ingot", dropped: 4 }], recipient: { collected: true, collectedCount: 4, settled: true } });
-  await clockUntil(clock, () => aylaLog.some((line) => line === "trading: trade with Theo"));
+  await clockUntil(clock, () => aylaLog.some((line) => line === "trading: talk with Theo to trade"));
   await clock.advance(150);
   assert.equal(ayla.agent.conversation, null, "the cap is full: the routine waits, no talk yet");
   assert.ok(!ayla.events.some((event) => event.kind === "objective" && event.event === "finished" && event.text.startsWith("trade Theo")), "the trade objective is still waiting for its turn, not failed");

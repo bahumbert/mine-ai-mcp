@@ -301,7 +301,7 @@ test("newly lost harvest tool is locally remade before source work, and its thir
     const lose = () => {
       runtime.failNext.collect_block = { error: MISS, result: collectBlockResultSchema.parse({ status: "failed", error: MISS, collected: {
         requested: 3, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [],
-        toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null },
+        toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null, cause: "" },
       } }), effect: () => { runtime.addItem("wooden_pickaxe", -1); remaining -= 1; } };
     };
     lose();

@@ -4,7 +4,7 @@ import type { ProtectedArea } from "../runtime-client.ts";
 import { stackOf } from "../testing-foods.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { distanceBetween } from "../skills/positions.ts";
-import { digShelterFlow, outsideWords, type ShelterHole } from "./dig-in.ts";
+import { digShelterFlow, endCauseWords, outsideWords, watchEnd, type ShelterHole } from "./dig-in.ts";
 import { CREEPER, detailOf, EXACT_CLIMBED, EXACT_KEPT, failed, intercept, minutesRig, openColumn, rig, SURFACE } from "./dig-in-fixtures.test.ts";
 
 test("open columns are entered on supported ground, roofed when possible and exited", async () => {
@@ -1335,4 +1335,152 @@ test("stop during the read: stopped", async () => {
   assert.equal(result.status, "stopped", detailOf(result));
   assert.deepEqual(r.calls("dig").map((dig) => dig.y), [63, 62, 61]);
   assert.deepEqual(r.walks().filter((walk) => walk.range === 1), []);
+});
+
+// The end's words: a shelter that ends early says why (the request, or the clock's jump to day, as when players sleep).
+const ASKED_WORDS = "; the shelter was ended early for another decision";
+const SKIPPED_WORDS = "; the night was skipped: the clock jumped to day, as when players sleep";
+const atNight = (timeOfDay: number, worldAge: number) => ({ phase: "night" as const, minutesUntilChange: 5, timeOfDay, worldAge });
+const atDay = (timeOfDay: number, worldAge: number) => ({ phase: "day" as const, minutesUntilChange: 5, timeOfDay, worldAge });
+
+test("endCauseWords: the request's words first; a clock jump more than 200 ticks past the world age, none at 200, words at 201", () => {
+  const start = atNight(13_000, 1_000);
+  assert.equal(endCauseWords(start, atDay(13_300, 1_100), false), "");
+  assert.equal(endCauseWords(start, atDay(13_301, 1_100), false), SKIPPED_WORDS);
+  // Across midnight: 23 900 to 100 is 200 ticks, and 201 with one more.
+  assert.equal(endCauseWords(atNight(23_900, 1_000), atDay(100, 1_000), false), "");
+  assert.equal(endCauseWords(atNight(23_900, 1_000), atDay(101, 1_000), false), SKIPPED_WORDS);
+  assert.equal(endCauseWords(undefined, atDay(500, 1_100), true), ASKED_WORDS);
+  assert.equal(endCauseWords(start, atDay(500, 1_100), true), ASKED_WORDS);
+});
+
+test("endCauseWords: an ordinary dawn, or a missing clock, world age or time of day, gives no words", () => {
+  const start = atNight(13_000, 1_000);
+  assert.equal(endCauseWords(start, atDay(13_100, 1_100), false), "");
+  assert.equal(endCauseWords(undefined, atDay(500, 1_100), false), "");
+  assert.equal(endCauseWords(start, undefined, false), "");
+  assert.equal(endCauseWords({ ...start, worldAge: undefined }, atDay(500, 1_100), false), "");
+  assert.equal(endCauseWords(start, { ...atDay(500, 1_100), worldAge: undefined }, false), "");
+  assert.equal(endCauseWords(start, { ...atDay(500, 1_100), timeOfDay: undefined }, false), "");
+});
+
+test("watchEnd: a request taken back is not the reason but stays asked; the day's end after it has none", async () => {
+  let day = false;
+  let asked = false;
+  const r = rig({ dayCame: async () => day });
+  const end = await watchEnd(r.context, false, Infinity, () => asked);
+  asked = true;
+  assert.equal(await end.dayCame(), true);
+  asked = false;
+  assert.equal(await end.dayCame(), false);
+  assert.equal(await end.words({ byDay: false, slept: false }), "");
+  day = true;
+  assert.equal(await end.dayCame(), true);
+  assert.equal(end.asked(), true);
+  assert.equal(await end.words({ byDay: false, slept: false }), "");
+});
+
+test("watchEnd: a request after a day check that did not end the stay gives the request's words", async () => {
+  let day = false;
+  let asked = false;
+  const r = rig({ dayCame: async () => day });
+  const end = await watchEnd(r.context, false, Infinity, () => asked);
+  day = true;
+  assert.equal(await end.dayCame(), true);
+  day = false;
+  assert.equal(await end.dayCame(), false);
+  asked = true;
+  assert.equal(await end.dayCame(), true);
+  assert.equal(await end.words({ byDay: false, slept: false }), ASKED_WORDS);
+});
+
+/** A clock as the flow reads it; `worldAge` may be absent, the case the tests for a missing world age set up. */
+type DawnClock = { phase: "night" | "day"; minutesUntilChange: number; timeOfDay: number; worldAge?: number };
+
+/** A night's dig of the open column at x 2, dawn on the third call of the day check; the clock is `start`, then `end` at dawn. */
+async function dawnFlow(start: DawnClock | null, end: DawnClock | null) {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  let checks = 0;
+  const r = rig({ dayCame: async () => {
+    checks += 1;
+    if (checks === 3 && end !== null) r.runtime.snapshot = { ...r.runtime.snapshot, clock: end };
+    return checks >= 3;
+  } });
+  openColumn(r, 2);
+  if (start !== null) r.runtime.snapshot = { ...r.runtime.snapshot, clock: start };
+  return clock.settle(digShelterFlow(r.context), 100, 20);
+}
+
+// One second of the fake clock at the server's rate: the world age moves `tps` ticks; the time of day moves on more only when the clock jumps.
+for (const tps of [20, 10]) {
+  test(`at ${tps} ticks a second, a night the clock jumps to morning in while she waits: the detail ends with the skip words`, async () => {
+    const result = await dawnFlow(atNight(13_000, 1_000), atDay(500, 1_000 + tps));
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /climbed out/u);
+    assert.ok(detailOf(result).endsWith(SKIPPED_WORDS), detailOf(result));
+  });
+
+  test(`at ${tps} ticks a second, an ordinary dawn, a dawn with no clock, and one whose clock has no world age: the same detail as with no clock, no words`, async () => {
+    const ordinary = await dawnFlow(atNight(13_000, 1_000), atDay(13_000 + tps, 1_000 + tps));
+    const noWorldAge = await dawnFlow({ phase: "night", minutesUntilChange: 5, timeOfDay: 13_000 }, { phase: "day", minutesUntilChange: 5, timeOfDay: 500 });
+    const unclocked = await dawnFlow(null, null);
+    assert.equal(ordinary.status, "done", detailOf(ordinary));
+    assert.equal(detailOf(ordinary), detailOf(unclocked));
+    assert.equal(detailOf(noWorldAge), detailOf(unclocked));
+    assert.doesNotMatch(detailOf(ordinary), /night was skipped|ended early/u);
+  });
+}
+
+test("asked to end during the night's dig: the detail ends with the request words", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  let asks = 0;
+  const r = rig();
+  openColumn(r, 2);
+  const result = await clock.settle(digShelterFlow(r.context, {}, () => { asks += 1; return asks >= 3; }), 100, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).endsWith(ASKED_WORDS), detailOf(result));
+});
+
+test("dawn first, and a request that would come only after it: no request words", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  let checks = 0;
+  let asks = 0;
+  const r = rig({ dayCame: async () => { checks += 1; return checks >= 2; } });
+  openColumn(r, 2);
+  const result = await clock.settle(digShelterFlow(r.context, {}, () => { asks += 1; return asks >= 2; }), 100, 20);
+  assert.equal(asks, 1, "the dawn ended the flow before a request was asked");
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /climbed out/u);
+  assert.doesNotMatch(detailOf(result), /ended early/u);
+});
+
+test("minutes by day expire: no words, even when the clock jumps at the deadline", async () => {
+  const { context, runtime } = rig({ dayCame: async () => true, timings: { minuteMs: 10, waitSliceMs: 1 } });
+  runtime.snapshot = { ...runtime.snapshot, clock: atDay(1_000, 1_000) };
+  let now = 0;
+  const result = await digShelterFlow({ ...context, now: () => now, alive: () => {
+    now += 5;
+    if (now === 10) runtime.snapshot = { ...runtime.snapshot, clock: atDay(500, 1_100) };
+  } }, { minutes: 2 });
+  assert.equal(result.status, "done", detailOf(result));
+  assert.doesNotMatch(detailOf(result), /night was skipped|ended early/u);
+});
+
+test("a cancel as the shelter ends: stopped, with no words", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  let checks = 0;
+  const r = rig({ dayCame: async () => { checks += 1; return checks >= 3; } });
+  openColumn(r, 2);
+  r.runtime.snapshot = { ...r.runtime.snapshot, clock: atNight(13_000, 1_000) };
+  const status = r.runtime.status.bind(r.runtime);
+  let climbed = false;
+  const navigate = r.runtime.succeedEffects.navigate!;
+  r.runtime.succeedEffects.navigate = (input) => { navigate(input); if (input.range === 1) climbed = true; };
+  r.runtime.status = async () => {
+    const snapshot = await status();
+    if (climbed) r.controller.abort();
+    return snapshot;
+  };
+  const result = await clock.settle(digShelterFlow(r.context), 100, 20);
+  assert.equal(result.status, "stopped", detailOf(result));
 });

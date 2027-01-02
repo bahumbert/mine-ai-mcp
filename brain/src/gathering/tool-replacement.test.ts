@@ -60,7 +60,7 @@ function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe
   const status = broken > 0 ? "partial" : "failed"; // collect-block.ts `status`: a gain makes it partial, none failed
   const result = { status, error, collected: {
     requested: 2, gained: broken, gainedByItem: broken > 0 ? { [drop]: broken } : {}, blocksBroken: broken, lostDrops: 0,
-    brokenAt: Array.from({ length: broken }, () => ({ ...TUNNEL, distanceFromStart: 47.3 })), toolLost: { item, class: kind, remaining },
+    brokenAt: Array.from({ length: broken }, () => ({ ...TUNNEL, distanceFromStart: 47.3 })), toolLost: { item, class: kind, remaining, cause: "" },
   } };
   collectBlockResultSchema.parse(result);
   runtime.failNext.collect_block = {
@@ -309,7 +309,7 @@ for (const fixture of [
   if (fixture.last) {
     const result = collectBlockResultSchema.parse({ status: "succeeded", collected: {
       requested: 1, gained: 1, gainedByItem: { gravel: 1 }, blocksBroken: 1, lostDrops: 0,
-      brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+      brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "" },
     } });
     runtime.succeedNext.collect_block = { result, effect: () => { runtime.addItem("stone_pickaxe", -1); runtime.addItem("gravel", 1); } };
   } else loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel");
@@ -439,7 +439,7 @@ function stageGravelCollect(runtime: FakeRuntime, asked: number, progress: { col
   const result = collectBlockResultSchema.parse({ status: last ? "succeeded" : "partial", ...(!last && { error }), collected: {
     requested, gained: 1, gainedByItem: { gravel: 1 }, blocksBroken: 1, lostDrops: 0,
     brokenAt: [{ ...HOME, distanceFromStart: 0.9 }],
-    ...(last && { toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null } }),
+    ...(last && { toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null, cause: "" } }),
   } });
   const effect = () => {
     assert.equal(runtime.submitted.at(-1)?.input.count, requested);

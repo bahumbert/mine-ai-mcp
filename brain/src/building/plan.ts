@@ -3,6 +3,7 @@ import { inAnyVersionTag } from "#src/world/block-tags.ts";
 import { anchorOf, billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
 import { areaKey } from "../runtime-types.ts";
 import { DEFAULT_STYLE, STYLES, type Style } from "./styles.ts";
+import { stageWords } from "./structures.ts";
 import { supportGroups, withStatesItHas } from "./support.ts";
 import { stagesOf, type Stage, type Template } from "./templates.ts";
 
@@ -159,6 +160,27 @@ function withoutStates(cell: WorldCell, shaped: boolean): WorldCell {
   if (shaped) return rest;
   const { facing, half: _half, ...plain } = rest;
   return facing !== undefined && cell.role === "door" && inAnyVersionTag(cell.block, "doors") ? { ...plain, facing } : plain;
+}
+
+/** Whether a house's stopped point names its stage: a house (not a wall) whose plan has more than one stage. */
+function namesStage(plan: HousePlan): boolean {
+  return plan.template.structure === "house" && plan.stages.length > 1;
+}
+
+/** The stage that holds call `part` (the last one when `part` is past the end). */
+export function stageAt(plan: HousePlan, part: number): number {
+  const found = plan.stages.findIndex((stage) => part <= stage.last);
+  return found === -1 ? plan.stages.length - 1 : found;
+}
+
+/**
+ * Where a build stopped, as its failure text names it: `stage N of M (name)` for a house of more than one stage (the stage
+ * that holds the part), else `part N/M`. `partIndex` is the part's batch index, from 0; both numbers count from 1.
+ */
+export function stoppedAt(plan: HousePlan, partIndex: number): string {
+  if (!namesStage(plan)) return `part ${partIndex + 1}/${plan.batches.length}`;
+  const index = stageAt(plan, partIndex);
+  return stageWords(index, plan.stages.length, plan.stages[index]!.name);
 }
 
 /**

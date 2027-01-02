@@ -535,7 +535,7 @@ test("a build whose last cell went down answers succeeded when the tool was lost
 
   assert.equal(result.status, "succeeded");
   assert.equal(result.structure?.complete, true);
-  assert.match(String((result as { afterGoal?: string }).afterGoal), /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost at .*family: pickaxe; no pickaxe remains\.$/);
+  assert.match(String((result as { afterGoal?: string }).afterGoal), /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost at .*family: pickaxe; no pickaxe remains; it had 59 of 59 uses left when last seen\.$/);
   assert.equal("error" in result, false);
 });
 

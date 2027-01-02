@@ -12,21 +12,24 @@ import { errorCode } from "../runtime-client.ts";
 import type { Knowledge } from "./how-to-get.ts";
 import { carried } from "./stacks.ts";
 
-/** Tool loss evidence from collect and navigation; older runtimes omitted what remains (2026-11-27). */
-const toolLostSchema = z.object({ item: z.string(), class: z.string(), remaining: z.string().nullable().default(null) });
+/** Tool loss evidence from collect and navigation; older runtimes omitted what remains (2026-11-27) and why it was lost. */
+const toolLostSchema = z.object({
+  item: z.string(), class: z.string(), remaining: z.string().nullable().default(null), cause: z.string().default(""),
+});
 const collectedLossSchema = z.object({ collected: z.object({ toolLost: toolLostSchema }) });
 const navigationLossSchema = z.object({ navigation: z.object({ toolsLost: z.array(toolLostSchema) }) });
 
 /** Every tool tier lost during an action, from the runtime's structured collect and navigation evidence. */
-export function lostTools(result: unknown): readonly { item: string; class: string; remaining: string | null }[] {
+export function lostTools(result: unknown): readonly { item: string; class: string; remaining: string | null; cause: string }[] {
   const collected = collectedLossSchema.safeParse(result).data?.collected.toolLost;
   const navigation = navigationLossSchema.safeParse(result).data?.navigation.toolsLost ?? [];
   return [...(collected === undefined ? [] : [collected]), ...navigation];
 }
 
-/** The words a walking skill adds for one tool loss, including what was carried when the action settled. */
+/** The words a walking skill adds for one tool loss: why it was lost when known, and what was carried when the action settled. */
 export function lostToolDetail(loss: ReturnType<typeof lostTools>[number]): string {
-  return `${loss.item} broke on the way; ${loss.remaining === null ? `no ${loss.class}` : loss.remaining} remains`;
+  const cause = loss.cause ? ` (${loss.cause})` : "";
+  return `${loss.item} was lost on the way${cause}; ${loss.remaining === null ? `no ${loss.class}` : loss.remaining} remains`;
 }
 
 /** A fight or a broken tool tier is survival as usual: a setback, not why a source or a station is refused. */
