@@ -1,6 +1,7 @@
 // The drop below a held go_to walk (plan 2026-12-27-fix-stuck-bots Task 5): what the failed step is told, the damage the
 // same go_to sends to take it, and when what was told is kept or spent (`FailedSteps`).
 import { z } from "zod";
+import { jumpWords } from "../../../src/navigation/index.ts";
 import { HELD_STAY_BLOCKS, type FailedSteps, type WalkTo } from "../agent/failed-steps.ts";
 import type { ActOutcome } from "../body.ts";
 import { errorCode, type BotSnapshot } from "../runtime-client.ts";
@@ -20,9 +21,10 @@ const heldSchema = z.object({
       takeable: z.boolean(),
       carried: z.string(),
       at: pointSchema,
-      // A move over a fall or beside lava that is the only way on (navigationEvidenceSchema.heldDrop.risk): `stepDown` for
-      // one that is no jump, `orLava` for a fall whose miss can end in lava, `goFirst` for one past one search.
-      risk: z.object({ kind: z.string(), landing: pointSchema, stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
+      // A move over a fall or beside lava that is the only way on (navigationEvidenceSchema.heldDrop.risk): `held` when the
+      // walk could not leave where it stood, `stepDown` for one that is no jump, `orLava` for a fall whose miss can end in
+      // lava, `goFirst` for one past one search.
+      risk: z.object({ kind: z.string(), landing: pointSchema, held: z.literal(true).optional(), stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
     }),
     end: pointSchema,
     endDimension: z.string(),
@@ -34,25 +36,29 @@ const riskTakenSchema = z.object({ navigation: z.object({ tookRisk: z.literal(tr
 type HeldDrop = z.output<typeof heldSchema>["navigation"]["heldDrop"];
 
 /** The drop memory of the failed steps. */
-export type DropMemory = Pick<FailedSteps, "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop">;
+export type DropMemory = Pick<FailedSteps, "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop" | "countFromElsewhereAlone">;
 
-/** The first words of every {@link heldDropLead}. */
+/** The lead of a walk that could not leave where it stood. */
 const HELD_HERE = "You are held here: ";
+/** The two openings of a jump or step of a walk that is not held, as the runtime words them. */
+const ONLY_WAY = "The only way on is ";
+const ONLY_FOUND_WAY = "The only way found goes over ";
 
 /** The error code of a failed step's detail, read after the lead a held go_to puts before it. */
-export const stepErrorCode = (detail: string): string | null => errorCode(detail.startsWith(HELD_HERE) ? detail.slice(detail.indexOf("[")) : detail);
+export const stepErrorCode = (detail: string): string | null =>
+  errorCode([HELD_HERE, ONLY_WAY, ONLY_FOUND_WAY].some((opening) => detail.startsWith(opening)) ? detail.slice(detail.indexOf("[")) : detail);
 
-const blockCount = (blocks: number): string => `${blocks} ${blocks === 1 ? "block" : "blocks"}`;
-
-/** The move's name in a held step's words. Mirrors `jumpWords` (src/navigation/orchestration/process-events.ts): the brain cannot import it. */
-function riskWords({ kind, stepDown, orLava }: NonNullable<HeldDrop["risk"]>, blocks: number): string {
-  const jumped = stepDown === undefined;
-  const move = jumped ? "a jump" : stepDown > 0 ? `a step down of ${blockCount(stepDown)}` : "a step";
-  if (kind === "lava") return `${move} ${blocks > 0 ? "over" : "beside"} lava`;
-  const fall = `a fall of ${blockCount(blocks)}`;
-  const miss = orLava ? " or into lava" : "";
-  if (jumped) return `a jump over ${fall}${miss}`;
-  return stepDown > 0 ? `${move} with a fall of ${blocks} past it${miss}` : `a step beside ${fall}${miss}`;
+/** The lead of a jump or step that is the only way on: what it is, what a miss costs, and the next step. */
+function riskLead(risk: NonNullable<HeldDrop["risk"]>, blocks: number, numbers: string, untaken: boolean, carried: string): string {
+  // The kind is one of `jumpWords`' two by the runtime's contract (`navigationEvidenceSchema.heldDrop.risk.kind`).
+  const jump = `a ${jumpWords(risk.kind as Parameters<typeof jumpWords>[0], blocks, risk)} (${numbers})`;
+  const opening = (words: string) => (risk.held ? `${HELD_HERE}${words.charAt(0).toLowerCase()}${words.slice(1)}` : words);
+  if (risk.goFirst) {
+    const { x, y, z } = risk.landing;
+    return `${opening(ONLY_FOUND_WAY)}${jump}. go_to ${x} ${y} ${z} first: the jump is asked about there, and the same go_to again takes it. ${carried} `;
+  }
+  if (untaken) return `${risk.held ? `${HELD_HERE}${jump},` : `${ONLY_WAY}${jump}, and it`} could not be taken this time. ${carried} `;
+  return `${opening(ONLY_WAY)}${jump}. Send this same go_to again to take it. ${carried} `;
 }
 
 /** The words put before a held step's detail: the drop, whether the same go_to takes it, and the block carried to build with. */
@@ -64,15 +70,7 @@ export function heldDropLead({ blocks, damage, health, criticalHealth, takeable,
     const reason = damage >= health ? `fatal: ${have}` : `your danger line is ${criticalHealth} and ${have}`;
     return `${HELD_HERE}the only way down is ${size} (${reason}); it will not be taken. ${carried} `;
   }
-  if (risk !== undefined) {
-    const jump = `${riskWords(risk, blocks)} (about ${damage} health if missed, ${have})`;
-    if (risk.goFirst) {
-      const { x, y, z } = risk.landing;
-      return `${HELD_HERE}the only way found goes over ${jump}. go_to ${x} ${y} ${z} first: the jump is asked about there, and the same go_to again takes it. ${carried} `;
-    }
-    if (untaken) return `${HELD_HERE}${jump}, could not be taken this time. ${carried} `;
-    return `${HELD_HERE}the only way on is ${jump}. Send this same go_to again to take it. ${carried} `;
-  }
+  if (risk !== undefined) return riskLead(risk, blocks, `about ${damage} health if missed, ${have}`, untaken, carried);
   if (untaken) return `${HELD_HERE}${size} (${have}), could not be taken this time. ${carried} `;
   return `${HELD_HERE}the only way down is ${size} (${have}). Send this same go_to again to take it. ${carried} `;
 }
@@ -118,7 +116,9 @@ export function openDropCall(memory: DropMemory, step: DropStep, start: BotSnaps
       // A number sent and no drop taken for it: the same drop again is not to be had by sending it once more. A walk that took
       // the jump on the way is a new drop (`tookRisk`), told afresh.
       const untaken = sent !== undefined && taken.length === 0 && heldDrop.damage <= sent && !tookRisk;
-      // A jump past one search is not taken by this go_to with any number: the walk to its landing is the model's own.
+      // A jump past one search is not taken by this go_to with any number: the walk to its landing is the model's own, and
+      // the same go_to sent after it may fail on the next jump.
+      if (heldDrop.risk?.goFirst) memory.countFromElsewhereAlone(key);
       if (heldDrop.takeable && !untaken && !heldDrop.risk?.goFirst) {
         memory.holdDrop({ key, to, requester, dimension: endDimension, position: end, death: start.lastDeath?.observedAt ?? null, damage: heldDrop.damage, criticalHealth: heldDrop.criticalHealth, ...(heldDrop.risk !== undefined && { risk: true }) });
       }

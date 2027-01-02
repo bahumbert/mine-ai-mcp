@@ -104,14 +104,16 @@ function leftJump(step: PlannedStep | undefined): RefusedRisk | undefined {
 }
 
 /**
- * What is said of a jump or step the walk left. Beside a certain drop the bot may take, no walk to the landing would
- * price it (that drop is named for any goal), so its damage is said here.
+ * What is said of a jump or step the walk left. Beside a certain drop the bot may take, a walk to the landing would name
+ * that drop before the jump, so the jump's damage is said here; once the consented drop led nowhere, the walk to the
+ * landing is the next step (that walk is told the drop, and the drop tried from there names the jump).
  */
 function leftSentence(left: RefusedRisk, failure: NavigationCalculationFailure): string {
   const landing = `${left.landing.x} ${left.landing.y} ${left.landing.z}`;
   const dropNamed = failure.kind === "no_path" && failure.heldDrop?.takeable === true && failure.heldDrop.risk === undefined;
   const words = jumpWords(left.kind, left.blocks, left);
-  const next = dropNamed ? ` (about ${Math.ceil(left.damage)} health if missed)` : `; go_to ${landing} tells what it costs`;
+  const cost = ` (about ${Math.ceil(left.damage)} health if missed)`;
+  const next = !dropNamed ? `; go_to ${landing} tells what it costs` : failure.dropLedNowhere ? `${cost}; to go by it, go_to ${landing}` : cost;
   return `. One ${words} (landing ${landing}) was not taken${next}`;
 }
 

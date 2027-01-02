@@ -224,7 +224,16 @@ export class HurtingDrops {
       return { kind: "failed", failure: searched.kind === "search_limit" ? this.#namingJump(proof, searched.cutBefore, true) : proof };
     }
     const verdict = this.#judgeDrop(searched, observation);
-    return verdict.kind === "retry" ? verdict : this.#proveJump(verdict.failure);
+    return verdict.kind === "retry" ? verdict : this.#proveJump(this.#markLedNowhere(verdict.failure));
+  }
+
+  /**
+   * `failure` saying that the run tried its consented drop and it led nowhere. Only when the number sent covers the named
+   * drop: below it the drop was never tried, and sending its number is still the next step.
+   */
+  #markLedNowhere(failure: NavigationCalculationFailure): NavigationCalculationFailure {
+    if (!this.#consentedDropFailed || failure.kind !== "no_path" || !failure.heldDrop) return failure;
+    return failure.heldDrop.damage <= (this.#consent()?.damage ?? 0) ? { ...failure, dropLedNowhere: true } : failure;
   }
 
   /**

@@ -49,6 +49,12 @@ function namesPlace(key: string): boolean {
   return args.home === true || PLACE_FIELDS.some((field) => args[field] !== undefined);
 }
 
+/** Whether both places are known and lie in different block cells. */
+function inOtherCell(a: Position | null | undefined, b: Position | null): boolean {
+  if (!a || !b) return false;
+  return Math.floor(a.x) !== Math.floor(b.x) || Math.floor(a.y) !== Math.floor(b.y) || Math.floor(a.z) !== Math.floor(b.z);
+}
+
 /** Whether the bag holds an item name none of the tries that ended in `deaths` began with. */
 function carriesNewKind(snapshot: BotSnapshot, deaths: readonly StepDeath[]): boolean {
   const began = new Set(deaths.flatMap(({ kinds }) => kinds));
@@ -195,13 +201,24 @@ export class FailedSteps {
 
   /** The one held drop told and not yet spent, with when it was told. */
   private heldDrop: (HeldDropRecord & { readonly at: number }) | null = null;
-  /** The step whose next failure counts alone: its record was just held or kept, so the guard lets it be sent once more. */
-  private countsAlone: string | null = null;
+  /**
+   * The step whose next failure counts alone, so the guard lets it be sent once more: its drop record was just held or kept,
+   * or (`ifElsewhere`) it was told to walk somewhere first and fails from another spot than last time.
+   */
+  private countsAlone: { readonly key: string; readonly ifElsewhere?: true } | null = null;
 
   /** Keeps what a held walk told, in place of any earlier drop; the failure that told it counts as the step's only one. */
   holdDrop(record: HeldDropRecord): void {
     this.heldDrop = { ...record, at: monotonicNow() };
-    this.countsAlone = record.key;
+    this.countsAlone = { key: record.key };
+  }
+
+  /**
+   * The failure of `key` now being told asks for a walk elsewhere first, then the same step (a jump past one search): it
+   * counts alone when the bot stands in another cell than at the step's last failure. Sent again from one spot, it counts.
+   */
+  countFromElsewhereAlone(key: string): void {
+    this.countsAlone = { key, ifElsewhere: true };
   }
 
   /**
@@ -232,7 +249,7 @@ export class FailedSteps {
 
   /** The body was taken before the walk of `key` answered: its record stays, and that failure counts alone. */
   keepDrop(key: string): void {
-    if (this.heldDrop?.key === key) this.countsAlone = key;
+    if (this.heldDrop?.key === key) this.countsAlone = { key };
   }
 
   /** The walk of `key` answered: its record is spent. */
@@ -394,9 +411,10 @@ export class FailedSteps {
     const now = monotonicNow();
     const { key } = told;
     const { inWindow } = window;
-    const alone = this.countsAlone === key;
-    if (alone) this.countsAlone = null;
     const previous = this.failedSteps.find((failure) => failure.key === key);
+    const leave = this.countsAlone?.key === key ? this.countsAlone : null;
+    if (leave !== null) this.countsAlone = null;
+    const alone = leave !== null && (leave.ifElsewhere !== true || inOtherCell(previous?.position, told.position));
     const before = (previous?.failures ?? []).filter((failure) => recent(failure.at, now)
       && (failure.death !== undefined || (!alone && (failure.inWindow === null || inWindow === null || failure.inWindow === inWindow))));
     // A death's text does not replace the reason of a failure still counted beside it.

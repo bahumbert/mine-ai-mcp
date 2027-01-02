@@ -14,7 +14,7 @@ import { shippedFoods } from "../testing-foods.ts";
 import { carriedOf } from "../agent/work.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { STEP_DETAIL_CHARS } from "../prompt-parts.ts";
-import { heldDropLead } from "./held-drop.ts";
+import { heldDropLead, stepErrorCode } from "./held-drop.ts";
 
 const CARRIED = "No block carried to build with. In reach for collect_block: no block to build with.";
 const STOPPED = "[NAVIGATION_STOPPED] Pathfinder stopped: no path.";
@@ -347,7 +347,7 @@ test("a go_to whose status cannot be read is told no drop and sends no number", 
 });
 
 // A held jump over a fall, the only way on (plan 2027-01-01-p5-routes Task 4): told as a jump with the damage if missed, taken by the same go_to.
-const RISK = { kind: "fall", landing: { x: -6, y: 63, z: 0 } };
+const RISK = { kind: "fall" as const, landing: { x: -6, y: 63, z: 0 }, held: true as const };
 const RISK_TOLD = `You are held here: the only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20). Send this same go_to again to take it. ${CARRIED} `;
 const RISK_UNTAKEN = `You are held here: a jump over a fall of 6 blocks (about 3 health if missed, you have 20), could not be taken this time. ${CARRIED} `;
 
@@ -360,10 +360,10 @@ test("a held jump over a fall says it is the only way on, with the damage if mis
   assert.deepEqual(numbers(runtime), [undefined, 3]);
 });
 
-const RISK_WORDS: readonly { readonly name: string; readonly risk: { kind: string; landing: Position }; readonly blocks: number; readonly lead: string }[] = [
-  { name: "a jump over lava", risk: { kind: "lava", landing: HERE }, blocks: 1, lead: "the only way on is a jump over lava (about 3 health if missed, you have 20)" },
-  { name: "a jump beside lava", risk: { kind: "lava", landing: HERE }, blocks: 0, lead: "the only way on is a jump beside lava (about 3 health if missed, you have 20)" },
-  { name: "a jump over a fall of one block", risk: { kind: "fall", landing: HERE }, blocks: 1, lead: "the only way on is a jump over a fall of 1 block (about 3 health if missed, you have 20)" },
+const RISK_WORDS: readonly { readonly name: string; readonly risk: { kind: "fall" | "lava"; landing: Position; held: true }; readonly blocks: number; readonly lead: string }[] = [
+  { name: "a jump over lava", risk: { kind: "lava", landing: HERE, held: true }, blocks: 1, lead: "the only way on is a jump over lava (about 3 health if missed, you have 20)" },
+  { name: "a jump beside lava", risk: { kind: "lava", landing: HERE, held: true }, blocks: 0, lead: "the only way on is a jump beside lava (about 3 health if missed, you have 20)" },
+  { name: "a jump over a fall of one block", risk: { kind: "fall", landing: HERE, held: true }, blocks: 1, lead: "the only way on is a jump over a fall of 1 block (about 3 health if missed, you have 20)" },
 ];
 
 const MOVE_WORDS = [
@@ -373,14 +373,14 @@ const MOVE_WORDS = [
 ] as const;
 
 for (const { how, words } of MOVE_WORDS) test(`${words} is worded so in the held lead`, () => {
-  const lead = heldDropLead({ blocks: 4, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk: { kind: "fall", landing: HERE, ...how } }, false);
+  const lead = heldDropLead({ blocks: 4, damage: 3, health: 20, criticalHealth: 6, takeable: true, carried: CARRIED, risk: { kind: "fall" as const, landing: HERE, held: true as const, ...how } }, false);
   assert.ok(lead.startsWith(`You are held here: the only way on is ${words} (`), lead);
 });
 
 test("a jump past the reach of one search is told with its landing to walk to first, and no go_to takes it from here", async () => {
   const runtime = new FakeRuntime();
   const failed = new FailedSteps();
-  const far = { kind: "fall", landing: { x: 3, y: 69, z: 0 }, goFirst: true as const };
+  const far = { kind: "fall", landing: { x: 3, y: 69, z: 0 }, held: true as const, goFirst: true as const };
   runtime.failNext.navigate = held({ risk: far });
   const detail = detailOf(await go(runtime, failed));
   assert.equal(detail, `You are held here: the only way found goes over a jump over a fall of 6 blocks (about 3 health if missed, you have 20). go_to 3 69 0 first: the jump is asked about there, and the same go_to again takes it. ${CARRIED} ${STOPPED}`);
@@ -436,6 +436,52 @@ test("a go_to whose walk took the risk jump and whose next walk is held on a jum
   const result = await go(runtime, failed, GO, house);
   assert.deepEqual(numbers(runtime).slice(2), [3, undefined]);
   assert.ok(detailOf(result).startsWith(RISK_TOLD), detailOf(result));
+});
+
+const FAR = stepSchema.parse({ skill: "go_to", x: 60, y: 64, z: 0 });
+const refused = (runtime: FakeRuntime, failed: FailedSteps) => failed.earlier(runtime.snapshot).some((f) => f.key === stepKey(FAR) && f.count >= MAX_STEP_FAILURES && !f.changed);
+
+test("two near pits on the way to a far goal: after each told jump the far go_to may be sent again, and is refused when sent again from one spot", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const at = (x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; return { x, y: 64, z: 0 }; };
+  const jumpAt = (landing: number, from: number) => held({ risk: { kind: "fall", landing: { x: landing, y: 64, z: 0 }, held: true, goFirst: true } }, at(from));
+  for (const [from, landing] of [[0, 3], [3, 7]] as const) {
+    runtime.failNext.navigate = jumpAt(landing, from);
+    await go(runtime, failed, FAR);
+    assert.equal(refused(runtime, failed), false, `after the jump to ${landing}`);
+  }
+  // The same far go_to again from where it last failed: refused.
+  runtime.failNext.navigate = jumpAt(7, 3);
+  await go(runtime, failed, FAR);
+  assert.equal(refused(runtime, failed), true);
+});
+
+/** A risk jump of a walk the runtime did not find held. */
+const RISK_FREE = { kind: "fall", landing: { x: -6, y: 63, z: 0 } };
+const FREE_OPENINGS = [
+  { name: "a jump on the only way", risk: RISK_FREE, lead: "The only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20). Send this same go_to again to take it." },
+  { name: "a jump past one search", risk: { ...RISK_FREE, goFirst: true }, lead: "The only way found goes over a jump over a fall of 6 blocks (about 3 health if missed, you have 20). go_to -6 63 0 first: the jump is asked about there, and the same go_to again takes it." },
+];
+
+for (const { name, risk, lead } of FREE_OPENINGS) test(`${name} of a walk that is not held is not told it is held here, and its error code is still read`, async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `${lead} ${CARRIED} ${STOPPED}`);
+  assert.equal(stepErrorCode(detail), "NAVIGATION_STOPPED");
+});
+
+test("a jump of a walk that is not held, sent and not taken, is told so in the runtime's opening", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  runtime.failNext.navigate = held({ risk: RISK_FREE });
+  await go(runtime, failed);
+  runtime.failNext.navigate = held({ risk: RISK_FREE });
+  const detail = detailOf(await go(runtime, failed));
+  assert.equal(detail, `The only way on is a jump over a fall of 6 blocks (about 3 health if missed, you have 20), and it could not be taken this time. ${CARRIED} ${STOPPED}`);
+  assert.equal(stepErrorCode(detail), "NAVIGATION_STOPPED");
 });
 
 test("a held jump at health 3, line 8, damage 4: the second go_to sends 4", async () => {

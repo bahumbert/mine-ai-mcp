@@ -474,6 +474,29 @@ for (const rate of [20, 10]) {
     }
   });
 
+  test(`a jump hidden by a drop into a pit: once the consented drop led nowhere the walk to the landing is the next step, and it takes the jump (${rate} tps)`, async () => {
+    const corridor = gapCorridor({ gaps: [2], depth: 13, end: 9 });
+    const cells = { ...corridor.cells };
+    for (let x = 5; x <= 9; x++) for (let y = 64; y <= 68; y++) cells[`${x},${y},0`] = "air";
+    const scene: HeldScene = { ...corridor, cells, goal: { x: 9, y: 64, z: 0 } };
+    const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+    using _timers = f.clock.install();
+    const first = await heldWalk(f, scene.goal, { hurtingDrop: { consent: consentFor(10) } });
+    assert.equal(searchCount(first.events), 5);
+    assert.match(stoppedResult(first.result).reason, /\. One jump over a fall of \d+ blocks \(landing 3 69 0\) was not taken \(about 12 health if missed\); to go by it, go_to 3 69 0$/u);
+    // A number below the drop's own: the drop was never tried, so its number is the one next step, not the landing.
+    const short = await heldWalk(f, scene.goal, { hurtingDrop: { consent: consentFor(9) } });
+    assert.match(stoppedResult(short.result).reason, /was not taken \(about 12 health if missed\)$/u);
+    // The next action: the walk to the landing names the drop, the drop tried names the jump, and its number takes it.
+    const landing = { x: 3, y: 69, z: 0 };
+    const drop = await heldWalk(f, landing, { hurtingDrop: {} });
+    assert.equal(stoppedResult(drop.result).heldDrop?.risk, undefined, JSON.stringify(drop.result));
+    const jump = await heldWalk(f, landing, { hurtingDrop: { consent: consentFor(stoppedResult(drop.result).heldDrop!.damage) } });
+    assert.deepEqual([stoppedResult(jump.result).heldDrop?.risk, stoppedResult(jump.result).heldDrop?.damage], ["fall", 12]);
+    const taken = await heldWalk(f, landing, { hurtingDrop: { consent: consentFor(12) } });
+    assert.equal(taken.result.status, "completed", JSON.stringify(taken.result));
+  });
+
   test(`a step down two blocks is told as a step down, not a jump (${rate} tps)`, async () => {
     const corridor = gapCorridor({ gaps: [], depth: 8, end: 5 });
     const cells = { ...corridor.cells };

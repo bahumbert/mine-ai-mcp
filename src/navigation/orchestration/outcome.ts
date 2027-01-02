@@ -116,6 +116,8 @@ export type NavigationFailure =
       readonly heldDrop?: HeldDrop;
       /** The request can accept a jump (`hurtingDrop`): its answer names one itself, so the failure text does not. */
       readonly acceptsRisk?: true;
+      /** The run took its consent to a certain drop and it led nowhere: a jump left out is then gone to by its landing. */
+      readonly dropLedNowhere?: true;
       readonly health?: number;
       readonly criticalHealth?: number;
       readonly search: SearchEvidence;
