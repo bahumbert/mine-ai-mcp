@@ -2,21 +2,44 @@
 # posted as a comment before the tests start (owner 2026-12-22); the full test suite with coverage (blocking), its coverage
 # added to that comment; the quality gate (checks 6-10, 12 and 15 blocking). The model review runs locally before pushing
 # (pre-push gate), not here.
+# The suite runs on a push to main or claude/** too, unless an open pull request merges cleanly at the pushed commit: that
+# pull request runs it (the gate job, .github/scripts/push-suite-needed.sh). The size report, the quality gate and the
+# report comment run on pull requests only.
 name: PR checks
 
 on:
   pull_request:
+  push:
+    branches: ["main", "claude/**"]
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Decides whether this push runs the suite (plan 2027-01-02-full-suite-on-github, Task 2); a pull request always does.
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      suite: ${{ steps.gate.outputs.suite }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Does this push run the suite
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/push-suite-needed.sh >> "$GITHUB_OUTPUT"
+
   size:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,10 +76,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/post-pr-report.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" "The tests are running."
 
-  # After the size report, whatever its outcome: a failed report never keeps the suite from running.
+  # After the size report, whatever its outcome: a failed report never keeps the suite from running. A push the gate
+  # leaves to its open pull request (suite false) runs no suite here.
   test:
-    needs: size
-    if: ${{ !cancelled() }}
+    needs: [gate, size]
+    if: ${{ !cancelled() && needs.gate.outputs.suite != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +111,7 @@ jobs:
   # goes to the job summary. The gate lives in
   # the private `.agent` submodule, so the checkout needs the read-only token AGENT_REPO_TOKEN (owner chore O2).
   quality-gate:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: The token secret is set
@@ -136,7 +161,7 @@ jobs:
   # a newer push posts nothing over the newer comment.
   report:
     needs: [size, test]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
