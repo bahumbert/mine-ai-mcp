@@ -109,7 +109,7 @@ function carried(bot: Bot, name: string) {
   return bot.inventory.items().find((item) => item.name === name) ?? null;
 }
 
-/** Aim at a source's surface and confirm the bucket gain; emergency recovery also requires source removal. */
+/** Aim at a source's surface and confirm the bucket gain. A life-saving pick-up (under a fall) keeps its client-tick wait and needs the source gone. */
 function scoopSource(
   bot: Bot,
   target: Vec3,
@@ -123,7 +123,6 @@ function scoopSource(
     // A ray to the centre can dip into the shore before reaching the source.
     lookAt: target.offset(0.5, 0.9, 0.5),
     expectedInventoryGain: { item: bucketItem(liquid, true), count: 1 },
-    // A life-saving pick-up keeps its client-tick wait (a reflex under a fall); a fill waits for the server's answer.
     ...(options.lifeSaving
       ? { expectedCells: [{ position: target, matches: (block) => !isLiquidSource(bot, block, liquid) }], lifeSaving: true as const }
       : { serverWait: FILL_SERVER_WAIT }),
@@ -254,6 +253,7 @@ function evidence(bot: Bot, progress: BucketProgress): BucketUseEvidence {
 function failure(bot: Bot, progress: BucketProgress, error: string): UseBucketResult {
   return { status: "failed", error, bucket: evidence(bot, progress) };
 }
+
 /**
  * Why a named cell cannot be what it was named for, asked before the walk.
  *

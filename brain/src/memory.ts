@@ -2,9 +2,7 @@ import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { sameHerdSpot, type KnownHerd } from "./herd-spot.ts";
 import { materialsSchema, plainRolesSchema, shapesSchema } from "./building/material-schemas.ts";
-import { unfinishedHousePlan } from "./building/house-facts.ts";
-import { namesStage, stoppedAt } from "./building/plan.ts";
-import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
+import { STRUCTURE_IDS, STRUCTURE_WORDS, stageWords } from "./building/structures.ts";
 import { BUILD_AS, CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
@@ -408,10 +406,12 @@ export function memoryNote(memory: Memory, scoring?: Scoring): { readonly note: 
   return { note, context: `${PREFIX}: ${kind} ${JSON.stringify(stored)}` };
 }
 
-/** Where an unfinished house stopped: its stage when its plan has more than one, else its part (a plan that cannot be rebuilt too). */
-function unfinishedAt(house: UnfinishedHouse): string {
-  const plan = unfinishedHousePlan(house);
-  return plan !== null && namesStage(plan) ? stoppedAt(plan, house.part) : `part ${house.part + 1}`;
+/**
+ * Where an unfinished house stopped: its stage from the record's own fields; a wall, a one-stage house and a record without them say the part.
+ */
+function unfinishedAt({ part, structure, stage, stages, stageName }: UnfinishedHouse): string {
+  const namesStage = (structure ?? "house") === "house" && stages !== undefined && stages > 1 && stage !== undefined && stageName !== undefined;
+  return namesStage ? stageWords(stage, stages, stageName) : `part ${part + 1}`;
 }
 
 function describe(memory: Memory, scoring: Scoring | undefined): string {

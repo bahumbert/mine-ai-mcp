@@ -129,7 +129,7 @@ export const useBucketOutcomes = {
   noFace: "[BUCKET_NO_FACE] No solid block beside the target cell faces the bot, so there is nothing to pour against.",
   failed: (reason: string) => `[BUCKET_FAILED] The bucket use did not take effect: ${reason}`,
   /** Appended to a failed fill whose source is still a source: the server's answer carries no reason. */
-  fillUnanswered: (liquid: string, cell: BucketCell, distance: number) =>
+  sourceNotTaken: (liquid: string, cell: BucketCell, distance: number) =>
     `The ${liquid} at (${cell.x}, ${cell.y}, ${cell.z}) is still a source, ${distance.toFixed(1)} blocks from your eyes; the server gave no reason. A fill from another place or of another source may take.`,
   noLineOfSight:
     "[BUCKET_NO_LINE_OF_SIGHT] After navigation, no source was visible within bucket reach from supported dry ground above it. No bucket use was attempted.",
@@ -158,5 +158,5 @@ export function unconfirmedUseError(
   if (!isLiquidSource(bot, bot.blockAt(target), request.liquid)) return use.error;
   const distance = bot.entity.position.offset(0, observedEyeHeight(bot.entity), 0).distanceTo(target.offset(0.5, 0.5, 0.5));
   const cell = { x: target.x, y: target.y, z: target.z };
-  return `${use.error} ${useBucketOutcomes.fillUnanswered(request.liquid, cell, distance)}`;
+  return `${use.error} ${useBucketOutcomes.sourceNotTaken(request.liquid, cell, distance)}`;
 }
