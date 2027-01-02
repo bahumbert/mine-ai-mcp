@@ -1,7 +1,7 @@
 // A risk weighed again at takeoff: what refuses it, and what the body and the route do then.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { brokenBrakeRows, hurtingExecutor, shoveSidewaysAtTakeoff } from "../../test-support/hurting-executor.js";
+import { assertNothingLeft, brokenBrakeRows, hurtingExecutor, shoveSidewaysAtTakeoff } from "../../test-support/hurting-executor.js";
 import { movementStep } from "../../test-support/navigation.js";
 import { floorCoastTicks } from "../../world/player-physics.js";
 import type { PlannedStep, StepRisk } from "../movements/movement.js";
@@ -156,12 +156,6 @@ function slidingTakeoff(rate: number, cells: Record<string, string>, x: number, 
     return () => f.bot.off("physicsTick", watch);
   };
   return { ...f, onBrake, braked: () => braked, run: () => f.start([sprintIntoJump()[4]!]).pending };
-}
-
-function assertNothingLeft(f: ReturnType<typeof hurtingExecutor>) {
-  assert.equal(f.added("physicsTick"), 0);
-  assert.equal(f.actuator.ownedControlCount, 0);
-  assert.equal(f.clock.pendingGlobalTimers(), 0);
 }
 
 for (const { when, shove } of [{ when: "a creeping body", shove: 0 }, { when: "a body shoved past the edge, where the crouch holds it", shove: 0.4 }]) {

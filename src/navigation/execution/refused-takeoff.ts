@@ -34,16 +34,24 @@ function carriesBody(block: BlockObservation): boolean {
   return isSafeSupport(block) || isSolid(block);
 }
 
+/** `carriesBody`, less the blocks that hurt on contact (magma, cactus, a campfire): no floor to slide or walk off onto. */
+function carriesUnhurt(block: BlockObservation): boolean {
+  return block.kind === "loaded" && !block.traits.damaging && carriesBody(block);
+}
+
 /**
  * Whether the column at `position` holds a body of the takeoff's run-up: something at the takeoff's height, or one block
  * under it through an open, harmless cell (a step the run-up climbed, and a harmless walk off; never lava or fire over a
- * floor). An unloaded cell holds nothing.
+ * floor). A block that hurts counts only as the takeoff cell itself, where the body already stands. An unloaded cell
+ * holds nothing.
  */
 function runUpHoldsAt(world: WorldView, from: Position3, position: Position3): boolean {
   const x = Math.floor(position.x);
   const z = Math.floor(position.z);
   const level = world.blockAt(x, from.y - 1, z);
-  return carriesBody(level) || (isOpenFallCell(level) && carriesBody(world.blockAt(x, from.y - 2, z)));
+  const takeoffCell = x === Math.floor(from.x) && z === Math.floor(from.z);
+  return (takeoffCell ? carriesBody(level) : carriesUnhurt(level)) ||
+    (isOpenFallCell(level) && carriesUnhurt(world.blockAt(x, from.y - 2, z)));
 }
 
 /**
@@ -69,8 +77,12 @@ function towardFarSide(step: PlannedStep, { position, velocity }: MovementSnapsh
  * "Carried off" is read from the body's speed, not its position: a body whose released coast (`coastTicks` is the floor's,
  * `floorCoastTicks`) ends past the takeoff cell's far edge, the way the step goes, is not braked and jumps. Any other body
  * does not: one moving, in the air, or creeping with its centre off the run-up (`offRunUp`) is braked to rest.
+ * `coastAt` is the coast of the floor under one position, for the brake's rest (without it: `coastTicks` everywhere).
  */
-export function decideRefusedTakeoff(step: PlannedStep, snapshot: MovementSnapshot, world: WorldView, coastTicks = COAST_TICKS): RefusedTakeoff {
+export function decideRefusedTakeoff(
+  step: PlannedStep, snapshot: MovementSnapshot, world: WorldView, coastTicks = COAST_TICKS,
+  coastAt: (feet: Position3) => number = () => coastTicks,
+): RefusedTakeoff {
   const { position, velocity, onGround } = snapshot;
   const restSpeed = (AT_REST * COAST_TICKS) / coastTicks;
   const { speed, past } = towardFarSide(step, snapshot);
@@ -80,20 +92,20 @@ export function decideRefusedTakeoff(step: PlannedStep, snapshot: MovementSnapsh
   // A body that does not move at all stands, over an edge or not; one still creeping with its centre past it may yet go over.
   const moving = !onGround || pace > restSpeed ||
     (pace > PLAYER_VELOCITY_EPSILON && offRunUp(world, step.from, runUpHoldsAt(world, step.from, step.from), position));
-  return { kind: "stays", ...(moving && { brake: new BrakeController(step, snapshot, world, coastTicks) }) };
+  return { kind: "stays", ...(moving && { brake: new BrakeController(step, snapshot, world, coastTicks, coastAt) }) };
 }
 
 /**
  * Holds the key against the body's motion, crouched, until it is at rest and what is left of its slide ends over a floor;
  * then the step has `arrived` where it stands. A body that fell off the takeoff floor is let go at once: nothing a key does
- * brings it back, and a reflex needs it. At its
- * tick bound a body still moving is let go only if its slide ends over a floor; else it is held for as long again, and then
- * the step fails. `SupportedPositionController` also holds a body with counter input, but it never ends.
+ * brings it back, and a reflex needs it. At its tick bound a body still moving is let go only if its slide ends over a floor;
+ * else it is held for as long again, and then the step fails. `SupportedPositionController` also holds a body with counter input, but it never ends.
  */
 export class BrakeController implements MovementController {
   readonly aim: Position3;
   readonly initialControls: MovementControlIntent;
-  readonly #restSpeed: number;
+  /** How far off a target must be before a key is pressed toward it: the takeoff's rest speed. */
+  readonly #keyDeadband: number;
   readonly #tickBound: number;
   /** Feet lower than this cannot walk back up to where the brake holds them. */
   readonly #fallenBelow: number;
@@ -106,9 +118,10 @@ export class BrakeController implements MovementController {
     start: MovementSnapshot,
     private readonly world: WorldView,
     private readonly coastTicks: number,
+    private readonly coastAt: (feet: Position3) => number,
   ) {
     this.aim = start.position;
-    this.#restSpeed = (AT_REST * COAST_TICKS) / coastTicks;
+    this.#keyDeadband = (AT_REST * COAST_TICKS) / coastTicks;
     this.#tickBound = Math.ceil((BRAKE_TICKS * coastTicks) / COAST_TICKS);
     // From the takeoff, not the body now: it may already lie in the pit. A slab's or soul sand's feet are within the step.
     this.#fallenBelow = step.from.y - PLAYER_STEP_HEIGHT;
@@ -143,8 +156,12 @@ export class BrakeController implements MovementController {
     return this.#offRunUp(position) || this.#offRunUp(end);
   }
 
-  #still({ velocity, onGround }: MovementSnapshot): boolean {
-    return onGround && Math.hypot(velocity.x, velocity.z) <= this.#restSpeed;
+  /**
+   * At the rest speed of the floor under the body now, not of the ice it came from: on stone one tick of the counter key
+   * gives more than ice's rest speed, so that body never rested (review 2027-01-02). The long coast stays in `#slidesOff`.
+   */
+  #still({ position, velocity, onGround }: MovementSnapshot): boolean {
+    return onGround && Math.hypot(velocity.x, velocity.z) <= (AT_REST * COAST_TICKS) / this.coastAt(position);
   }
 
   #atRest(snapshot: MovementSnapshot): boolean {
@@ -161,6 +178,6 @@ export class BrakeController implements MovementController {
     const target = back
       ? { x: this.step.from.x + 0.5, y: position.y, z: this.step.from.z + 0.5 }
       : { x: position.x - velocity.x, y: position.y, z: position.z - velocity.z };
-    return { ...releasedControls, ...horizontalControlsToward({ position, yaw }, target, this.#restSpeed), sneak: true };
+    return { ...releasedControls, ...horizontalControlsToward({ position, yaw }, target, this.#keyDeadband), sneak: true };
   }
 }
