@@ -63,12 +63,19 @@ export function pushHandoff(stack: Work[], work: Work): boolean {
  * After a step of `work`: the hand-offs that waited for it go just above it, and start (`handoffStep` looks at the way
  * out first). A stopped step keeps them waiting.
  */
-export function shelterStepOver(stack: Work[], work: Work, result: SkillResult): void {
+function shelterStepOver(stack: Work[], work: Work, result: SkillResult): void {
   // Stopped, the shelter may be taken up again: they wait on.
   if (result.status === "stopped" || !stack.includes(work)) return;
   const waiting = stack.filter((entry) => waitsForShelter.get(entry) === work);
   for (const handoff of waiting) stack.splice(stack.indexOf(handoff), 1);
   stack.splice(stack.indexOf(work) + 1, 0, ...waiting);
+}
+
+/** One step of `work`, run by `run`, then its hand-offs that waited for it start (`shelterStepOver`: a trade's hand-off that waited for a shelter). */
+export async function runStepOver<R extends { readonly result: SkillResult }>(stack: Work[], work: Work, run: () => Promise<R>): Promise<R> {
+  const done = await run();
+  shelterStepOver(stack, work, done.result);
+  return done;
 }
 
 /**

@@ -54,8 +54,8 @@ params:
   walks:
     - [3, -54, 0]
     - [-2, -54, 0]
-  # Server ticks for the water to settle (unmeasured: by vanilla's 5 ticks a block (unverified) the column reaches the feet
-  # cell in about 30 ticks; 100 is about three times that; measure it in the red run), then the two cells the settled hole
+  # Server ticks for the water to settle: 100, as the runs of 2026-12-29 and 2027-01-01 used it (the settle time itself is
+  # not measured), then the two cells the settled hole
   # must show: the head at flowLevel (the incident's level 1, spec 2026-12-28-fix-water-body Evidence), the feet falling.
   settleTicks: 100
   flowLevel: 1
@@ -68,7 +68,7 @@ params:
 
 goal:
   kind: all
-  # Unmeasured: two walks, twice the 90 the other breath scenes use.
+  # Two walks, twice the 90 the other breath scenes use; the green 10 tps walk of 2026-12-29 took 29.5 s (plan 2026-12-28-fix-water-body Task 8).
   timeout: 180
   goals:
     - { kind: health, who: Actor, health: 18 }

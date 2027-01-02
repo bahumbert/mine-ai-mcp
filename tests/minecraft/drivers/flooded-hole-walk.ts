@@ -12,7 +12,7 @@ const cellSchema = z.strictObject({ x: z.number().int(), y: z.number().int(), z:
 const requestSchema = z.strictObject({
   /** Arena-local feet cells the Actor walks to, in order; each walk starts where the last one ended. */
   walks: z.array(z.tuple([z.number().int(), z.number().int(), z.number().int()])).min(1),
-  /** Server ticks before the first action, for the water to settle into the hole (unmeasured: see the scene). */
+  /** Server ticks before the first action, for the water to settle into the hole (the scene's 100, used by the runs of 2026-12-29 and 2027-01-01). */
   settleTicks: z.number().int().nonnegative(),
   /** The head cell's flowing level: 1 under the dirt roof; 8 in the roof-less control, where the column falls straight through. */
   flowLevel: z.number().int().min(0).max(15),
@@ -24,7 +24,7 @@ const requestSchema = z.strictObject({
   minimumHealth: z.number(),
 });
 
-/** Falling water is at level 8 and up (FULL_FLUID_AMOUNT in src/world/eyes-in-water.ts; unverified in this scene until its first run). */
+/** Falling water is at level 8 and up (FULL_FLUID_AMOUNT in src/world/eyes-in-water.ts). The scene: red on the base 1 of 1 at each rate (2026-12-29, run scenes-red-20261229-040529); green 15 of 15 at each rate (2027-01-01, run scenes-green-water-20270101-105331). */
 const FALLING_LEVEL = 8;
 
 /** A receipt as one line of the detail: which survival reflex or observer, and what kind of evidence. */

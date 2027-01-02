@@ -6,7 +6,7 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox, siteBox } from "../building/house-site.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, type HousePlan, type Site } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, resumeStage, scaffoldNeed, scaffoldReserve, stageAt, stageCellsNow } from "../building/stage-progress.ts";
-import { classicTemplate, familiesOf, housesOf, templateFor, templateOfKind, TEMPLATES, type BuildAs, type FirstStepChoices, type Template } from "../building/templates.ts";
+import { classicTemplate, familiesOf, housesOf, templateFor, TEMPLATES, type BuildAs, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { FREE_PLOT_LABEL, smallOf, type Plot } from "../land/plots.ts";
@@ -17,7 +17,7 @@ import { billShortfall } from "../relations/items.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { scaffoldReserveBetween, walkKeeping } from "../walks.ts";
-import { leftAs, settleBuildAs } from "../village/build-as.ts";
+import { leftAs, sameTemplateUnfinished, settleBuildAs } from "../village/build-as.ts";
 import { startFree } from "../village/free-house.ts";
 import { moveBuildSite } from "../village/move-build.ts";
 import { moveHouseLeft, moveOfHouse } from "../village/move-house.ts";
@@ -164,7 +164,7 @@ async function resumedOrNew(context: SkillContext, step: Extract<Step, { skill: 
   const given: Position | null = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
   const unfinished = context.building?.unfinished;
   const back = given === null ? leftAs(step, unfinished, snapshot.dimension) ?? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
-  const near = resumable(unfinished, { template, as: step.as }, templates, back ?? given ?? snapshot.position);
+  const near = resumable(context, unfinished, step, templates, back ?? given ?? snapshot.position);
   // A door the step names that holds another house on record means that house, not the note beside it.
   const elsewhere = near !== null && given !== null && !sameCell(near.site.door, given) && houseRecordAt(context, given, snapshot.dimension) !== undefined;
   const resumed = near !== null && (elsewhere || await passesOverHalfBuilt(context, step, template, near)) ? null : near;
@@ -223,10 +223,9 @@ function homed(own: boolean, template: Template, as: BuildAs | undefined): boole
  * house is not gone on with as a home, nor a home as one of them), with the bot (or the step's place) near its door or
  * inside its house box.
  */
-function resumable(unfinished: UnfinishedHouse | null | undefined, { template, as }: { readonly template: Template; readonly as: BuildAs | undefined }, templates: ReadonlyMap<string, Template>, from: Position): UnfinishedHouse | null {
+function resumable(context: SkillContext, unfinished: UnfinishedHouse | null | undefined, step: Extract<Step, { skill: "build" }>, templates: ReadonlyMap<string, Template>, from: Position): UnfinishedHouse | null {
   if (unfinished === null || unfinished === undefined) return null;
-  if (unfinished.as !== as) return null;
-  if ((unfinished.template ?? templateOfKind(unfinished.kind, templates)?.id) !== template.id) return null;
+  if (!sameTemplateUnfinished(context, step, unfinished)) return null;
   if (distanceBetween(from, unfinished.site.door) <= RESUME_RANGE) return unfinished;
   // A 30-wide house puts a bot standing in it far from its door.
   const plan = unfinishedHousePlan(unfinished, templates);

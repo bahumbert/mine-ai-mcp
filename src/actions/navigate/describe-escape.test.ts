@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationResult } from "../../navigation/index.js";
-import { describeHeldDrop, describeRefusedDrop } from "./describe-escape.js";
+import { describeBesideLava, describeHeldDrop, describeRefusedDrop } from "./describe-escape.js";
 
 /** A held drop of `damage` at `health`, with the danger line `criticalHealth` and the request's sent number, if any. */
 function held(damage: number, health: number, criticalHealth: number, takeable: boolean, acceptedDamage?: number) {
@@ -26,6 +26,11 @@ test("a held drop whose damage equals the health is fatal, and says it will not 
   const line = describeHeldDrop(held(7, 7, 6, false));
   assert.match(line, /\(fatal: you have 7\); it will not be taken\. No block carried/u);
   assert.doesNotMatch(line, /accept_fall_damage/u);
+});
+
+test("the walk's lava line counts one step in the singular", () => {
+  assert.match(describeBesideLava({ steps: 1, damage: 19 }), /\(1 step\):/);
+  assert.match(describeBesideLava({ steps: 2, damage: 19 }), /\(2 steps\):/);
 });
 
 test("a held drop one short of the health is not fatal: it reaches the danger line instead", () => {

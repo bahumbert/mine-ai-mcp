@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeBesideLava } from "../../actions/navigate/describe-escape.js";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { lavaAt } from "../../test-support/lava-world.js";
 import { FakeNavigationBot, observation, onEvent, settle } from "../../test-support/navigation.js";
@@ -167,11 +166,6 @@ test("a goal that moves with every unpriced search costs one priced and one unpr
   });
   assert.equal(walked.outcome, "completed");
   assert.equal(walked.searches, 2 * (moves + 1));
-});
-
-test("the walk's lava line counts one step in the singular", () => {
-  assert.match(describeBesideLava({ steps: 1, damage: 19 }), /\(1 step\):/);
-  assert.match(describeBesideLava({ steps: 2, damage: 19 }), /\(2 steps\):/);
 });
 
 test("a priced search that runs out of time is answered by the unpriced one, whose route is still walked beside the lava", async () => {

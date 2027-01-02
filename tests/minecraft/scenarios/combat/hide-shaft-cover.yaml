@@ -3,7 +3,7 @@ name: hide-shaft-cover
 tags: [regression, reliability]
 description: "A hurt actor with 8 cobblestone and a NoAI bow skeleton 7 blocks east: both east cells are solid before the cell under the actor is dug, and the shell ends closed."
 
-# Red on the base (unverified until the red run): the cell under the actor turns to air before the east cells are solid (the dig came first).
+# Red on the base: 1 of 1 at each rate (2026-12-29, run scenes-red-20261229-040529: "the dig came first", the cell under the actor turns to air before the east cell is solid). Green with the fix: 3 of 3 at 20 and 3 of 3 at 10 ticks a second (2027-01-01, HEAD dbf5140ec, run scenes-green-hide-20270101-125601).
 world:
   type: flat
   time: midnight
@@ -43,7 +43,7 @@ params:
 goal:
   kind: all
   timeout: 400
-  # Same bound as refused-shaft-cap-a3 (2 x 1898 at 20 and 10 tps, rounded up to 20); the row is set by the master after the red run.
+  # Same bound as refused-shaft-cap-a3 (2 x 1898 at 20 and 10 tps, rounded up to 20).
   stillTicks: 3800
   goals:
     - { kind: completion, who: Actor }

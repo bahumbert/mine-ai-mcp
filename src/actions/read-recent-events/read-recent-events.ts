@@ -275,7 +275,7 @@ function formatHostileEncounter(event: Extract<BotEvent, { type: "hostile_encoun
     `- Explosions: ${event.payload.explosions}`,
     ...(event.payload.hide
       ? [
-          `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, walled in with ${event.payload.hide.walled} blocks` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
+          `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, placed ${event.payload.hide.walled} wall block${event.payload.hide.walled === 1 ? "" : "s"}` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
         ]
       : []),
     `- Bot ended at: ${event.payload.finalPosition.x.toFixed(1)}, ${event.payload.finalPosition.y.toFixed(1)}, ${event.payload.finalPosition.z.toFixed(1)}`,

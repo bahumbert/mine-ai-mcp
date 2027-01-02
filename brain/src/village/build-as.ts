@@ -44,14 +44,22 @@ export function leftAs(step: Extract<Step, { skill: "build" }>, unfinished: Unfi
 }
 
 /**
- * Whether a `build` step goes on with the unfinished house rather than another: a house, of its template, built as it was
- * (`resumable`, `build-house.ts`, which also asks how near the step is; a wall resumes none).
+ * Whether a `build` step goes on with the unfinished structure of its template, built as it was (`resumable`,
+ * `build-house.ts`, which also asks how near the step is; a wall resumes too, it is built through the same rule).
  */
-export function resumesUnfinished(context: Pick<SkillContext, "style" | "templates">, step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse): boolean {
-  if (step.structure !== "house" || unfinished.as !== step.as) return false;
+export function sameTemplateUnfinished(context: Pick<SkillContext, "style" | "templates">, step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse): boolean {
+  if (unfinished.as !== step.as) return false;
   const templates = context.templates ?? TEMPLATES;
   const template = step.template === undefined ? classicTemplate(context.style, step.size ?? "small", templates) : templateFor(step.template, templates);
   return template !== undefined && (unfinished.template ?? templateOfKind(unfinished.kind, templates)?.id) === template.id;
+}
+
+/**
+ * Whether a `build` step goes on with the unfinished house rather than another: a house, of its template, built as it was
+ * (`buildSite`, `danger-hold.ts`, which walks back to it only for a house).
+ */
+export function resumesUnfinished(context: Pick<SkillContext, "style" | "templates">, step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse): boolean {
+  return step.structure === "house" && sameTemplateUnfinished(context, step, unfinished);
 }
 
 /** How a build "as" ended: whether every part stands, and the dimension it stands in. */

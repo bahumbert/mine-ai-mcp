@@ -62,6 +62,9 @@ export const run: ScenarioRun = async (context): Promise<ClientCompletion> => {
   bot.on("entityDead", onGone);
   bot.on("physicsTick", onTick);
   bot._client.on("explosion", onExplosion);
+  let completion: ClientCompletion = { status: "failed", detail: "the run ended without a result" };
+  let cleared = false;
+  let failure: unknown;
   try {
     assert.equal(bot.health, 20, "the actor does not start at health 20");
     assert.ok(await acknowledgedCommand(context, [`summon creeper ${params.creeper.join(" ")} {PersistenceRequired:1b,Tags:["${tag}"]}`],
@@ -83,7 +86,9 @@ export const run: ScenarioRun = async (context): Promise<ClientCompletion> => {
       firstResponse: transitions.find((row) => row.response !== null) ?? null,
       transitions: transitions.slice(0, 30), death: deaths.deaths[0]?.cause ?? null });
     context.log?.(detail);
-    return { status: alive && settled ? "succeeded" : "failed", detail };
+    completion = { status: alive && settled ? "succeeded" : "failed", detail };
+  } catch (error) {
+    failure = error;
   } finally {
     unsubscribe();
     bot.off("entityGone", onGone);
@@ -91,7 +96,11 @@ export const run: ScenarioRun = async (context): Promise<ClientCompletion> => {
     bot.off("physicsTick", onTick);
     bot._client.off("explosion", onExplosion);
     deaths.dispose();
-    // The kill runs without the run's signal: an aborted run still removes its creeper.
-    await acknowledgedCommand({ ...context, signal: undefined }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`);
+    // The kill runs without the run's signal: an aborted run still removes its creeper. Its answer says whether one is left.
+    cleared = await acknowledgedCommand({ ...context, signal: undefined }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`);
   }
+  // A left creeper fails the scene by name, also when the run threw (the throw is then in the detail).
+  if (!cleared) return { status: "failed", detail: `creeper left behind: kill @e[tag=${tag}] was not confirmed${failure === undefined ? "" : `; the run threw: ${String(failure)}`}` };
+  if (failure !== undefined) throw failure;
+  return completion;
 };

@@ -28,6 +28,6 @@ params:
 goal:
   kind: all
   timeout: 90
-  stillTicks: 1240
+  stillTicks: 1520 # no goal progress until the completion, at most 760 ticks (summon answer 40, creeper wait 40, observeTicks 600, last answer 40, the cleanup kill's answer 40); 1520 is twice that worst span (S1; the longest seen span, 360, doubled would be 720, below the worst span); Mine Labs' default of 520 is below both
   goals:
     - { kind: completion, who: Actor }

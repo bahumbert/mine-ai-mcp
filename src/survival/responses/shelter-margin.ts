@@ -1,5 +1,6 @@
 // The margin pass: the open cells beside a built shell, filled after it stands.
 import type { Vec3 } from "vec3";
+import { monotonicNow } from "../../utils/index.js";
 import { occupiedCell } from "../../world/placement.js";
 import { findPlacementSupport } from "../../world/index.js";
 import { isInFire, isInLava } from "../perception/body.js";
@@ -26,6 +27,7 @@ function marginPassStop(build: ShelterBuild, feet: Vec3): string | null {
   if (bot.health <= 0) return "stopped: dead";
   if (isInFire(bot)) return "stopped: fire";
   if (isInLava(bot)) return "stopped: lava";
+  if (monotonicNow() >= build.constructionDeadline) return "stopped: construction deadline passed";
   if (constructionChanged(build, feet)) return "stopped: construction changed";
   if (shelterBlocks(build) <= WALL_IN_BLOCKS) return "reserve";
   if (!options.threatContext.policy.terrain.place) return "stopped: placement prohibited by policy";

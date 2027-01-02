@@ -3,7 +3,7 @@ name: hide-shaft-open-side
 tags: [regression, reliability]
 description: "A hurt actor with 8 cobblestone, a NoAI bow skeleton 7 blocks east, and one air cell beside the pit's last cell: that cell ends solid and the shell ends closed."
 
-# Red on the base (unverified until the red run): the air cell (-1,-63,0) stays air when the hide ends (still open).
+# Red on the base: not seen (its one attempt, 2026-12-29, run scenes-red-20261229-040529, ended with no result when the server was cut). Green with the fix: 3 of 3 at 20 and 3 of 3 at 10 ticks a second (2027-01-01, HEAD dbf5140ec, run scenes-green-hide-20270101-125601): the air cell (-1,-63,0) stays air when the hide ends (still open).
 world:
   type: flat
   time: midnight
@@ -44,7 +44,7 @@ params:
 goal:
   kind: all
   timeout: 400
-  # Same bound as refused-shaft-cap-a3 (2 x 1898 at 20 and 10 tps, rounded up to 20); the row is set by the master after the red run.
+  # Same bound as refused-shaft-cap-a3 (2 x 1898 at 20 and 10 tps, rounded up to 20).
   stillTicks: 3800
   goals:
     - { kind: completion, who: Actor }

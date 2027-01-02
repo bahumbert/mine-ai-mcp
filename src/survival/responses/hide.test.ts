@@ -1118,7 +1118,7 @@ for (const ticksPerSecond of [20, 10]) test(`a hide whose deadline passed before
   const result = await clock.settle(hide(bot, new Set(), 0), HIDE_LIMIT_MS);
   assert.equal(result.kind, "recovered", result.error ?? "");
   assert.equal(result.margin.placed, 0);
-  assert.deepEqual(result.margin.skipped.map(({ reason }) => reason), Array(16).fill("stopped: construction changed"));
+  assert.deepEqual(result.margin.skipped.map(({ reason }) => reason), Array(16).fill("stopped: construction deadline passed"));
   // The result goes into the survival receipt, whose facts schema refuses a class instance (the hostile tests read it back through `src/test-support/hostile-fixtures.ts`).
   assert.equal(Object.getPrototypeOf(result.margin.skipped[0]!.cell), Object.prototype);
   assert.equal(blockPlacements(server).length, 0);

@@ -43,7 +43,8 @@ import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { START_READ_TRIES, untilBodyAnswers, type StartReader, type StartReadHost } from "./agent/start-reads.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { handoffStep } from "./agent/handoff-step.ts"; import { pushAbove, pushHandoff,putBelow, shelterStepOver, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { handoffStep } from "./agent/handoff-step.ts";
+import { pushAbove, pushHandoff, putBelow, runStepOver, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { reservedKinds, writeHomeHung } from "./agent/reserved-kinds.ts";
 import { StepRunner } from "./agent/step-runner.ts";
@@ -446,9 +447,8 @@ export class Agent {
     if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", line !== undefined);
     work.taken += 1;
     if (decision.kind === "trade") return fetchTradeStep(this.tradeHost, work, decision);
-    // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
-    const farmsBefore = [...this.memory.farms];
-    const run = await this.runner.runChosenStep(work, decision, snapshot); shelterStepOver(this.stack, work, run.result); // a trade's hand-off that waited for a shelter
+    const farmsBefore = [...this.memory.farms]; // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
+    const run = await runStepOver(this.stack, work, () => this.runner.runChosenStep(work, decision, snapshot));
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
     const verdict = record === null ? null : loopVerdict(work, record, decision.step.skill, persona.settings);
