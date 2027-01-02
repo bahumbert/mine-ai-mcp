@@ -36,6 +36,30 @@ params:
     - { at: [32, -60, 0], sky: 0, block: 0 }
     - { at: [-3, -60, 0], sky: 15, block: 0 }
     - { at: [30, -60, 29], sky: 15, block: 0 }
+    # The whole open way, chunk by chunk: light reaches the client later than the blocks, and a cell that still reads sky 0 is priced as covered
+    # (2027-01-02, 10 ticks a second, one cell waited for: 8 of 12 walks took the tunnel, the open way cost more than 560; all waited for: 0 of 5, then 0 of 7).
+    - { at: [-3, -60, 1], sky: 15, block: 0 }
+    - { at: [-3, -60, 8], sky: 15, block: 0 }
+    - { at: [-3, -60, 15], sky: 15, block: 0 }
+    - { at: [-3, -60, 16], sky: 15, block: 0 }
+    - { at: [-3, -60, 24], sky: 15, block: 0 }
+    - { at: [-3, -60, 29], sky: 15, block: 0 }
+    - { at: [0, -60, 29], sky: 15, block: 0 }
+    - { at: [1, -60, 29], sky: 15, block: 0 }
+    - { at: [15, -60, 29], sky: 15, block: 0 }
+    - { at: [16, -60, 29], sky: 15, block: 0 }
+    - { at: [31, -60, 29], sky: 15, block: 0 }
+    - { at: [32, -60, 29], sky: 15, block: 0 }
+    - { at: [47, -60, 29], sky: 15, block: 0 }
+    - { at: [48, -60, 29], sky: 15, block: 0 }
+    - { at: [63, -60, 29], sky: 15, block: 0 }
+    - { at: [64, -60, 29], sky: 15, block: 0 }
+    - { at: [66, -60, 29], sky: 15, block: 0 }
+    - { at: [66, -60, 24], sky: 15, block: 0 }
+    - { at: [66, -60, 16], sky: 15, block: 0 }
+    - { at: [66, -60, 15], sky: 15, block: 0 }
+    - { at: [66, -60, 8], sky: 15, block: 0 }
+    - { at: [66, -60, 0], sky: 15, block: 0 }
   darkRun: { from: [0, -60, 0], to: [63, -60, 0], atLeast: 30, rule: day }
   ways:
     tunnel:
