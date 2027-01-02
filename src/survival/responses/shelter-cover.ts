@@ -1,4 +1,4 @@
-// The cover toward the shooters (D1 of spec 2026-12-28-fix-hide-danger-recover-a1): before the shaft is dug, the side of
+// The cover toward the shooters (D1 of spec 2026-12-28-fix-hide-danger-recover-a1): before the shaft is dug,
 // the side that faces a visible shooter gets its blocks at feet and head height. The pit then has walls on that side, and
 // the ring of the shelter stays a shaft (`ringWalled` in `shelter-build.ts` does not count these blocks).
 import type { Bot } from "mineflayer";

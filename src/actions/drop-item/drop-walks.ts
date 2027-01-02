@@ -24,8 +24,9 @@ import {
   RECIPIENT_WAIT_MS,
   type StillStanding,
   standingFeet,
+  refusalFeet,
   trackRecipientMoves,
-  unjudgedFeet,
+  walkFeet,
   waterSurfaceOver,
 } from "./recipient-still.js";
 
@@ -65,12 +66,11 @@ function feetCellCentre(bot: Bot): { x: number; z: number } {
  * standing close is crowded (`recipientCrowded`); any other still recipient is a route that found no way
  * (`playerUnreachable`). A walk the clock cut (`cut`) has not shown that no way exists, so it says nothing is between.
  */
-function stillRecipientOutcome(bot: Bot, name: string, reason: string, cut = false): string {
+function stillRecipientOutcome(bot: Bot, name: string, standing: StillStanding, reason: string, cut = false): string {
   const entity = bot.players[name]?.entity;
   if (!entity) return dropItemOutcomes.playerLeft(name);
   const giver = bot.entity.position;
-  // Over water the height is judged at the giver's own (`unjudgedFeet`: no wait has read the bob's bottom here), never at the peak.
-  const feet = unjudgedFeet(bot, entity.position, { feetY: null });
+  const feet = refusalFeet(bot, entity.position, standing);
   if (heightBlocksStance(giver, feet)) {
     return dropItemOutcomes.recipientOutOfReach(name, heightBetweenText(giver, feet), feet.y > giver.y);
   }
@@ -131,10 +131,10 @@ function tossSides(bot: Bot, name: string): StanceCondition {
 }
 
 /** The outcome of a walk the deadline or the time left cut: a recipient who moved is one to chase again later, no failure counted. */
-function walkCutOutcome(bot: Bot, name: string, recipientMoved: boolean, dependencies: DropItemDependencies): string {
-  if (recipientMoved) return recipientMovingOutcome(name, dependencies);
+function walkCutOutcome(bot: Bot, name: string, approach: Approach, dependencies: DropItemDependencies): string {
+  if (approach.recipientMoves.moved) return recipientMovingOutcome(name, dependencies);
   const seconds = Math.round((dependencies.recipientWaitMs ?? RECIPIENT_WAIT_MS) / 1000);
-  return stillRecipientOutcome(bot, name, `no cell beside them was reached within ${seconds} s`, true);
+  return stillRecipientOutcome(bot, name, approach.standing, `no cell beside them was reached within ${seconds} s`, true);
 }
 
 /** Walk to a stance beside the recipient with a route that ends at `deadline`; a route that stops short of one is unreachable. */
@@ -142,20 +142,19 @@ async function walkUpToPlayer(
   bot: Bot,
   name: string,
   entity: Entity,
-  deadline: AbortSignal,
-  recipientMoves: { readonly moved: boolean },
+  approach: Approach,
   dependencies: DropItemDependencies,
   context: ActionContext,
 ): Promise<void> {
+  const { deadline, recipientMoves, standing } = approach;
   // With someone in reach of a toss from every side, a search would only run to the deadline.
   const others = otherPlayers(bot, name);
   const surfaceY = waterSurfaceOver(bot, entity.position);
   if (!anyClearSpot(entity.position, others, surfaceY)) throw new DropItemActionError(crowdedOutcome(bot, name, entity));
   // Beside them already and clear of the others, only something solid is between: that walk follows the toss, and goes
   // round or through a door, never through a wall, which the walk up may dig as any walk does.
-  const goesRound =
-    inHandOverStance(bot.entity.position, entity.position) &&
-    planToss(bot.entity.position, entity.position, others, surfaceY) !== null;
+  const feet = walkFeet(bot, entity.position, standing);
+  const goesRound = inHandOverStance(bot.entity.position, feet) && planToss(bot.entity.position, feet, others, surfaceY) !== null;
   const route = await dependencies
     .navigate({
       movements: dependencies.createMovements(bot, goesRound ? { allowDigging: false, scaffolding: false } : undefined),
@@ -165,7 +164,7 @@ async function walkUpToPlayer(
     .catch((cause: unknown) => {
       refuseSpectator(bot, name);
       // A chase the deadline cut is a recipient who kept moving, or one on a floor no route reaches; a cancel stays what the caller aborted with.
-      if (deadline.aborted && !context.signal?.aborted) throw new DropItemActionError(walkCutOutcome(bot, name, recipientMoves.moved, dependencies));
+      if (deadline.aborted && !context.signal?.aborted) throw new DropItemActionError(walkCutOutcome(bot, name, approach, dependencies));
       const reason = cause instanceof Error ? cause.message : String(cause);
       throw new DropItemActionError(dropItemOutcomes.playerUnreachable(name, reason), { cause });
     });
@@ -175,9 +174,11 @@ async function walkUpToPlayer(
   const arrived = bot.players[name]?.entity;
   if (!arrived) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
   // A route that completed with the recipient stepping away just then is a recipient on the move: the wait finds them away.
-  if (route.status !== "completed" && !canTossFrom(bot, name, bot.entity.position, arrived.position)) {
+  if (route.status !== "completed" && !canTossFrom(bot, name, bot.entity.position, walkFeet(bot, arrived.position, standing))) {
     const reason = describeNavigation(route);
-    throw new DropItemActionError(recipientMoves.moved ? dropItemOutcomes.playerUnreachable(name, reason) : stillRecipientOutcome(bot, name, reason));
+    throw new DropItemActionError(
+      recipientMoves.moved ? dropItemOutcomes.playerUnreachable(name, reason) : stillRecipientOutcome(bot, name, standing, reason),
+    );
   }
 }
 
@@ -195,10 +196,10 @@ const STUCK_WALKS_MAX = 2;
 function walkGotNowhere(bot: Bot, name: string, from: Vec3, recipientMoved: boolean, standing: StillStanding): boolean {
   const recipient = bot.players[name]?.entity;
   if (!recipient || recipientMoved || bot.entity.position.distanceTo(from) > RECIPIENT_STILL_EPSILON) return false;
-  return !canTossFrom(bot, name, bot.entity.position, unjudgedFeet(bot, recipient.position, standing));
+  return !canTossFrom(bot, name, bot.entity.position, walkFeet(bot, recipient.position, standing));
 }
 
-/** What the walks up of one hand-over share: the bound's signal, the recipient's moves, the walks in a row that got nowhere, and the last still stance. */
+/** What the walks up of one hand-over share: the bound's signal, the recipient's moves, the walks in a row that got nowhere, and the height the last wait read. */
 interface Approach {
   readonly deadline: AbortSignal;
   readonly recipientMoves: { readonly moved: boolean };
@@ -215,11 +216,13 @@ async function walkIfNoToss(
   dependencies: DropItemDependencies,
   context: ActionContext,
 ): Promise<void> {
-  if (canTossFrom(bot, name, bot.entity.position, unjudgedFeet(bot, entity.position, approach.standing))) return;
+  if (canTossFrom(bot, name, bot.entity.position, walkFeet(bot, entity.position, approach.standing))) return;
   const from = bot.entity.position.clone();
-  await walkUpToPlayer(bot, name, entity, approach.deadline, approach.recipientMoves, dependencies, context);
+  await walkUpToPlayer(bot, name, entity, approach, dependencies, context);
   approach.stuckWalks = walkGotNowhere(bot, name, from, approach.recipientMoves.moved, approach.standing) ? approach.stuckWalks + 1 : 0;
-  if (approach.stuckWalks === STUCK_WALKS_MAX) throw new DropItemActionError(stillRecipientOutcome(bot, name, "no cell beside them was better than this one"));
+  if (approach.stuckWalks === STUCK_WALKS_MAX) {
+    throw new DropItemActionError(stillRecipientOutcome(bot, name, approach.standing, "no cell beside them was better than this one"));
+  }
 }
 
 /** What the toss at a recipient leaves with: the recipient as seen, and where the item is expected to rest. */
@@ -288,7 +291,7 @@ async function faceRecipientWithinReach(
     for (;;) {
       const entity = bot.players[name]?.entity;
       if (!entity) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
-      if (timeLeft() <= 0) throw new DropItemActionError(walkCutOutcome(bot, name, recipientMoves.moved, dependencies));
+      if (timeLeft() <= 0) throw new DropItemActionError(walkCutOutcome(bot, name, approach, dependencies));
       await walkIfNoToss(bot, name, entity, approach, dependencies, context);
       const outcome = await awaitStill(bot, name, {
         range: HANDOVER_RANGE,

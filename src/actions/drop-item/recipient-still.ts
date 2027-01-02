@@ -21,13 +21,16 @@ export interface StillWait {
   readonly epsilon: number;
   readonly maxWallMs: number;
   readonly signal?: AbortSignal;
-  /** Set by each wait: null, or when it ends `still` over water, the feet height the stance was judged at (the window's lowest). */
+  /** Written by each wait: the feet heights it read over water at the end of its window (`StillStanding`), else null. */
   readonly standing?: StillStanding;
 }
 
-/** Where a still recipient stands: its feet height, null until a wait has ended still. */
+/** Where a recipient over water stands: the window's lowest feet height, as the last wait read it. */
 export interface StillStanding {
+  /** Of a wait that ended `still`; null until one has. */
   feetY: number | null;
+  /** Of a wait that ended `away` because that height is out of the stance: the walk up goes there (review 2027-01-02). */
+  awayFeetY?: number | null;
 }
 
 /**
@@ -56,11 +59,15 @@ const WATER_SURFACE_HEIGHT = 8 / 9;
  */
 export function waterSurfaceOver(bot: Bot, position: { readonly x: number; readonly y: number; readonly z: number }): number | null {
   const at = new Vec3(position.x, position.y, position.z);
-  if (!overWater(bot, at)) return null;
-  const feet = at.floored();
-  let top = isWaterCell(bot, feet) ? feet : feet.offset(0, -1, 0);
-  while (isWaterCell(bot, top.offset(0, 1, 0))) top = top.offset(0, 1, 0);
-  return top.y + WATER_SURFACE_HEIGHT;
+  return overWater(bot, at) ? waterColumnEnd(bot, at, 1).y + WATER_SURFACE_HEIGHT : null;
+}
+
+/** The last water cell up (`step` 1) or down (-1) the column from the feet cell of a position over water, or the cell below it. */
+function waterColumnEnd(bot: Bot, position: Vec3, step: 1 | -1): Vec3 {
+  const feet = position.floored();
+  let end = isWaterCell(bot, feet) ? feet : feet.offset(0, -1, 0);
+  while (isWaterCell(bot, end.offset(0, step, 0))) end = end.offset(0, step, 0);
+  return end;
 }
 
 /** The recipient's position at a standing feet height (`feetY`, null: where it is): the stance is judged there, not at the bob's peak. */
@@ -76,12 +83,34 @@ export function standingFeet(bot: Bot, position: Vec3, standing: StillStanding):
   return overWater(bot, position) ? atStandingHeight(position, standing.feetY) : position;
 }
 
+/** The height a wait has read for a recipient over water, out of the stance or in it; null with none read. */
+function readFeetY(standing: StillStanding): number | null {
+  return standing.feetY ?? standing.awayFeetY ?? null;
+}
+
 /**
- * The feet a walk up judges before any still wait has read a standing height: over water the bob's height is the wait's to
- * judge, so only the plane counts, at the giver's own height (a recipient at the peak is not walked away from). Otherwise `standingFeet`.
+ * The feet a walk up judges: over water, the height a wait read. Before any has, the bob's height is the wait's to judge, so
+ * only the plane counts, at the giver's own height (a recipient at the peak is not walked away from).
  */
-export function unjudgedFeet(bot: Bot, position: Vec3, standing: StillStanding): Vec3 {
-  return overWater(bot, position) && standing.feetY === null ? atStandingHeight(position, bot.entity.position.y) : standingFeet(bot, position, standing);
+export function walkFeet(bot: Bot, position: Vec3, standing: StillStanding): Vec3 {
+  return overWater(bot, position) ? atStandingHeight(position, readFeetY(standing) ?? bot.entity.position.y) : position;
+}
+
+/** Feet farther above the giver's than this are no peak of a bob: the widest in the tests is 1.9, none measured on a server. */
+const BOB_RISE_MAX = 2;
+
+/**
+ * The feet a refusal names: over water, the height a wait read. With none read, the height nearest the giver's that a
+ * floating recipient can come down to: their own when below the giver or more than a bob above, never under the water's
+ * bottom.
+ */
+export function refusalFeet(bot: Bot, position: Vec3, standing: StillStanding): Vec3 {
+  if (!overWater(bot, position)) return position;
+  const read = readFeetY(standing);
+  if (read !== null) return atStandingHeight(position, read);
+  if (position.y - bot.entity.position.y > BOB_RISE_MAX) return position;
+  const lowest = Math.max(waterColumnEnd(bot, position, -1).y, Math.min(position.y, bot.entity.position.y));
+  return atStandingHeight(position, lowest);
 }
 
 /** How far the recipient moved from `from` to `to`: across the plane alone over water, where a bob is no move; in 3-D on land. */
@@ -102,8 +131,8 @@ export function awaitStillRecipient(bot: Bot, name: string, wait: StillWait): Pr
   const { signal } = wait;
   if (signal?.aborted) return Promise.reject(signal.reason);
   return new Promise<StillOutcome>((resolve, reject) => {
-    // Written again by this wait: a wait that does not end still leaves no standing height behind.
-    if (wait.standing) wait.standing.feetY = null;
+    // Written again by this wait: one that reads no height leaves none behind.
+    if (wait.standing) Object.assign(wait.standing, { feetY: null, awayFeetY: null });
     let window: { readonly position: Vec3; readonly age: number; ticks: number; lowestY: number } | null = null;
     const finish = (settle: () => void) => {
       clearTimeout(timer);
@@ -131,7 +160,10 @@ export function awaitStillRecipient(bot: Bot, name: string, wait: StillWait): Pr
       window.lowestY = Math.min(window.lowestY, entity.position.y);
       if (++window.ticks >= wait.stillTicks && age - window.age >= wait.stillTicks) {
         const feetY = over ? window.lowestY : null;
-        if (!inReachOf(atStandingHeight(entity.position, feetY))) return finish(() => resolve("away"));
+        if (!inReachOf(atStandingHeight(entity.position, feetY))) {
+          if (wait.standing) wait.standing.awayFeetY = feetY;
+          return finish(() => resolve("away"));
+        }
         if (wait.standing) wait.standing.feetY = feetY;
         finish(() => resolve("still"));
       }
