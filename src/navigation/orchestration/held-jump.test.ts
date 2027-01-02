@@ -484,9 +484,12 @@ for (const rate of [20, 10]) {
     const first = await heldWalk(f, scene.goal, { hurtingDrop: { consent: consentFor(10) } });
     assert.equal(searchCount(first.events), 5);
     assert.match(stoppedResult(first.result).reason, /\. One jump over a fall of \d+ blocks \(landing 3 69 0\) was not taken \(about 12 health if missed\); to go by it, go_to 3 69 0$/u);
+    // The same landing as evidence, for the caller that counts its failures.
+    assert.deepEqual(stoppedResult(first.result).heldDrop?.goByLanding, { x: 3, y: 69, z: 0 });
     // A number below the drop's own: the drop was never tried, so its number is the one next step, not the landing.
     const short = await heldWalk(f, scene.goal, { hurtingDrop: { consent: consentFor(9) } });
     assert.match(stoppedResult(short.result).reason, /was not taken \(about 12 health if missed\)$/u);
+    assert.equal(stoppedResult(short.result).heldDrop?.goByLanding, undefined);
     // The next action: the walk to the landing names the drop, the drop tried names the jump, and its number takes it.
     const landing = { x: 3, y: 69, z: 0 };
     const drop = await heldWalk(f, landing, { hurtingDrop: {} });

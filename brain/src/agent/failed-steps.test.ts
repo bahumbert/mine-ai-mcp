@@ -749,17 +749,3 @@ test("a success takes the deaths back, and a held walk's failure that counts alo
   failed.succeeded(DROP_KEY);
   assert.equal(entryOf(failed), undefined);
 });
-
-// A jump past one search is walked to as told, then the far step is sent again: its failure from another spot counts alone.
-const FAR_KEY = stepKey({ skill: "go_to", x: 60, y: 64, z: 0 });
-const failedFar = (failed: FailedSteps, x: number) => failed.remember(objective, "go_to", FAR_KEY, "no path", null, { x, y: 64, z: 0 }, { inWindow: null });
-const farCount = (failed: FailedSteps) => failed.earlier(day).find(({ key }) => key === FAR_KEY)?.count;
-
-test("the same failure from one spot, the cell of the last one, is still counted",() => {
-  const failed = new FailedSteps();
-  failed.countFromElsewhereAlone(FAR_KEY);
-  failedFar(failed, 3.2);
-  failed.countFromElsewhereAlone(FAR_KEY);
-  failedFar(failed, 3.8);
-  assert.equal(farCount(failed), 2);
-});

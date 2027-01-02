@@ -27,6 +27,8 @@ interface Failure { readonly at: number; readonly inWindow: boolean | null; read
 interface KeptStep {
   readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number;
   readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null; readonly nightRule: boolean;
+  /** The landings the step's failures said to walk to first, each once. */
+  readonly landings: readonly Position[];
 }
 
 /** What one failure tells of its step. */
@@ -49,10 +51,9 @@ function namesPlace(key: string): boolean {
   return args.home === true || PLACE_FIELDS.some((field) => args[field] !== undefined);
 }
 
-/** Whether both places are known and lie in different block cells. */
-function inOtherCell(a: Position | null | undefined, b: Position | null): boolean {
-  if (!a || !b) return false;
-  return Math.floor(a.x) !== Math.floor(b.x) || Math.floor(a.y) !== Math.floor(b.y) || Math.floor(a.z) !== Math.floor(b.z);
+/** Whether `named` is none of the landings already `told`. */
+function newLanding(named: Position, told: readonly Position[]): boolean {
+  return !told.some(({ x, y, z }) => x === named.x && y === named.y && z === named.z);
 }
 
 /** Whether the bag holds an item name none of the tries that ended in `deaths` began with. */
@@ -203,9 +204,9 @@ export class FailedSteps {
   private heldDrop: (HeldDropRecord & { readonly at: number }) | null = null;
   /**
    * The step whose next failure counts alone, so the guard lets it be sent once more: its drop record was just held or kept,
-   * or (`ifElsewhere`) it was told to walk somewhere first and fails from another spot than last time.
+   * or (`landing`) it was told to walk there first, and no failure of it named that landing before.
    */
-  private countsAlone: { readonly key: string; readonly ifElsewhere?: true } | null = null;
+  private countsAlone: { readonly key: string; readonly landing?: Position } | null = null;
 
   /** Keeps what a held walk told, in place of any earlier drop; the failure that told it counts as the step's only one. */
   holdDrop(record: HeldDropRecord): void {
@@ -214,11 +215,12 @@ export class FailedSteps {
   }
 
   /**
-   * The failure of `key` now being told asks for a walk elsewhere first, then the same step (a jump past one search): it
-   * counts alone when the bot stands in another cell than at the step's last failure. Sent again from one spot, it counts.
+   * The failure of `key` now being told asks for a walk to `landing` first, then the same step (a jump past one search, or
+   * past a drop that led nowhere): it counts alone when no failure of the step named that landing before. A landing named
+   * again is counted, also after another one in between.
    */
-  countFromElsewhereAlone(key: string): void {
-    this.countsAlone = { key, ifElsewhere: true };
+  countNewLandingAlone(key: string, landing: Position): void {
+    this.countsAlone = { key, landing };
   }
 
   /**
@@ -414,12 +416,14 @@ export class FailedSteps {
     const previous = this.failedSteps.find((failure) => failure.key === key);
     const leave = this.countsAlone?.key === key ? this.countsAlone : null;
     if (leave !== null) this.countsAlone = null;
-    const alone = leave !== null && (leave.ifElsewhere !== true || inOtherCell(previous?.position, told.position));
+    const named = previous?.landings ?? [];
+    const added = leave?.landing !== undefined && newLanding(leave.landing, named) ? leave.landing : null;
+    const alone = leave !== null && (leave.landing === undefined || added !== null);
     const before = (previous?.failures ?? []).filter((failure) => recent(failure.at, now)
       && (failure.death !== undefined || (!alone && (failure.inWindow === null || inWindow === null || failure.inWindow === inWindow))));
     // A death's text does not replace the reason of a failure still counted beside it.
     const detail = death !== undefined && previous !== undefined && before.some((failure) => failure.death === undefined) ? previous.detail : told.detail;
-    const latest: KeptStep = { ...told, detail, at: now, failures: [...before, { at: now, inWindow, ...(death !== undefined && { death }) }], nightRule: window.nightRule === true };
+    const latest: KeptStep = { ...told, detail, at: now, failures: [...before, { at: now, inWindow, ...(death !== undefined && { death }) }], nightRule: window.nightRule === true, landings: added === null ? named : [...named, added] };
     const others = this.failedSteps.filter((failure) => failure.key !== key && recent(failure.at, now));
     this.failedSteps.splice(0, this.failedSteps.length, ...trimmed([...others, latest], now));
     return latest;

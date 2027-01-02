@@ -9,7 +9,7 @@ import type { HurtingDropSnapshot, MovementPolicy } from "../movements/policy.js
 import { navigationFeet } from "../world/block-geometry.js";
 import { blockKey, type BlockPosition, type NavigationObservation } from "../world/world.js";
 import type { NavigationRequest } from "./navigator.js";
-import { isHeld, type NavigationCalculationFailure } from "./process-events.js";
+import { isHeld, jumpLeftBy, type NavigationCalculationFailure } from "./process-events.js";
 
 /**
  * One `navigate` call's leave to take one drop or jump that costs at most `damage`; spent at a drop's first confirmed
@@ -45,6 +45,8 @@ export interface HeldDrop {
   readonly orLava?: true;
   /** The goal lies past one search's reach, so the request that sends a number cannot take this jump: go to `landing` first. */
   readonly goFirst?: true;
+  /** A certain drop that was tried and led nowhere: the landing of the jump left, to walk to first to go by it. */
+  readonly goByLanding?: BlockPosition;
 }
 
 type DropRequest = Pick<NavigationRequest, "policy" | "escape" | "hurtingDrop" | "hurtingDropRetry">;
@@ -233,7 +235,9 @@ export class HurtingDrops {
    */
   #markLedNowhere(failure: NavigationCalculationFailure): NavigationCalculationFailure {
     if (!this.#consentedDropFailed || failure.kind !== "no_path" || !failure.heldDrop) return failure;
-    return failure.heldDrop.damage <= (this.#consent()?.damage ?? 0) ? { ...failure, dropLedNowhere: true } : failure;
+    if (failure.heldDrop.damage > (this.#consent()?.damage ?? 0)) return failure;
+    const left = jumpLeftBy(failure);
+    return { ...failure, dropLedNowhere: true, heldDrop: { ...failure.heldDrop, ...(left && { goByLanding: left.landing }) } };
   }
 
   /**

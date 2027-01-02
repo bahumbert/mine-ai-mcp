@@ -441,7 +441,45 @@ test("a go_to whose walk took the risk jump and whose next walk is held on a jum
 const FAR = stepSchema.parse({ skill: "go_to", x: 60, y: 64, z: 0 });
 const refused = (runtime: FakeRuntime, failed: FailedSteps) => failed.earlier(runtime.snapshot).some((f) => f.key === stepKey(FAR) && f.count >= MAX_STEP_FAILURES && !f.changed);
 
-test("two near pits on the way to a far goal: after each told jump the far go_to may be sent again, and is refused when sent again from one spot", async () => {
+for (const { name, landings, expected } of [
+  { name: "one landing each time", landings: [0, 0, 0], expected: [false, true, true] },
+  { name: "two landings in turn", landings: [0, 1, 0], expected: [false, false, true] },
+] as const) test(`a far go_to that names ${name} is refused, though the bot stands in another cell each time`, async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const seen: boolean[] = [];
+  for (const [i, x] of [0.9, 1.1, 2.1].entries()) {
+    runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } };
+    runtime.failNext.navigate = held({ risk: { kind: "fall", landing: { x: 4, y: 64, z: landings[i]! }, held: true, goFirst: true } }, { x, y: 64, z: 0 });
+    await go(runtime, failed, FAR);
+    seen.push(refused(runtime, failed));
+  }
+  assert.deepEqual(seen, expected);
+});
+
+test("a drop that led nowhere: the go_to may be sent again after the told walk to its landing, and is refused when the same landing is named again", async () => {
+  const runtime = new FakeRuntime();
+  const failed = new FailedSteps();
+  const drop = { blocks: 13, damage: 10 };
+  const ledNowhere = { ...drop, goByLanding: { x: 3, y: 69, z: 0 } };
+  const goTo = async (over: Record<string, unknown>) => {
+    runtime.failNext.navigate = held(over);
+    await go(runtime, failed);
+    return countOf(runtime, failed);
+  };
+  // Told the drop, sent, and it led nowhere: the step is told where to go, so its next failure is not the second.
+  assert.equal(await goTo(drop), 1);
+  assert.equal(await goTo(ledNowhere), 1);
+  // The told walk to that landing is its own step: its failures are not the go_to's.
+  runtime.failNext.navigate = held(drop);
+  await go(runtime, failed, stepSchema.parse({ skill: "go_to", x: 3, y: 69, z: 0 }));
+  assert.equal(countOf(runtime, failed), 1);
+  // Sent again: the same drop, then the same landing.
+  assert.equal(await goTo(drop), 1);
+  assert.equal(await goTo(ledNowhere), MAX_STEP_FAILURES);
+});
+
+test("two near pits on the way to a far goal: after each told jump the far go_to may be sent again, and is refused when told the same landing again", async () => {
   const runtime = new FakeRuntime();
   const failed = new FailedSteps();
   const at = (x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; return { x, y: 64, z: 0 }; };
@@ -451,7 +489,7 @@ test("two near pits on the way to a far goal: after each told jump the far go_to
     await go(runtime, failed, FAR);
     assert.equal(refused(runtime, failed), false, `after the jump to ${landing}`);
   }
-  // The same far go_to again from where it last failed: refused.
+  // The same far go_to again, told the same landing: refused.
   runtime.failNext.navigate = jumpAt(7, 3);
   await go(runtime, failed, FAR);
   assert.equal(refused(runtime, failed), true);

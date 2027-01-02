@@ -1,6 +1,7 @@
 // The drop below a held go_to walk (plan 2026-12-27-fix-stuck-bots Task 5): what the failed step is told, the damage the
 // same go_to sends to take it, and when what was told is kept or spent (`FailedSteps`).
 import { z } from "zod";
+import { navigationEvidenceSchema } from "#src/actions/navigate/contract.js";
 import { jumpWords } from "../../../src/navigation/index.ts";
 import { HELD_STAY_BLOCKS, type FailedSteps, type WalkTo } from "../agent/failed-steps.ts";
 import type { ActOutcome } from "../body.ts";
@@ -10,6 +11,8 @@ import { distanceBetween } from "./positions.ts";
 import { bodyTaken } from "./step-outcome.ts";
 
 const pointSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
+/** The runtime's own kinds of risk. */
+const riskKindSchema = navigationEvidenceSchema.shape.heldDrop.unwrap().shape.risk.unwrap().shape.kind;
 /** A held walk's evidence (`navigationEvidenceSchema.heldDrop`, src/actions/navigate/contract.ts); loose, as the other evidence reads here. */
 const heldSchema = z.object({
   navigation: z.object({
@@ -24,7 +27,9 @@ const heldSchema = z.object({
       // A move over a fall or beside lava that is the only way on (navigationEvidenceSchema.heldDrop.risk): `held` when the
       // walk could not leave where it stood, `stepDown` for one that is no jump, `orLava` for a fall whose miss can end in
       // lava, `goFirst` for one past one search.
-      risk: z.object({ kind: z.string(), landing: pointSchema, held: z.literal(true).optional(), stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
+      risk: z.object({ kind: riskKindSchema,landing: pointSchema, held: z.literal(true).optional(), stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
+      // The drop tried led nowhere: the landing of the jump left, to walk to first.
+      goByLanding: pointSchema.optional(),
     }),
     end: pointSchema,
     endDimension: z.string(),
@@ -36,7 +41,7 @@ const riskTakenSchema = z.object({ navigation: z.object({ tookRisk: z.literal(tr
 type HeldDrop = z.output<typeof heldSchema>["navigation"]["heldDrop"];
 
 /** The drop memory of the failed steps. */
-export type DropMemory = Pick<FailedSteps, "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop" | "countFromElsewhereAlone">;
+export type DropMemory = Pick<FailedSteps, "holdDrop" | "takeDrop" | "keepDrop" | "spendDrop" | "countNewLandingAlone">;
 
 /** The lead of a walk that could not leave where it stood. */
 const HELD_HERE = "You are held here: ";
@@ -50,8 +55,7 @@ export const stepErrorCode = (detail: string): string | null =>
 
 /** The lead of a jump or step that is the only way on: what it is, what a miss costs, and the next step. */
 function riskLead(risk: NonNullable<HeldDrop["risk"]>, blocks: number, numbers: string, untaken: boolean, carried: string): string {
-  // The kind is one of `jumpWords`' two by the runtime's contract (`navigationEvidenceSchema.heldDrop.risk.kind`).
-  const jump = `a ${jumpWords(risk.kind as Parameters<typeof jumpWords>[0], blocks, risk)} (${numbers})`;
+  const jump = `a ${jumpWords(risk.kind, blocks, risk)} (${numbers})`;
   const opening = (words: string) => (risk.held ? `${HELD_HERE}${words.charAt(0).toLowerCase()}${words.slice(1)}` : words);
   if (risk.goFirst) {
     const { x, y, z } = risk.landing;
@@ -116,9 +120,10 @@ export function openDropCall(memory: DropMemory, step: DropStep, start: BotSnaps
       // A number sent and no drop taken for it: the same drop again is not to be had by sending it once more. A walk that took
       // the jump on the way is a new drop (`tookRisk`), told afresh.
       const untaken = sent !== undefined && taken.length === 0 && heldDrop.damage <= sent && !tookRisk;
-      // A jump past one search is not taken by this go_to with any number: the walk to its landing is the model's own, and
-      // the same go_to sent after it may fail on the next jump.
-      if (heldDrop.risk?.goFirst) memory.countFromElsewhereAlone(key);
+      // A jump past one search is not taken by this go_to with any number, and a drop that led nowhere is not the way: the
+      // walk to the named landing is the model's own, and the same go_to sent after it may fail on the next jump.
+      const walkFirst = heldDrop.risk?.goFirst ? heldDrop.risk.landing : heldDrop.goByLanding;
+      if (walkFirst) memory.countNewLandingAlone(key, walkFirst);
       if (heldDrop.takeable && !untaken && !heldDrop.risk?.goFirst) {
         memory.holdDrop({ key, to, requester, dimension: endDimension, position: end, death: start.lastDeath?.observedAt ?? null, damage: heldDrop.damage, criticalHealth: heldDrop.criticalHealth, ...(heldDrop.risk !== undefined && { risk: true }) });
       }

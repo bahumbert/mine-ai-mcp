@@ -103,6 +103,11 @@ function leftJump(step: PlannedStep | undefined): RefusedRisk | undefined {
   return { kind, blocks, damage, landing: step.to, ...(stepDown !== undefined && { stepDown }) };
 }
 
+/** The jump or step a failed walk left: refused by the body, or cut from a route that never reached the goal. */
+export function jumpLeftBy(failure: NavigationCalculationFailure): RefusedRisk | undefined {
+  return failure.kind === "no_path" ? failure.search.refusedRisk ?? leftJump(failure.cutBefore) : undefined;
+}
+
 /**
  * What is said of a jump or step the walk left. Beside a certain drop the bot may take, a walk to the landing would name
  * that drop before the jump, so the jump's damage is said here; once the consented drop led nowhere, the walk to the
@@ -137,7 +142,7 @@ export function describeCalculationFailure(failure: NavigationCalculationFailure
   const shutIn = near === undefined || !neverLeftStart(failure.search) ? "" : describeStartRefusals(failure.search.startRefusals);
   // A jump left out is a way the search did not look down, so an exhausted search is no dead end then: refused by the
   // body, or offered by a consent and cut from a route that could not reach the goal.
-  const refused = failure.kind === "no_path" ? failure.search.refusedRisk ?? leftJump(failure.cutBefore) : undefined;
+  const refused = jumpLeftBy(failure);
   const standing =
     near === undefined
       ? ""

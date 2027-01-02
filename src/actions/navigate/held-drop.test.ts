@@ -10,6 +10,7 @@ import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot, createFakeClock, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { gapCorridor } from "../../test-support/held-walk.js";
+import { navigationEvidenceSchema } from "./contract.js";
 import { createNavigateAction, formatNavigateResult } from "./navigate.js";
 import { describeRouteEvidence } from "./route-evidence.js";
 
@@ -270,14 +271,14 @@ const LAKE_DROP = { blocks: 5, damage: 2, landing: { x: 1, y: -46, z: 1 }, healt
  * One navigate from the tip to open water. The planner's answers are given: the asked route is held and names a drop, and
  * the next walk (into the water, for the boat) puts the bot at `landing` and ends as `status`; no landing: it is refused.
  */
-async function heldThenBoat(ticksPerSecond: number, landing: Vec3 | null, status: "completed" | "stopped") {
+async function heldThenBoat(ticksPerSecond: number, landing: Vec3 | null, status: "completed" | "stopped", heldDrop: NonNullable<Extract<Awaited<ReturnType<Navigate>>, { status: "stopped" }>["heldDrop"]> = LAKE_DROP) {
   const { bot, server, clock } = sceneBot(LAKE, ticksPerSecond);
   using _timers = clock.install();
   await using runtime = createNavigationRuntime(bot);
   let routes = 0;
   const navigate: Navigate = async () => {
     routes += 1;
-    if (routes === 1) return { status: "stopped", reason: "no path found", elapsedMs: 5, held: true, heldDrop: LAKE_DROP };
+    if (routes === 1) return { status: "stopped", reason: "no path found", elapsedMs: 5, held: true, heldDrop };
     if (landing === null) return { status: "stopped", reason: "no path found", elapsedMs: 5 };
     bot.entity.position.set(landing.x, landing.y, landing.z);
     server.setServerPosition(bot.entity.id, bot.entity.position);
@@ -309,6 +310,13 @@ for (const rate of [20, 10]) {
     const result = await heldThenBoat(rate, null, "stopped");
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.equal(result.navigation.heldDrop?.damage, 2, JSON.stringify(result.navigation));
+  });
+
+  test(`the evidence of a drop that led nowhere carries the landing of the jump to walk to first, at ${rate} tps`, async () => {
+    const goByLanding = { x: 3, y: 69, z: 0 };
+    const result = await heldThenBoat(rate, null, "stopped", { ...LAKE_DROP, goByLanding });
+    const parsed = navigationEvidenceSchema.parse(result.navigation);
+    assert.deepEqual(parsed.heldDrop?.goByLanding, goByLanding);
   });
 }
 

@@ -258,10 +258,11 @@ export const navigationEvidenceSchema = z.strictObject({
         // A move that is no jump: the blocks it goes down. A fall whose miss can end in lava. A jump past one search: go to `landing` first.
         .extend({ stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() })
         .optional(),
+      goByLanding: positionSchema.optional(),
     })
     .optional()
     .describe(
-      "A fall or a held jump not taken: blocks, damage, health, danger line, whether accept_fall_damage may take it, block carried, where the bot stood, the number sent (absent: none), and for a jump its risk (kind, landing, held here). Absent when none.",
+      "A fall or a held jump not taken: blocks, damage, health, danger line, whether accept_fall_damage may take it, block carried, where the bot stood, the number sent (absent: none), and for a jump its risk (kind, landing, held here). goByLanding: the drop tried led nowhere, go_to this landing first to go by the jump left. Absent when none.",
     ),
   tookRisk: z
     .literal(true)
