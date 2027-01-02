@@ -9,6 +9,7 @@ import { parseDropItemRequest } from "./contract.js";
 import { formatDropItemResult, dropItem } from "./drop-item.js";
 import { deps, dropBot, dropTest, type Stack } from "./drop-item-fixtures.test.js";
 import { handOverLine, PLAYER_EYE_HEIGHT, tossAimHeight } from "./hand-over.js";
+import { clearOfOthers } from "./hand-over-clearance.js";
 
 interface Collect {
   readonly by: "recipient" | "giver" | "other";
@@ -322,6 +323,70 @@ for (const ticksPerSecond of [20, 10]) {
     };
     const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
     assert.equal(result.drop.recipient?.tossedCount ?? 0, 0, "no toss at the height the water wait read (64) once they stand on land at 66");
+  });
+}
+
+/** A bystander on the bank: at 66 it reaches the surface of the water over the recipient (65.889), not the bottom of the bob (64). */
+const BANK_BYSTANDER = new Vec3(1.2, 66, 1.9);
+/**
+ * A bystander at 66.645 reaches the bob's peak (65.9: its pickup box reaches down to 66.145 and the item's top is 66.15), but
+ * neither the surface (65.889: top 66.139) nor the bottom (64). Arithmetic from `withinItemPickupReach`, not run: 11 mm margin.
+ */
+const BANK_BYSTANDER_AT_PEAK = new Vec3(1.2, 66.645, 1.9);
+
+// Review 2027-01-02 finding 2: the recipient's height was read twice, at the bottom of the bob and at its peak. A bystander who
+// reaches the peak leaves the toss planned at it no plan, which the action read with `!` (a TypeError).
+for (const ticksPerSecond of [20, 10]) {
+  for (const firstAt of [64, 65.9]) {
+    dropTest(`hand-over over water: a bystander reaching the peak of the bob gives no internal error (first move to ${firstAt}, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+      const { bot, harness, bobbing } = overWaterHandOver(clock, firstAt, ticksPerSecond);
+      harness.otherPlayers.join("Other", BANK_BYSTANDER_AT_PEAK);
+      const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000), createDiscardedItems()));
+      bobbing();
+      assert.doesNotMatch(formatDropItemResult(result), /null/);
+    });
+  }
+
+  // Review 2027-01-02 watch line 2: the item floats, so it rests at the surface over the recipient's cell, above the bottom of the bob.
+  // The refusal reads the recipient at the giver's height over water, not at the peak of its bob: a friend fixed at the peak (the bob
+  // stopped) is refused, when a route stops, in words that do not put them "2 blocks above me" (65.9 - 64 rounds to 2).
+  dropTest(`hand-over over water: a friend fixed at the peak of the bob, the route stops and a bystander spoils the toss: the refusal does not say "2 blocks above me" (start 65.9, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 65.9, ticksPerSecond);
+    bobbing();
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000, () => ({ status: "stopped", elapsedMs: 5, reason: "no path" })), createDiscardedItems()));
+    const text = formatDropItemResult(result);
+    assert.doesNotMatch(text, /2 blocks above me/, text);
+    assert.match(text, /Other/, text);
+  });
+
+  // Next action from the spoiled start: the walk goes once to a side nobody spoils, and the toss happens from there.
+  dropTest(`hand-over over water: a bystander who reaches only the surface spoils the toss from the start cell; the walk goes to a side no one spoils and tosses there (start 64, ${ticksPerSecond} tps, F2)`, async ({ clock, run }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    let walks = 0;
+    const walkEast = () => {
+      walks += 1;
+      // 1.5 blocks east of the recipient's column, on its far side from the bystander.
+      bot.entity.position.x = 3.5;
+      bot.entity.position.z = 0.5;
+      return { status: "completed", elapsedMs: 5 };
+    };
+    const result = await run(dropItem(bot, handOverRequest, {}, handOverDeps(bot, 5_000, walkEast), createDiscardedItems()));
+    bobbing();
+    assert.equal(result.drop.recipient?.tossedCount, 3, formatDropItemResult(result));
+    // The walk-away after the toss calls navigate too (this stub holds still there), so the count says only that the walk ran.
+    assert.ok(walks >= 1, "the walk up to the clear side ran before the toss");
+  });
+
+  dropTest(`hand-over over water: the walk-up side is spoiled by a bystander reaching the surface, not by one reaching only the bob's peak (${ticksPerSecond} tps, F2)`, async ({ clock }) => {
+    const { bot, harness, bobbing } = overWaterHandOver(clock, 64, ticksPerSecond);
+    const giver = new Vec3(0.5, 64, 0.5);
+    const side = new Vec3(2, 64, 0.5);
+    assert.equal(clearOfOthers(bot, "Dev").holds(giver, side), true, "nobody else about: the side is one to walk up to");
+    harness.otherPlayers.join("Other", BANK_BYSTANDER);
+    assert.equal(clearOfOthers(bot, "Dev").holds(giver, side), false, "the bystander reaches the surface: no side to walk up to");
+    bobbing();
   });
 }
 

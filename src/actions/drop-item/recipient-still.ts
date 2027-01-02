@@ -2,7 +2,7 @@
 // pickup delay, so a recipient who is walking is elsewhere when it can be picked up
 // (facts/relations-hand-off-2026-11.md "Hand-over hold").
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 
 /** World-age ticks the recipient must stay still for. The age moves in jumps of 20 with the server's time packets, so a stalled server never moves it. */
@@ -36,11 +36,31 @@ export interface StillStanding {
  */
 export function overWater(bot: Bot, position: Vec3): boolean {
   const feet = position.floored();
-  const isWater = (cell: Vec3): boolean => {
-    const block = bot.blockAt(cell);
-    return block !== null && observeMineflayerBlock(block).traits.liquid === "water";
-  };
-  return isWater(feet) || isWater(feet.offset(0, -1, 0));
+  return isWaterCell(bot, feet) || isWaterCell(bot, feet.offset(0, -1, 0));
+}
+
+function isWaterCell(bot: Bot, cell: Vec3): boolean {
+  const block = bot.blockAt(cell);
+  return block !== null && observeMineflayerBlock(block).traits.liquid === "water";
+}
+
+/** A water source block's surface sits this far above its floor: the vanilla fluid height, 8/9 of a block. */
+const WATER_SURFACE_HEIGHT = 8 / 9;
+
+/**
+ * The height an item tossed onto the water over `position` floats at: the surface of the water column over its feet cell (or
+ * the cell below, for feet in the air above the water), read up to the column's last water cell however deep it is. Null when
+ * the position is not over water. An item floats, so a toss rests here, not at the bottom of the recipient's bob (review
+ * 2027-01-02, watch line 2). **(unverified)** that a dropped item rests at this height: not measured; the surface is the
+ * vanilla fluid height.
+ */
+export function waterSurfaceOver(bot: Bot, position: { readonly x: number; readonly y: number; readonly z: number }): number | null {
+  const at = new Vec3(position.x, position.y, position.z);
+  if (!overWater(bot, at)) return null;
+  const feet = at.floored();
+  let top = isWaterCell(bot, feet) ? feet : feet.offset(0, -1, 0);
+  while (isWaterCell(bot, top.offset(0, 1, 0))) top = top.offset(0, 1, 0);
+  return top.y + WATER_SURFACE_HEIGHT;
 }
 
 /** The recipient's position at a standing feet height (`feetY`, null: where it is): the stance is judged there, not at the bob's peak. */

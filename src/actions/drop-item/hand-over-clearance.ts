@@ -6,6 +6,7 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { withinItemPickupReach, type StanceCondition } from "../../navigation/index.js";
 import { HANDOVER_RANGE } from "./hand-over-stance.js";
+import { waterSurfaceOver } from "./recipient-still.js";
 
 interface Point {
   readonly x: number;
@@ -62,7 +63,7 @@ export function otherPlayers(bot: Bot, recipientName: string): OtherPlayer[] {
 export function clearOfOthers(bot: Bot, recipientName: string): StanceCondition {
   const others = otherPlayers(bot, recipientName);
   return {
-    holds: (giver, recipient) => planToss(giver, recipient, others) !== null,
+    holds: (giver, recipient) => planToss(giver, recipient, others, waterSurfaceOver(bot, recipient)) !== null,
     revision: others.map(({ name, position }) => `${name}@${position.x.toFixed(1)},${position.y.toFixed(1)},${position.z.toFixed(1)}`).join(";"),
   };
 }
@@ -83,12 +84,20 @@ function tossAimedAt(giver: Point, recipient: Point, aimDistance: number): TossP
   return { aimDistance, rest: tossRestAt(giver, recipient, aimDistance) };
 }
 
-/** The toss from the giver's feet that no other player reaches: at the recipient's feet, else thrown short of them; null when both are in someone's reach. */
-export function planToss(giver: Point, recipient: Point, others: readonly OtherPlayer[]): TossPlan | null {
+/** Whether a player picks up a toss resting at `rest`: at that height, and over water (`surfaceY`) also at the surface the item floats at. */
+function reachesToss(player: OtherPlayer, rest: Point, surfaceY: number | null): boolean {
+  return reaches(player, rest) || (surfaceY !== null && reaches(player, { ...rest, y: surfaceY }));
+}
+
+/**
+ * The toss from the giver's feet that no other player reaches: at the recipient's feet, else thrown short of them; null when both are in someone's reach.
+ * `surfaceY`: the water surface over the recipient when they stand over water, else null.
+ */
+export function planToss(giver: Point, recipient: Point, others: readonly OtherPlayer[], surfaceY: number | null = null): TossPlan | null {
   const reach = Math.hypot(recipient.x - giver.x, recipient.z - giver.z);
   const plans = [tossAimedAt(giver, recipient, reach)];
   if (reach > SHORT_OF_RECIPIENT_MAX) plans.push(tossAimedAt(giver, recipient, (reach - SHORT_OF_RECIPIENT_MAX) / REST_SHARE));
-  return plans.find(({ rest }) => !others.some((player) => reaches(player, rest))) ?? null;
+  return plans.find(({ rest }) => !others.some((player) => reachesToss(player, rest, surfaceY))) ?? null;
 }
 
 /** Directions and distances looked at around the recipient for a spot to toss from. */
@@ -96,18 +105,18 @@ const DIRECTIONS = 24;
 const DISTANCES = [0.5, 1, 1.5, HANDOVER_RANGE];
 
 /** Whether any spot in reach of the recipient, walls apart, has a toss only they reach: with none, no route is worth searching. */
-export function anyClearSpot(recipient: Point, others: readonly OtherPlayer[]): boolean {
+export function anyClearSpot(recipient: Point, others: readonly OtherPlayer[], surfaceY: number | null = null): boolean {
   return DISTANCES.some((distance) =>
     Array.from({ length: DIRECTIONS }, (_, index) => (index * 2 * Math.PI) / DIRECTIONS).some((angle) => {
       const giver = { x: recipient.x + Math.cos(angle) * distance, y: recipient.y, z: recipient.z + Math.sin(angle) * distance };
-      return planToss(giver, recipient, others) !== null;
+      return planToss(giver, recipient, others, surfaceY) !== null;
     }),
   );
 }
 
 /** The names of the players who would reach a toss at the recipient's feet from here, for a refusal the model reads. */
-export function playersInTheWay(giver: Point, recipient: Point, others: readonly OtherPlayer[]): string[] {
+export function playersInTheWay(giver: Point, recipient: Point, others: readonly OtherPlayer[], surfaceY: number | null = null): string[] {
   const reach = Math.hypot(recipient.x - giver.x, recipient.z - giver.z);
   const rest = tossRestAt(giver, recipient, reach);
-  return others.filter((player) => reaches(player, rest) || reaches(player, recipient)).map(({ name }) => name);
+  return others.filter((player) => reachesToss(player, rest, surfaceY) || reachesToss(player, recipient, surfaceY)).map(({ name }) => name);
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { anyClearSpot, planToss, type OtherPlayer } from "./hand-over-clearance.js";
+import { anyClearSpot, planToss, playersInTheWay, type OtherPlayer } from "./hand-over-clearance.js";
 
 const at = (x: number, z: number, y = 64) => new Vec3(x, y, z);
 const other = (x: number, z: number, y = 64): OtherPlayer => ({ name: "Other", position: at(x, z, y) });
@@ -39,4 +39,27 @@ test("crowds like those of the live run t27c (2026-12-22) leave a spot to toss f
   assert.equal(anyClearSpot(recipient, [other(1.3, 0), other(0, 1.3)]), true);
   assert.equal(anyClearSpot(recipient, [other(1.1, 0), other(-0.7, 1.98)]), true);
   assert.equal(anyClearSpot(recipient, [other(1, 0), other(-1, 0), other(0, 1), other(0, -1)]), false);
+});
+
+test("over water a ring of bystanders reaching only the surface leaves no clear spot from any side; with no surface the same ring leaves one", () => {
+  const surface = 65 + 8 / 9;
+  // Eight bystanders a block from the recipient, at the height of the bank (66): each reaches the surface only.
+  const ring = Array.from({ length: 8 }, (_, index) => {
+    const angle = (index * 2 * Math.PI) / 8;
+    return other(Math.cos(angle), Math.sin(angle), 66);
+  });
+  assert.equal(anyClearSpot(recipient, ring, surface), false, "from every side the toss reaches one of them at the surface");
+  assert.equal(anyClearSpot(recipient, ring), true, "at the bottom of the water they reach no toss, so a spot stands");
+});
+
+test("over water the item floats at the surface: a bystander reaching only that height spoils the toss; off water nothing changes", () => {
+  const giver = at(0.5, 0.5);
+  const spot = at(2, 0.5);
+  const surface = 65 + 8 / 9;
+  const bystander = other(1.2, 1.9, 66);
+  assert.notEqual(planToss(giver, spot, [bystander]), null, "at the bottom of the water the bystander does not reach the toss");
+  assert.equal(planToss(giver, spot, [bystander], surface), null, "at the surface it does");
+  assert.deepEqual(playersInTheWay(giver, spot, [bystander]), []);
+  assert.deepEqual(playersInTheWay(giver, spot, [bystander], surface), ["Other"]);
+  assert.equal(planToss(giver, spot, [], surface)?.aimDistance, planToss(giver, spot, [])?.aimDistance, "nobody else about: the surface changes no aim");
 });
