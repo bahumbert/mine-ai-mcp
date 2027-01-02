@@ -1,14 +1,14 @@
 # Privacy
 
-This page lists every network contact of Mine AI and who chooses it. The downloads are described in
+This page lists every network contact of CraftyFolk and who chooses it. The downloads are described in
 [docs/install/windows.md](install/windows.md#what-the-installer-downloads-and-from-where).
 
 ## Update check: GitHub
 
 - **What is sent:** one GET request to `api.github.com` for the latest release. It carries no data about the player,
   no name, no settings and no account. As with any web request, GitHub sees the IP address of the PC.
-- **When:** at each start of Mine AI, unless it is off.
-- **Who chose it:** at a first install, the setup asks with a box, "Check for a newer Mine AI at each start", checked
+- **When:** at each start of CraftyFolk, unless it is off.
+- **Who chose it:** at a first install, the setup asks with a box, "Check for a newer CraftyFolk at each start", checked
   by default unless the data folder's settings already turned the check off. `/CHECKUPDATES=0` turns it off for a silent install. `"checkUpdates": false` in `settings.json` turns it off afterwards.
 
 ## Size checks on the AI model page (wizard only)
@@ -54,7 +54,7 @@ checked against its hash (SHA-256; Mojang's SHA-1 for the server file) before it
 
 ## No telemetry, no account
 
-Mine AI sends no telemetry and has no account.
+CraftyFolk sends no telemetry and has no account.
 
 ## Privacy policies of the services involved
 

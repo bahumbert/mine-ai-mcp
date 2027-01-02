@@ -1,6 +1,6 @@
 # Local Claude Minecraft run
 
-A Bun-based container runs vanilla Minecraft 1.21.4, Mine AI MCP, and the installed Claude
+A Bun-based container runs vanilla Minecraft 1.21.4, CraftyFolk, and the installed Claude
 Code CLI. Claude's completion ends the run: the launcher disconnects the bot and
 saves/stops Minecraft. `docker compose stop` follows the same shutdown path.
 
@@ -11,7 +11,7 @@ saves/stops Minecraft. `docker compose stop` follows the same shutdown path.
   work. Verified with Docker Engine 29 and Compose v5.
 - A Linux shell. On Windows, use a WSL 2 distribution with Docker Engine installed
   inside it, or Docker Desktop with WSL integration enabled for that distribution.
-  Run every command below from that shell, in the Mine AI MCP checkout directory.
+  Run every command below from that shell, in the repository's folder.
 - A Claude account with a subscription; the container signs in with your browser.
 
 All dependencies install from their published sources; no sibling checkout or
@@ -25,7 +25,7 @@ Mine Labs is a development dependency; this playthrough runs vanilla Minecraft d
 
 ## Run a playthrough
 
-Follow these steps in order from the Mine AI MCP directory. The login is a one-time
+Follow these steps in order from the repository's folder. The login is a one-time
 step per `PRIVATE_DIR`; the other steps repeat for each new run.
 
 ### 1. Build the image

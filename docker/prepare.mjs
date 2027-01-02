@@ -25,7 +25,7 @@ await writeFile('/data/minecraft/eula.txt', 'eula=true\n');
 await writeFile('/data/minecraft/server.properties', [
   'online-mode=false', 'server-port=25565', 'gamemode=survival', 'difficulty=normal',
   'level-name=world', `level-seed=${seed}`, 'spawn-protection=0', 'enable-rcon=false',
-  'view-distance=10', 'simulation-distance=10', 'motd=Mine AI MCP local run', '',
+  'view-distance=10', 'simulation-distance=10', 'motd=CraftyFolk local run', '',
 ].join('\n'));
 // Offline-mode identities are Java's nameUUIDFromBytes("OfflinePlayer:" + name).
 const ops = observers.map(name => {

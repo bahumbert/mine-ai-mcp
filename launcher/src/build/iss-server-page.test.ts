@@ -96,7 +96,7 @@ test("the CALLS lines have a first install's Paper and /SERVERPROGRAM=vanilla, a
   assert.match(iss, /^\/\/\s+CALLS \/LLM=local \/SERVER=local \/SERVERPROGRAM=vanilla \/EULA=accept: [^\n]*configure --llm-local --server-local --server-program vanilla --check-updates on;/mu);
   assert.match(iss, /\/SERVERHOST= \/SERVERPORT= \/SERVERPROGRAM=paper\|vanilla/u);
   assert.match(doc, /^\| `\/SERVERPROGRAM=` \| `paper` or `vanilla` \|/mu);
-  assert.match(doc, /mine-ai configure --server-local --server-program paper\|vanilla/u);
+  assert.match(doc, /craftyfolk configure --server-local --server-program paper\|vanilla/u);
 });
 
 test("the Ready summary names the program: the saved one in words, vanilla when the file holds none", () => {

@@ -7,7 +7,7 @@ have not found a free one for this project. If that changes, this page and the r
 
 - Windows warns you when you open the setup, and shows no verified publisher. What you see and what to do:
   [the Windows guide](install/windows.md#the-windows-warning).
-- The setup, `MineAI-Setup-<version>.exe`, is built in the open: `.github/workflows/release-windows.yml` builds it on a
+- The setup, `CraftyFolk-Setup-<version>.exe`, is built in the open: `.github/workflows/release-windows.yml` builds it on a
   GitHub-hosted runner from a `pre-alpha-X.Y.Z` tag of this repository.
 - Each release holds the setup's SHA-256 checksum (`.sha256`) and a `release.txt` with the tag, the commit and the build's
   link. A checksum shows that your download is the released file; it does not replace a signature.

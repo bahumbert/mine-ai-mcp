@@ -18,8 +18,7 @@ a local AI model.
 **The setup is unsigned on purpose for now**, so Windows warns you when you open it. The
 [guide](docs/install/windows.md#the-windows-warning) says what you will see and how to check your download.
 
-The name CraftyFolk is new. The setup, its Start menu entry and the `mine-ai` command still carry the earlier name,
-Mine AI, and the guides call the characters bots.
+The guides call the characters bots.
 
 ### By hand, from the source
 
