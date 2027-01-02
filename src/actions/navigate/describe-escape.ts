@@ -1,5 +1,5 @@
 /** The navigate result's lines for what a route set aside to get through. */
-import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, type BlockPosition, type NavigationResult } from "../../navigation/index.js";
+import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, type BlockPosition, type NavigationResult, jumpWords } from "../../navigation/index.js";
 import type { NavigationEvidence } from "./contract.js";
 
 /** The lines that tell the model which rule of its own was set aside once to get it out, what that dug, and what it came down on. */
@@ -19,12 +19,21 @@ export function describeBesideLava({ steps, damage }: NonNullable<NavigationEvid
   return `- Passed beside lava (${steps} steps): about ${damage} health if touched.`;
 }
 
+/** What is not taken and what it costs: a held walk's drop, or the jump that is the only way on, held here or further on. */
+function heldHead({ blocks, damage, risk }: NonNullable<NavigationEvidence["heldDrop"]>): string {
+  if (!risk) return `- Held here: the only way down is a drop of ${blocks} blocks, about ${damage} health`;
+  const { x, y, z } = risk.landing;
+  const opening = risk.held ? "- Held here: the only way on is" : "- The only way on is";
+  return `${opening} a ${jumpWords(risk.kind, blocks)} at ${x} ${y} ${z}, about ${damage} health if missed`;
+}
+
 /**
- * The action line of a held walk's drop: the same request with `accept_fall_damage` takes it, when the drop may be taken;
- * otherwise why not (fatal, or the danger line). The block carried comes last, as the facts line.
+ * The action line of a held walk's drop or a jump on the only way: the same request with `accept_fall_damage` takes it, when
+ * it may be taken; otherwise why not (fatal, or the danger line). The block carried comes last, as the facts line.
  */
-export function describeHeldDrop({ blocks, damage, health, criticalHealth, takeable, carried, acceptedDamage }: NonNullable<NavigationEvidence["heldDrop"]>): string {
-  const head = `- Held here: the only way down is a drop of ${blocks} blocks, about ${damage} health`;
+export function describeHeldDrop(held: NonNullable<NavigationEvidence["heldDrop"]>): string {
+  const { damage, health, criticalHealth, takeable, carried, acceptedDamage } = held;
+  const head = heldHead(held);
   if (takeable && acceptedDamage !== undefined && acceptedDamage >= damage) {
     return `${head} (you have ${roundedHealth(health)}). The walk was sent \`accept_fall_damage: ${acceptedDamage}\` and did not take it. ${carried}`;
   }

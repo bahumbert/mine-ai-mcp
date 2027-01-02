@@ -115,6 +115,12 @@ test("an accepted jump over lava pays the lava price and 100 a point", () => {
   assert.equal(movement?.step.cost.hazardPenalty, 2000);
 });
 
+test("a certain drop is not weighed again: a bucket drop onto flat ground with the next column one lower is offered", () => {
+  const got = offer(pits({ 1: 14, 2: 15, 3: 15 }), "bucket_drop", { x: 1, y: 49, z: 0 }, WELL, { maximumBucketDrop: 80 });
+  assert.ok(got.movement);
+  assert.deepEqual(got.refused, []);
+});
+
 test("water under a gap breaks the fall", () => {
   const movement = offer(pool(pits({ 1: 10 }), 1, 8, 2, WATER), "jump", JUMP, HURT).movement;
   assert.ok(movement);

@@ -149,7 +149,8 @@ function buildPlan(
   }
   if (route.length > 0 && steps.length === 0) return null;
   // Only a route that reaches the goal is walked past a step that needed the caller's consent: a partial one stops before it.
-  if (!complete) cutBeforeConsent(steps);
+  const whole = complete && (steps.length === route.length || endsOnHurtingGoal(options, store, route, steps));
+  if (!whole) cutBeforeConsent(steps);
   const endpoint = steps.length > 0 ? route[steps.length - 1]! : route.length > 0 ? store.parent[route[0]!]! : node;
   const dependencies = new Set<number>();
   for (const step of steps) {
@@ -173,9 +174,15 @@ function buildPlan(
     dependencies,
     lavaDependencies: routeLavaDependencies(steps.map((step) => step.to)),
     totalCost: steps.reduce((total, step) => total + step.cost.total, 0),
-    complete: complete && (steps.length === route.length ||
-      (steps.at(-1)?.hurtingDrop !== undefined && options.goal.isSatisfied(endState.node, endState.overlay.view(options.context.world)))),
+    complete: whole,
   });
+}
+
+/** Whether a route cut after its hurting drop already stands where the goal holds. */
+function endsOnHurtingGoal(options: SearchOptions, store: NodeStore, route: readonly number[], steps: readonly PlannedStep[]): boolean {
+  if (steps.at(-1)?.hurtingDrop === undefined) return false;
+  const end = store.state[route[steps.length - 1]!]!;
+  return options.goal.isSatisfied(end.node, end.overlay.view(options.context.world));
 }
 
 /** What one attempt to cut a partial route yielded. */
@@ -348,7 +355,8 @@ export class IncrementalSearch {
     const hurting = bestHurtingArrival(this.#store, this.#arrivals);
     if (hurting !== NO_NODE) {
       const plan = buildPlan(this.#options, this.#store, hurting, this.#visited, false);
-      if (plan && plan.steps.length > 0 && !endsStrandedUnderWater(this.#context.world, this.#context.policy, plan))
+      if (plan && plan.steps.length > 0 && cutShortMayEndAt(this.#store, hurting, plan.steps.length, this.#context.world, this.#context.policy.maximumDrop) &&
+        !endsStrandedUnderWater(this.#context.world, this.#context.policy, plan))
         return { kind: "segment_ready", plan, evidence: this.#evidence(), checkpoint: this.#slice.checkpoint };
     }
     const maximumRadius = this.#options.limits?.maximumRadius;

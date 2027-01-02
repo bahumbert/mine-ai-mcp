@@ -45,3 +45,19 @@ test("a held drop sent the number that covers it, not taken: the text does not p
 test("a held drop sent a number short of its damage is still named as taken with the damage", () => {
   assert.match(describeHeldDrop(held(3, 20, 6, true, 2)), /The same request with `accept_fall_damage: 3` takes it\./u);
 });
+
+/** A held jump over a fall of `blocks`, or over lava, its walk held at the place unless `walkHeld` is false. */
+function jump(kind: "fall" | "lava", blocks: number, walkHeld = true, acceptedDamage?: number) {
+  return { ...held(6, 3, 8, true, acceptedDamage), blocks, risk: { kind, landing: { x: 3, y: 69, z: 0 }, ...(walkHeld && { held: true as const }) } };
+}
+
+test("a held jump is told as a fall, lava or beside lava, held here or further on, and with the number only while it was not sent", () => {
+  const rows: readonly [ReturnType<typeof jump>, RegExp][] = [
+    [jump("fall", 8), /^- Held here: the only way on is a jump over a fall of 8 blocks at 3 69 0, about 6 health if missed \(you have 3\)\. The same request with `accept_fall_damage: 6` takes it\. No block carried to build with\.$/u],
+    [jump("fall", 8, false), /^- The only way on is a jump over a fall of 8 blocks at 3 69 0/u],
+    [jump("lava", 3), /the only way on is a jump over lava at 3 69 0, about 6 health if missed/u],
+    [jump("lava", 0), /the only way on is a jump beside lava at 3 69 0/u],
+    [jump("fall", 8, true, 6), /\(you have 3\)\. The walk was sent `accept_fall_damage: 6` and did not take it\. No block carried/u],
+  ];
+  for (const [held, line] of rows) assert.match(describeHeldDrop(held), line);
+});

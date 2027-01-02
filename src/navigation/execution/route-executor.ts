@@ -484,7 +484,7 @@ export class RouteExecutor {
     if (this.#state.kind !== "moving") return;
     const running = this.request.plan.steps[this.#state.stepIndex];
     markPhase(`physicsTick: ${running?.kind} ${running?.id}`);
-    if (!snapshot.onGround) this.#state.airborneObserved = true;
+    if (!snapshot.onGround) { this.#state.airborneObserved = true; if (running?.risk?.needsAccepted) this.request.riskTaken?.(); }
     try {
       if (snapshot.onGround && this.#state.airborneObserved && this.#state.hurtingDrop &&
         running!.validArrivals.some(arrival => samePosition(arrival, navigationFeet(snapshot.position, true)))) {

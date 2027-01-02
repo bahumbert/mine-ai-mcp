@@ -427,6 +427,8 @@ export class NavigationRun {
         searchReason = planning.reason;
         continue;
       }
+      const proven = this.#drops.provenFailure(planning.plan); // a jump proven to be the way on is told, never walked
+      if (proven) return this.#failed(proven);
       this.#farmland.planned(planning.plan, this.request.policy, this.context.world);
       if (this.#drops.routeFound(planning.plan)) this.#policy = this.#snapshotPolicy(this.request.policy); // before the plan-ahead search reads it
       // Baritone plans its next segment while walking the current one, under a
@@ -659,12 +661,7 @@ export class NavigationRun {
       this.#noteSearchSettled(searchId, update.kind === "complete" ? "complete" : update.kind === "segment_ready" ? "partial" : "failed", census);
       if (update.kind === "no_path" || update.kind === "limit") {
         const after = this.#lastMovementFailure ? { after: this.#lastMovementFailure } : {};
-        return {
-          kind: "calculation_failed",
-          observation,
-          paidLava: started.paidLava(),
-          failure: calculationFailureOf(update, after),
-        };
+        return { kind: "calculation_failed", observation, paidLava: started.paidLava(), failure: calculationFailureOf(update, after) };
       }
       if (update.kind === "segment_ready" && this.#drops.owesLandingCheck(update.evidence.queued, update.plan)) {
         const pit = await this.#landsInPit(goal, update.plan, observation, signal);
@@ -677,7 +674,7 @@ export class NavigationRun {
   /** Whether a drop's landing is a pit: a search from it that admits no drop stays held there and sees no drop further down. */
   async #landsInPit(goal: ActiveGoal, plan: RoutePlan, observation: NavigationObservation, signal: AbortSignal): Promise<boolean> {
     const policy = this.#policy;
-    this.#policy = Object.freeze({ ...policy, hurtingDrop: { budget: 0, rule: policy.hurtingDrop!.rule } });
+    this.#policy = this.#drops.pitPolicy(policy, plan);
     try {
       const node: PlanningNode = { ...plan.endNode, hurtDrops: 0 }, ahead = { effects: plan.steps.flatMap((step) => step.effects) };
       const started = this.#beginSearch(goal, node, "segment_continuation", this.context.stepField?.() ?? null, null, ahead, observation);
@@ -861,6 +858,7 @@ export class NavigationRun {
       allowSprinting: this.#policy.allowSprinting,
       hurtingDropNow: this.#drops.reader,
       hurtingDropLanded: receipt => { this.#drops.landed(receipt); this.#relaxedRulesUsed.noteExecutedHurtingDrop(); },
+      riskTaken: () => this.#drops.riskTaken(),
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
       plan,
       stepStarted: (step) => this.#onStepStarted(plan, step),
@@ -915,7 +913,8 @@ export class NavigationRun {
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);
     // One landing on farmland a run: a route that holds a second is planned again without it.
-    if (this.#farmland.landsAgain(remaining, this.request.policy, this.context.world)) return "goal_revised";
+    // Nor does one consent take two jumps: a route that holds another, once spent, is planned again.
+    if (this.#farmland.landsAgain(remaining, this.request.policy, this.context.world) || this.#drops.unconsented(remaining)) return "goal_revised";
     if (remaining.length > 0) {
       this.#boundaryRefusal = this.#admissionRefusal(arrival, remaining);
       if (this.#boundaryRefusal !== null) return "goal_revised";
@@ -1066,11 +1065,11 @@ export class NavigationRun {
       opensFarmland: this.#farmland.open,
       hurtingDrop: this.#drops.forSearch(),
       failedEdges: this.context.failedEdges,
-      harm: this.#bodyHarm(policy), world: this.context.world, waiver: this.#lava,
+      harm: this.#bodyHarm(policy), world: this.context.world, waiver: this.#lava, unpriced: this.#drops.proving,
     }));
   }
   /** The body's harm this search weighs (see `bodyHarmOf`); health is read live, so the search identity keys on its margin. */
-  #bodyHarm(policy: MovementPolicy) { return bodyHarmOf(policy, this.request.darkCost !== false && !this.request.escape && this.#relaxedRules.length === 0); }
+  #bodyHarm(policy: MovementPolicy) { return bodyHarmOf(policy, this.request.darkCost !== false && !this.request.escape && this.#relaxedRules.length === 0, this.#drops.accepted); }
   /** Set the escape's rules aside for the rest of this run, saying so. */
   #relaxStyleRules(): void {
     this.#relaxedRules = ESCAPE_RELAXED_RULES.filter((rule) => rule !== RELAXED_FALL_DAMAGE);

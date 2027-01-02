@@ -10,7 +10,7 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
   if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   if (route.status === "stopped" && route.heldDrop) {
-    const { blocks, damage, health, criticalHealth, takeable } = route.heldDrop;
+    const { blocks, damage, health, criticalHealth, takeable, risk, landing } = route.heldDrop;
     const { x, y, z } = bot.entity.position;
     evidence.heldDrop = {
       blocks,
@@ -21,6 +21,7 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
       carried: buildingBlockFacts(bot),
       at: { x, y, z },
       ...(sentDamage !== undefined && { acceptedDamage: sentDamage }),
+      ...(risk && { risk: { kind: risk, landing: { x: landing.x, y: landing.y, z: landing.z }, ...(route.held && { held: true as const }) } }),
     };
   }
   if (route.status === "completed" && route.openDoorways) evidence.openDoorways = route.openDoorways;
@@ -39,9 +40,9 @@ export function dropPassedHeldDrop(result: NavigateResult, bot: Bot): NavigateRe
   return stillThere && result.status !== "succeeded" ? result : { ...result, navigation };
 }
 
-/** The drop named to the model: once the call took a drop, the number it sent is spent, so the one left waits for a new request. */
-function leftToTake(heldDrop: NonNullable<NavigationEvidence["heldDrop"]>, taken: NavigationEvidence["hurtingDrops"]): typeof heldDrop {
-  if (!taken?.length) return heldDrop;
+/** The drop named to the model: once the call took a drop or a jump, the number it sent is spent, so the one left waits for a new request. */
+function leftToTake(heldDrop: NonNullable<NavigationEvidence["heldDrop"]>, { hurtingDrops, tookRisk }: NavigationEvidence): typeof heldDrop {
+  if (!hurtingDrops?.length && !tookRisk) return heldDrop;
   const { acceptedDamage: _spent, ...left } = heldDrop;
   return left;
 }
@@ -53,7 +54,7 @@ export function describeRouteEvidence(navigation: NavigationEvidence): string[] 
       ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)]
       : []),
     ...(navigation.besideLava ? [describeBesideLava(navigation.besideLava)] : []),
-    ...(navigation.heldDrop ? [describeHeldDrop(leftToTake(navigation.heldDrop, navigation.hurtingDrops))] : []),
+    ...(navigation.heldDrop ? [describeHeldDrop(leftToTake(navigation.heldDrop, navigation))] : []),
     ...(navigation.openDoorways ? [`- Left open: ${navigation.openDoorways}`] : []),
     ...(navigation.afloat ? [`- Arrived, on the water at ${Math.floor(navigation.end.x)} ${Math.floor(navigation.end.z)}: no ground to stand on there`] : []),
   ];

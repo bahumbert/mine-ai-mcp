@@ -6,6 +6,7 @@
  */
 import type { PlanningNode } from "../goals/goal.js";
 import { LAVA_SPREAD_REASON } from "../movements/policy.js";
+import type { HarmKind } from "../movements/step-harm.js";
 import { MINIMUM_PARTIAL_ROUTE_BLOCKS } from "../search/search.js";
 import { neverLeftStart } from "../search/start-refusals.js";
 import type { NavigationObservation } from "../world/world.js";
@@ -77,6 +78,12 @@ function describeStartRefusals(refusals: Readonly<Record<string, number>> | unde
 /** What a model reads after a search that ran out of time or radius: the next move it has. */
 const SEARCH_LIMIT_NEXT_STEP = "Try a nearer target, or walk part of the way first and ask again.";
 
+/** A jump a miss of which could hurt, in words: over a fall of `blocks`, over lava, or (0 blocks down) beside it. */
+export function jumpWords(kind: HarmKind, blocks: number): string {
+  if (kind === "lava") return blocks > 0 ? "jump over lava" : "jump beside lava";
+  return `jump over a fall of ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+}
+
 /** The one sentence every caller reports for a failed calculation: what ran out, how close it got, and what it was replanning around. */
 export function describeCalculationFailure(failure: NavigationCalculationFailure): string {
   const closest = failure.kind === "no_path" ? failure.closest : failure.limit.closest;
@@ -95,12 +102,17 @@ export function describeCalculationFailure(failure: NavigationCalculationFailure
   // (no_path) shows nothing else is reachable; a timeout or radius limit may just have stopped too soon. The
   // refusals counted at the start explain it only when the search never left the start cell (run 15 review).
   const shutIn = near === undefined || !neverLeftStart(failure.search) ? "" : describeStartRefusals(failure.search.startRefusals);
+  // A jump left out is a way the search did not look down, so an exhausted search is no dead end then.
+  const refused = failure.kind === "no_path" ? failure.search.refusedRisk : undefined;
   const standing =
     near === undefined
       ? ""
       : `; the node nearest the goal is within ${near} blocks of where the bot stands, so no route found gets it more than ${near} blocks nearer` +
-        (shutIn !== "" ? shutIn : failure.kind === "no_path" ? "; every reachable place was searched, so this direction is a dead end from here" : "");
-  const what = `${stopped}; ${work}; ${where}${standing}`;
+        (shutIn !== "" ? shutIn : failure.kind === "no_path" && !refused ? "; every reachable place was searched, so this direction is a dead end from here" : "");
+  const notTaken = refused && !(failure.kind === "no_path" && failure.acceptsRisk)
+    ? `. One ${jumpWords(refused.kind, refused.blocks)} (landing ${refused.landing.x} ${refused.landing.y} ${refused.landing.z}) was not taken`
+    : "";
+  const what = `${stopped}; ${work}; ${where}${standing}${notTaken}`;
   const replanning = failure.after ? `${what}, while replanning after a movement failure: ${failure.after.observation}` : what;
   // A search that ran out of time or radius says nothing about the goal's reachability; the model's move is a shorter ask.
   return failure.kind === "search_limit" ? `${replanning}${replanning.endsWith(".") ? "" : "."} ${SEARCH_LIMIT_NEXT_STEP}` : replanning;

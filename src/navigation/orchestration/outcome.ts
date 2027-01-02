@@ -112,8 +112,10 @@ export type NavigationFailure =
   | {
       readonly kind: "no_path";
       readonly refusedDrop?: RefusedDrop;
-      /** The drop below a held walk that was not taken (`hurting-drop.ts`). */
+      /** The drop below a held walk, or the jump that is the only way on, that was not taken (`hurting-drop.ts`). */
       readonly heldDrop?: HeldDrop;
+      /** The request can accept a jump (`hurtingDrop`): its answer names one itself, so the failure text does not. */
+      readonly acceptsRisk?: true;
       readonly health?: number;
       readonly criticalHealth?: number;
       readonly search: SearchEvidence;

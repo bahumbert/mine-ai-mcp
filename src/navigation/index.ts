@@ -59,6 +59,7 @@ export type { RouteCarry } from "./orchestration/route-carry.js";
 export type { DropConsent, HeldDrop, HurtingDropOption } from "./orchestration/hurting-drop.js";
 export {
   describeCalculationFailure,
+  jumpWords,
   type NavigationCalculationFailure,
   type NavigationSearchSettled,
 } from "./orchestration/process-events.js";

@@ -81,7 +81,7 @@ export const navigateInputSchema = z
       .nonnegative()
       .optional()
       .describe(
-        "Health a fall may cost on this walk, when no other way exists. Give the number a held result named; a drop that would cost more, or reach your danger line, is still refused.",
+        "Health a fall or a held jump may cost, when no other way exists. Give the number a held result named; a drop that costs more, or reaches your danger line, is still refused.",
       ),
   });
 
@@ -253,11 +253,18 @@ export const navigationEvidenceSchema = z.strictObject({
       carried: z.string(),
       at: positionSchema,
       acceptedDamage: z.number().optional(),
+      risk: z
+        .strictObject({ kind: z.enum(["fall", "lava"]), landing: positionSchema, held: z.literal(true).optional() })
+        .optional(),
     })
     .optional()
     .describe(
-      "The least harmful drop below a held walk, not taken: its blocks and estimated damage, the health and danger line the body had, whether it may be taken with accept_fall_damage, the block carried to build with, where the bot stood, and the accept_fall_damage the request sent (absent when it sent none); absent when no walk was held over a drop.",
+      "A fall or a held jump not taken: blocks, damage, health, danger line, whether accept_fall_damage may take it, block carried, where the bot stood, the number sent (absent: none), and for a jump its risk (kind, landing, held here). Absent when none.",
     ),
+  tookRisk: z
+    .literal(true)
+    .optional()
+    .describe("A held jump was taken off, using up accept_fall_damage; absent when none."),
 });
 
 export const navigateResultSchema = actionResultSchema({

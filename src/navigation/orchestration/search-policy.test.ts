@@ -19,7 +19,7 @@ function lavaGap(): MemoryWorld {
 }
 
 /** The jump over the gap as one search of a body with `health` offers it, against a danger line of 8. */
-function jumpAt(health: number, world: MemoryWorld, waiver: LavaPriceWaiver) {
+function jumpAt(health: number, world: MemoryWorld, waiver: LavaPriceWaiver, unpriced = false) {
   const rule = { safe: 3, multiplier: 1 };
   const policy = createMovementPolicy({
     touchesLava: () => false,
@@ -27,7 +27,7 @@ function jumpAt(health: number, world: MemoryWorld, waiver: LavaPriceWaiver) {
   });
   const search = searchPolicyOf(policy, {
     relaxed: false, guarded: false, opensFarmland: false, hurtingDrop: null, failedEdges: undefined,
-    harm: bodyHarmOf(policy, true), world, waiver,
+    harm: bodyHarmOf(policy, true), world, waiver, unpriced,
   });
   return generateFrom(world, ORIGIN, { policy: search }).find((movement) => movement.step.kind === "jump" && movement.step.to.x === 2);
 }
@@ -41,4 +41,12 @@ test("a search of a body at its line is not offered the jump over lava; a full o
   assert.equal(waiver.openFor(true, ORIGIN), true, "a failed search that paid it is owed one more");
   waiver.searchStarts();
   assert.equal(jumpAt(20, lavaGap(), waiver)?.step.cost.hazardPenalty, 0, "the owed search pays nothing");
+});
+
+test("a search that looks for a held jump pays no lava price and charges nothing to the waiver", () => {
+  const waiver = new LavaPriceWaiver();
+  waiver.searchStarts();
+  assert.equal(jumpAt(20, lavaGap(), waiver, true)?.step.cost.hazardPenalty, 0);
+  assert.equal(waiver.openFor(false, ORIGIN), false);
+  assert.equal(waiver.waived, false);
 });

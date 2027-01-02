@@ -366,7 +366,7 @@ function offerDryLanding(context: MovementGenerationContext, a: Approach, out: M
   row()
     .hazard(distance + (bucket ? 40 : 0) + 100 * damage)
     .hurtingDropIf(hurting ? { blocks: distance, damage } : undefined).overshoot(a.dx, a.dz);
-  offerOverDrop(context, out, landing, a.dx, a.dz);
+  if (long) out.offer(); else offerOverDrop(context, out, landing, a.dx, a.dz); // a certain drop is not weighed twice
 }
 
 /**

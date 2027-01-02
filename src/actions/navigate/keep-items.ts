@@ -30,12 +30,12 @@ export function dropOptions(
 }
 
 /**
- * The call's consented drop as evidence, once it landed: a later leg or a resumed attempt reports it too, though the run
- * that made it may have been aborted by a reflex. Nothing when the call took none.
+ * The call's consented drop or jump as evidence, once it landed or took off: a later leg or a resumed attempt reports it
+ * too, though the run that made it may have been aborted by a reflex. Nothing when the call took none.
  */
-export function consentedDropOf(lifetime: AbortSignal): { hurtingDrops?: { blocks: number; damage: number }[] } {
-  const taken = consentByCall.get(lifetime)?.taken;
-  return taken ? { hurtingDrops: [{ ...taken }] } : {};
+export function consentedDropOf(lifetime: AbortSignal): { hurtingDrops?: { blocks: number; damage: number }[]; tookRisk?: true } {
+  const consent = consentByCall.get(lifetime);
+  return { ...(consent?.taken && { hurtingDrops: [{ ...consent.taken }] }), ...(consent?.tookRisk && { tookRisk: true as const }) };
 }
 
 function consentOf(damage: number, lifetime: AbortSignal): DropConsent {

@@ -55,6 +55,8 @@ export interface RouteExecutionRequest {
   readonly stepCompleted: (step: PlannedStep, arrival: BlockPosition) => StepDecision;
   readonly hurtingDropNow?: () => HurtingDropSnapshot;
   readonly hurtingDropLanded?: (receipt: { readonly blocks: number; readonly damage: number }) => void;
+  /** A step that needed the caller's consent left the ground. */
+  readonly riskTaken?: () => void;
 }
 
 export type MovementResult =

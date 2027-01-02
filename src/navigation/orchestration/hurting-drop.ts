@@ -1,6 +1,8 @@
-// A run's hurting drop: an escape's retry, the look at a held walk's drop and the caller's consent to take one.
+// A run's hurting drop or jump: an escape's retry, the look at a held walk's drop, the proof that a refused jump is the
+// only way on, and the caller's consent to take one drop or jump.
 import { admissible, fallBudget } from "../../world/fall-damage.js";
-import type { RefusedDrop, RoutePlan } from "../movements/movement.js";
+import type { PlannedStep, RefusedDrop, RoutePlan } from "../movements/movement.js";
+import type { HarmKind } from "../movements/step-harm.js";
 import type { HurtingDropSnapshot, MovementPolicy } from "../movements/policy.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { blockKey, type BlockPosition, type NavigationObservation } from "../world/world.js";
@@ -8,13 +10,15 @@ import type { NavigationRequest } from "./navigator.js";
 import { isHeld, type NavigationCalculationFailure } from "./process-events.js";
 
 /**
- * One `navigate` call's leave to take one drop that costs at most `damage`; spent at its first confirmed landing.
- * `taken` is that landing: a run a reflex aborts returns no result, so the caller reads what the fall cost from here.
+ * One `navigate` call's leave to take one drop or jump that costs at most `damage`; spent at a drop's first confirmed
+ * landing, or at a jump's takeoff. `taken` is that landing and `tookRisk` that takeoff: a run a reflex aborts returns
+ * no result, so the caller reads both from here.
  */
 export interface DropConsent {
   readonly damage: number;
   spent: boolean;
   taken?: { readonly blocks: number; readonly damage: number };
+  tookRisk?: true;
 }
 
 /** On a request: a held walk looks for its drop. With a consent, it may take one. */
@@ -22,8 +26,10 @@ export interface HurtingDropOption {
   readonly consent?: DropConsent;
 }
 
-/** The least harmful dry landing below a held walk, with the body's numbers when it was found. */
+/** The least harmful dry landing below a held walk, or the jump that is the only way on, with the body's numbers when it was found. */
 export interface HeldDrop {
+  /** Set for a jump a miss of which could hurt (`damage` is what the miss costs); absent for a certain drop. */
+  readonly risk?: HarmKind;
   readonly blocks: number;
   readonly damage: number;
   readonly landing: BlockPosition;
@@ -48,6 +54,10 @@ export class HurtingDrops {
   #consentedFrom: NoPath | null = null;
   /** A look under way: the held failure it began from and the feet cell it looks from. */
   #look: { readonly first: NoPath; readonly cell: number } | null = null;
+  /** The failure a proof search began from: it accepts every risk, to see whether a jump is the way on. */
+  #proof: NoPath | null = null;
+  /** The consented drop led nowhere in this run, so the takeable drop it names no longer stands in for a jump. */
+  #consentedDropFailed = false;
   readonly #lookedFrom = new Set<number>();
   readonly #segments = new Set<string>();
   readonly #landings: Receipt[] = [];
@@ -62,7 +72,59 @@ export class HurtingDrops {
 
   /** Part of a search's identity: an armed or looking search is a new question from the same place. */
   get fingerprint(): string {
-    return `${this.#armed !== null}:${this.#look !== null}`;
+    return `${this.#armed !== null}:${this.#look !== null}:${this.#proof !== null}`;
+  }
+
+  /** The damage of a jump or drop miss the next search accepts: all of it for a proof, else the unspent consent's. */
+  get accepted(): number {
+    return this.#proof ? Number.POSITIVE_INFINITY : this.#consent()?.damage ?? 0;
+  }
+
+  /** Whether the next search is a proof: it pays no lava price, so that a price cannot hide the way. */
+  get proving(): boolean {
+    return this.#proof !== null;
+  }
+
+  /** The jump left the ground: the consent that let it is spent, whatever comes of it. */
+  riskTaken(): void {
+    const consent = this.#consent();
+    if (!consent) return;
+    consent.spent = true;
+    consent.tookRisk = true;
+    this.#armed = null;
+  }
+
+  /** Whether `steps` hold a jump or drop this call has no consent left to take; such a route is planned again. */
+  unconsented(steps: readonly PlannedStep[]): boolean {
+    return !this.#request.escape && !this.#consent() && steps.some((step) => step.risk?.needsAccepted || step.hurtingDrop);
+  }
+
+  /**
+   * The route of a proof search: the failure the run ends with, naming the worst jump it uses, or null when it is walked
+   * (no proof under way, or a way with no jump opened).
+   */
+  provenFailure(plan: RoutePlan): NavigationCalculationFailure | null {
+    const proof = this.#proof;
+    if (!proof) return null;
+    this.#proof = null;
+    if (!plan.complete) return proof;
+    const jump = worstConsentStep(plan.steps);
+    const live = this.#request.policy.hurtingDropNow?.();
+    if (!jump) return null;
+    if (!live) return proof;
+    const { blocks, damage, kind } = jump.risk;
+    const { health, criticalHealth } = live;
+    return { ...proof, heldDrop: { risk: kind, blocks, damage: Math.ceil(damage), landing: jump.to, health, criticalHealth, takeable: true } };
+  }
+
+  /** The policy of the pit check from a drop's landing: no drop admitted, and the body as the drop leaves it. */
+  pitPolicy(policy: MovementPolicy, plan: RoutePlan): MovementPolicy {
+    const harm = policy.bodyHarm;
+    return Object.freeze({
+      ...policy,
+      hurtingDrop: { budget: 0, rule: policy.hurtingDrop!.rule },
+      ...(harm && { bodyHarm: { ...harm, margin: harm.margin - paidBy(plan), accepted: 0 } }),
+    });
   }
 
   /** The body's fall numbers as the executor reads them before takeoff: a consent caps the budget at its damage. */
@@ -109,8 +171,7 @@ export class HurtingDrops {
   hasWayDown(plan: RoutePlan, further: RefusedDrop | undefined): boolean {
     const live = this.#request.policy.hurtingDropNow?.();
     if (!further || !live) return false;
-    const paid = plan.steps.reduce((total, step) => total + (step.hurtingDrop?.damage ?? 0), 0);
-    return admissible(further.blocks, live.rule, fallBudget(live.health - paid, live.criticalHealth));
+    return admissible(further.blocks, live.rule, fallBudget(live.health - paidBy(plan), live.criticalHealth));
   }
 
   /** A confirmed landing spends this segment's admission and the caller's consent; every later search reads the new body. */
@@ -126,6 +187,31 @@ export class HurtingDrops {
 
   /** Judge one failed search, after the run's ordinary ways out have ended. */
   judge(searched: NavigationCalculationFailure, observation: NavigationObservation): DropVerdict {
+    const proof = this.#proof;
+    if (proof) {
+      this.#proof = null;
+      return { kind: "failed", failure: proof };
+    }
+    const verdict = this.#judgeDrop(searched, observation);
+    return verdict.kind === "retry" ? verdict : this.#proveJump(verdict.failure);
+  }
+
+  /**
+   * The last word on a walk that failed for a refused jump, once the drops had theirs: one search with every risk
+   * accepted shows whether a jump is the way on. A takeable drop the run has not just refused is named instead.
+   */
+  #proveJump(failure: NavigationCalculationFailure): DropVerdict {
+    const { hurtingDrop, escape } = this.#request;
+    if (!hurtingDrop || escape || failure.kind !== "no_path") return { kind: "failed", failure };
+    const answered: NoPath = { ...failure, acceptsRisk: true };
+    const dropStands = failure.heldDrop?.takeable && !this.#consentedDropFailed;
+    if (!failure.search.refusedRisk || dropStands || !this.#allowed(failure)) return { kind: "failed", failure: answered };
+    this.#proof = answered;
+    return { kind: "retry" };
+  }
+
+  /** What the drops make of one failed search: an escape's or a consent's drop, and the look that names one. */
+  #judgeDrop(searched: NavigationCalculationFailure, observation: NavigationObservation): DropVerdict {
     const cell = blockKey(navigationFeet(observation.position, true));
     const look = this.#look;
     this.#look = null;
@@ -139,6 +225,7 @@ export class HurtingDrops {
     }
     if (this.#armed === "consent") {
       this.#armed = null;
+      this.#consentedDropFailed = true;
       const first = this.#consentedFrom!;
       return searched.search.refusedDrop ? { kind: "failed", failure: this.#named(first, searched) } : this.#lookFrom(first, cell);
     }
@@ -194,4 +281,17 @@ export class HurtingDrops {
     const takeable = admissible(blocks, rule, fallBudget(health, criticalHealth));
     return { ...first, heldDrop: { blocks, damage, landing, health, criticalHealth, takeable } };
   }
+}
+
+/** The health the route's certain drops take. */
+function paidBy(plan: RoutePlan): number {
+  return plan.steps.reduce((total, step) => total + (step.hurtingDrop?.damage ?? 0), 0);
+}
+
+type ConsentStep = PlannedStep & { readonly risk: NonNullable<PlannedStep["risk"]> };
+
+/** The step needing the consent whose miss costs most, or undefined. */
+function worstConsentStep(steps: readonly PlannedStep[]): ConsentStep | undefined {
+  return steps.filter((step): step is ConsentStep => step.risk?.needsAccepted === true)
+    .sort((a, b) => b.risk.damage - a.risk.damage)[0];
 }
