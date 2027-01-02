@@ -41,7 +41,7 @@
 AppId={{6D0F3C2A-8B1E-4F57-9A64-2E7C5B91D3A8}
 AppName=CraftyFolk
 AppVersion={#AppVersion}
-AppPublisher=AI Bengineering
+AppPublisher=CraftyFolk
 ; The version resource of the setup file. SignPath's artifact configuration restricts the product name and version (rule "product name
 ; and version"), so the product name is written here and does not follow a later AppName change; Inno's defaults give the file
 ; description "CraftyFolk Setup" (iss-compile.test.ts compiles the script).

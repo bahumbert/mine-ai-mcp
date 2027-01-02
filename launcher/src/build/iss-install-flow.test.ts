@@ -64,8 +64,9 @@ test("the default app folder is written once, in [Setup], and the app folder is 
 
 // The setup's name, its Start menu group and its file name say CraftyFolk. UsePreviousGroup=no: an update over Mine AI does not put
 // the new shortcuts into the old group, which [InstallDelete] removes.
-test("[Setup] names the app CraftyFolk: the group, the uninstall entry and the setup file, and keeps no previous group", () => {
+test("[Setup] names the app CraftyFolk: the publisher, the group, the uninstall entry and the setup file, and keeps no previous group", () => {
   assert.match(iss, /^AppName=CraftyFolk$/mu);
+  assert.match(iss, /^AppPublisher=CraftyFolk$/mu);
   assert.match(iss, /^DefaultGroupName=CraftyFolk$/mu);
   assert.match(iss, /^UninstallDisplayName=CraftyFolk$/mu);
   assert.match(iss, /^OutputBaseFilename=CraftyFolk-Setup-\{#AppVersion\}$/mu);
