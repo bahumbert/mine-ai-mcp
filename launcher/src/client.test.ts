@@ -97,7 +97,7 @@ test(`a ${label} stream shows its lines and waits for Enter only after failure`,
   const { control, h, inits } = await consoleWithAttach(body);
   try {
     assert.equal(await runConsole(h.deps), 0);
-    assert.deepEqual(h.out.slice(-lines.length - 1), [...lines, "Mine AI has stopped."]);
+    assert.deepEqual(h.out.slice(-lines.length - 1), [...lines, "CraftyFolk has stopped."]);
     assert.ok(!h.out.includes(": ping"));
     assert.equal((inits[0] as { timeout?: unknown }).timeout, false);
     assert.equal(h.enterWaits, waits);
@@ -137,8 +137,8 @@ for (const [label, response, status] of [
     const { control, h } = await consoleWithAttach(response);
     assert.equal(await runConsole(h.deps), 0);
     await control.close();
-    assert.equal(h.out.at(-1), `Could not attach to Mine AI (HTTP ${status}).`);
-    assert.ok(!h.out.includes("Mine AI has stopped."));
+    assert.equal(h.out.at(-1), `Could not attach to CraftyFolk (HTTP ${status}).`);
+    assert.ok(!h.out.includes("CraftyFolk has stopped."));
     assert.equal(h.enterWaits, 1);
   });
 }
@@ -188,8 +188,8 @@ for (const [label, attachAnswer, reason] of [
     const { control, h } = await consoleWithAttach(attachAnswer);
     assert.equal(await runConsole(h.deps), 0);
     await control.close();
-    assert.equal(h.out.at(-1), `This window lost its connection to Mine AI (${reason}). Mine AI stops when no window is left open. Open it again from the Start menu.`);
-    assert.ok(!h.out.includes("Mine AI has stopped."));
+    assert.equal(h.out.at(-1), `This window lost its connection to CraftyFolk (${reason}). CraftyFolk stops when no window is left open. Open it again from the Start menu.`);
+    assert.ok(!h.out.includes("CraftyFolk has stopped."));
     assert.equal(h.enterWaits, 1);
   });
 }
@@ -244,7 +244,7 @@ for (const [label, status, patterns, absent] of [
   });
 }
 
-const NO_SETTINGS_FILE_LINE = "No settings file at C:/MineAI/settings.json, so no bot starts. Run the Mine AI setup again, or mine-ai configure --server-local, then start again.";
+const NO_SETTINGS_FILE_LINE = "No settings file at C:/MineAI/settings.json, so no bot starts. Run the CraftyFolk setup again, or craftyfolk configure --server-local, then start again.";
 
 test("no settings file: a console that replays the stack's line shows that text exactly once", async () => {
   const body = new ReadableStream<Uint8Array>({
@@ -290,20 +290,20 @@ test("the console writes the bold lines when its deps say color", async () => {
   await finished;
   assert.ok(h.out.includes(BOLD(JOIN_LINE)));
   assert.ok(h.out.includes(BOLD(CHAT_LINE)));
-  assert.ok(h.out.includes("Mine AI"), "the other lines are plain");
+  assert.ok(h.out.includes("CraftyFolk"), "the other lines are plain");
 });
 
 test("a lost connection shows Bun's cause without its 'pass verbose: true' hint", async () => {
   const { control, h } = await consoleWithAttach(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"));
   await runConsole(h.deps);
   await control.close();
-  assert.equal(h.out.at(-1), "This window lost its connection to Mine AI (The socket connection was closed unexpectedly.). Mine AI stops when no window is left open. Open it again from the Start menu.");
+  assert.equal(h.out.at(-1), "This window lost its connection to CraftyFolk (The socket connection was closed unexpectedly.). CraftyFolk stops when no window is left open. Open it again from the Start menu.");
 });
 
 for (const [label, commands, patterns, absent] of [
   ["everyone on a local server", { prefix: "!", audience: "everyone" }, [/!bots/u, /!bot start <name>/u, /!bot stop <name>/u], [/command-players/u]],
   ["listed players", { prefix: "?", audience: "listed-players" }, [/\?bots/u, /\?bot start <name>/u, /commands\.players/u], [/command-players/u]],
-  ["a remote server with no players listed says how to add them", { prefix: "!", audience: "needs-players" }, [/chat commands are off/iu, /mine-ai configure --command-players/u], [/!bot start/u]],
+  ["a remote server with no players listed says how to add them", { prefix: "!", audience: "needs-players" }, [/chat commands are off/iu, /craftyfolk configure --command-players/u], [/!bot start/u]],
   ["commands turned off", { prefix: "!", audience: "disabled" }, [/chat commands are off/iu, /commands\.enabled/u], [/!bot start/u, /command-players/u]],
 ] as const) {
   test(`the banner tells the chat commands for ${label}`, () => {

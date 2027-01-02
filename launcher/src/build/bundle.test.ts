@@ -68,7 +68,7 @@ test("the workers sit beside the runtime bundle that starts them, whichever modu
 test("the launcher bundle starts under the shipped Bun and prints its usage", () => {
   const { code, output } = runBundled("launcher/src/main.js", ["--help"]);
   assert.equal(code, 0, output);
-  assert.match(output, /Usage: mine-ai/u);
+  assert.match(output, /Usage: craftyfolk/u);
 });
 
 test("the brain bundle loads its building styles from brain/building-styles, one folder above its own", () => {

@@ -14,14 +14,14 @@ import { guardWithJobObject, realStartDeps, runStartCommand, type StartDeps } fr
 
 export const COMMANDS = ["console", "start", "stop", "status", "doctor", "install", "configure", "bot", "help"] as const;
 
-export const USAGE = `Usage: mine-ai <command>
+export const USAGE = `Usage: craftyfolk <command>
   help | --help | -h            show this text (nothing is started)
-  console                       open Mine AI (starts it if needed; closing the window stops it)
+  console                       open CraftyFolk (starts it if needed; closing the window stops it)
   start                         run the background launcher (the console does this for you)
-  stop                          stop Mine AI
+  stop                          stop CraftyFolk
   status                        what is running
   doctor                        versions, GPU answer, ports, settings and the last errors, for a bug report
-  bot start|stop <persona id or name>   start or stop one bot while Mine AI runs
+  bot start|stop <persona id or name>   start or stop one bot while CraftyFolk runs
   install <gpu|disk|ollama|ollama-remove|model|model-remove|java|server|endpoint-test|endpoint-models> [--accept-eula] [--dir <ollama folder>] [--no-model] [--json <file>]
             (--dir: ollama and disk only; --no-model: disk only; disk lists the free space and what a local model and server need)
   install disk [--server-program paper|vanilla]

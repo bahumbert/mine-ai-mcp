@@ -67,7 +67,7 @@ for (const [title, text, platform] of [
   test(`readDataRootFile refuses a file that is ${title}, naming the file and the value`, () => {
     assert.throws(
       () => readDataRootFile("C:\\App", fileHolding(text), platform),
-      (error: Error) => error.message.includes(DATA_ROOT_FILE) && error.message.includes("reinstall Mine AI") && error.message.includes("full path") && error.message.includes(`("${text.replace(/^\uFEFF/u, "").trim()}")`),
+      (error: Error) => error.message.includes(DATA_ROOT_FILE) && error.message.includes("reinstall CraftyFolk") && error.message.includes("full path") && error.message.includes(`("${text.replace(/^\uFEFF/u, "").trim()}")`),
     );
   });
 }

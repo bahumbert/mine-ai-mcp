@@ -150,7 +150,7 @@ async function moveWorldBackForVanilla(before: Settings, after: Settings, root: 
   if (!goesToVanilla || wasVanilla || !worldRanOnPaper(serverDir)) return [];
   const launcherRuns = deps.findRunningLauncher ?? (() => findRunningLauncher(root));
   if (await launcherRuns() !== null) {
-    throw new ConfigureRefusal("Mine AI is running, and this world has run on Paper (its Nether and End are in world_nether and world_the_end): going back to vanilla moves them into the world folder. Run `mine-ai stop`, then run this again.");
+    throw new ConfigureRefusal("CraftyFolk is running, and this world has run on Paper (its Nether and End are in world_nether and world_the_end): going back to vanilla moves them into the world folder. Run `craftyfolk stop`, then run this again.");
   }
   try {
     return await moveDimensionsBack(serverDir);
@@ -206,7 +206,7 @@ export async function runConfigureCommand(args: readonly string[], context: CliC
     context.err(error.message);
     return 1;
   }
-  if (moved.length > 0) context.out("To use vanilla, Mine AI puts Paper's Nether and End folders back inside the world folder.");
+  if (moved.length > 0) context.out("To use vanilla, CraftyFolk puts Paper's Nether and End folders back inside the world folder.");
   moved.forEach((line) => context.out(line)); // before the save: a save that fails must not hide that the folders moved
   if (loaded.server.kind === "local" && loaded.server.program === "paper" && next.server.kind === "local" && next.server.program === "vanilla") {
     context.out("Paper's downloaded server files are kept for a switch back. They still use disk space; nothing is deleted.");

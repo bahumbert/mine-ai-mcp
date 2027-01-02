@@ -97,7 +97,7 @@ export async function acquireLauncherLock(root: string, deps: LockDeps & { ownPi
     // Another launcher may have replaced the stale lock since it was read: only remove what was judged stale.
     if (JSON.stringify(readLock(root)) === JSON.stringify(lock)) rmSync(file, { force: true });
   }
-  throw new Error(`Could not take ${file}: another launcher keeps replacing it. Close Mine AI and try again.`);
+  throw new Error(`Could not take ${file}: another launcher keeps replacing it. Close CraftyFolk and try again.`);
 }
 
 /** Records the control port the launcher listens on, for the console and the `stop`, `status` and `bot` commands. */
@@ -276,7 +276,7 @@ async function route(request: IncomingMessage, response: ServerResponse, port: n
 
 function attachConsole(response: ServerResponse, handlers: ControlHandlers, attached: Console): void {
   const { phase } = handlers.status();
-  if (phase === "stopping" || phase === "stopped") return sendJson(response, 503, { ok: false, message: "Mine AI is stopping; wait a few seconds, then open the console again." });
+  if (phase === "stopping" || phase === "stopped") return sendJson(response, 503, { ok: false, message: "CraftyFolk is stopping; wait a few seconds, then open the console again." });
   attached.attach(response);
 }
 

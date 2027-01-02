@@ -30,7 +30,7 @@ const stamp = (n: number): string => `2026-10-30T10:${String(n).padStart(2, "0")
 test("lists the versions, the GPU answer and the settings path", async () => {
   const { root, manifest, settings, deps } = fixture();
   const text = (await runDoctor(root, manifest, settings, deps)).join("\n");
-  assert.match(text, new RegExp(`Mine AI ${manifest.version.replaceAll(".", "\\.")}`, "u"));
+  assert.match(text, new RegExp(`CraftyFolk ${manifest.version.replaceAll(".", "\\.")}`, "u"));
   assert.match(text, /Bun 1\.4\.2/u);
   assert.match(text, /Ollama 0\.35\.0/u);
   assert.match(text, /Adapter 1: AMD Radeon RX 7900 XTX, 24\.0 GiB/u);
@@ -49,7 +49,7 @@ test("lists each port the stack uses and whether another program holds it", asyn
   const owners = { 25_565: "other", [settings.controlPort]: "mine-ai" } as const;
   const text = (await runDoctor(root, manifest, settings, { ...deps, portOwner: async (port) => (owners as Record<number, "other" | "mine-ai">)[port] ?? "free" })).join("\n");
   assert.match(text, /25565.*another program/u);
-  assert.match(text, new RegExp(`${settings.controlPort}.*in use by Mine AI`, "u"));
+  assert.match(text, new RegExp(`${settings.controlPort}.*in use by CraftyFolk`, "u"));
   assert.match(text, new RegExp(`${manifest.ollama.port}.*free`, "u"));
 });
 

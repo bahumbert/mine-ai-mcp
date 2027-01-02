@@ -35,7 +35,7 @@ export interface DoctorDeps {
   portOwner(port: number): Promise<"free" | "mine-ai" | "other">;
 }
 
-const PORT_OWNER_TEXT = { free: "free", "mine-ai": "in use by Mine AI", other: "in use by another program (Mine AI picks the next free port)" } as const;
+const PORT_OWNER_TEXT = { free: "free", "mine-ai": "in use by CraftyFolk", other: "in use by another program (CraftyFolk picks the next free port)" } as const;
 
 /** The ports the running launcher holds: its control port, its bots' hosts, our Ollama and the local server. */
 async function portsHeldByLauncher(root: string, manifest: Manifest): Promise<ReadonlySet<number>> {
@@ -147,9 +147,9 @@ export async function runDoctor(root: string, manifest: Manifest, settings: Sett
   const installed = loadInstallState(root);
   const errors = lastErrorLines(root);
   return [
-    `Mine AI ${manifest.version} on ${deps.platform}, Bun ${deps.bunVersion}`,
-    ollama === null ? "Ollama: not installed (run `mine-ai install ollama`, or use a remote endpoint)" : `Ollama ${ollama}${installed.ollama ? ` (${installed.ollama === "installed" ? "installed by Mine AI" : "yours, left as it is"})` : ""}`,
-    deps.javaInstalled() ? "Java: installed" : "Java: not installed (only needed for a local server: `mine-ai install java`)",
+    `CraftyFolk ${manifest.version} on ${deps.platform}, Bun ${deps.bunVersion}`,
+    ollama === null ? "Ollama: not installed (run `craftyfolk install ollama`, or use a remote endpoint)" : `Ollama ${ollama}${installed.ollama ? ` (${installed.ollama === "installed" ? "installed by CraftyFolk" : "yours, left as it is"})` : ""}`,
+    deps.javaInstalled() ? "Java: installed" : "Java: not installed (only needed for a local server: `craftyfolk install java`)",
     "GPU:",
     ...(await deps.gpuSummary()).map((line) => `  ${line}`),
     "Disk:",

@@ -134,7 +134,7 @@ test("a persona id is sent escaped, so a path in it cannot change the route", ()
 
 for (const [label, run, pattern] of [
   ["status", runStatusCommand, /not running/u],
-  ["bot start", (context: CliContext, deps: ControlCommandDeps) => runBotCommand(["start", "ayla"], context, deps), /mine-ai console/u],
+  ["bot start", (context: CliContext, deps: ControlCommandDeps) => runBotCommand(["start", "ayla"], context, deps), /craftyfolk console/u],
 ] as const) {
   test(`${label} with Mine AI not running: a line saying so and exit 1`, async () => {
     const t = setup(() => null);

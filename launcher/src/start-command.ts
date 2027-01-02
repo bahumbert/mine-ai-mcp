@@ -83,14 +83,14 @@ function launcherLog(root: string): (line: string) => void {
 
 function describeLeftovers(report: StaleReport): string[] {
   return [
-    ...report.killed.map((record) => `Ended ${record.name} (pid ${record.pid}), left running by an earlier Mine AI that did not close properly.`),
+    ...report.killed.map((record) => `Ended ${record.name} (pid ${record.pid}), left running by an earlier CraftyFolk that did not close properly.`),
     ...report.failed.map(({ record, error }) => `Could not end ${record.name} (pid ${record.pid}): ${error}. End ${record.image}.exe in Task Manager.`),
-    ...report.launcherStillRunning.map((record) => `Left ${record.name} (pid ${record.pid}) alone: the Mine AI launcher that started it (pid ${record.parentPid}) is still running (it may only be slow to answer), so this start can clash with it for the world and the ports. To keep only one, close this window and run \`mine-ai stop\`.`),
+    ...report.launcherStillRunning.map((record) => `Left ${record.name} (pid ${record.pid}) alone: the CraftyFolk launcher that started it (pid ${record.parentPid}) is still running (it may only be slow to answer), so this start can clash with it for the world and the ports. To keep only one, close this window and run \`craftyfolk stop\`.`),
   ];
 }
 
 function updateLine(update: AvailableUpdate): string {
-  return `Mine AI ${update.latest} is available${update.url ? `: ${update.url}` : ""}. Run the new installer to update; your worlds, bots and settings are kept.`;
+  return `CraftyFolk ${update.latest} is available${update.url ? `: ${update.url}` : ""}. Run the new installer to update; your worlds, bots and settings are kept.`;
 }
 
 /** Runs the launcher until the stack has stopped. Exit code 0 after a normal stop, 1 when the stack could not start. */
@@ -105,7 +105,7 @@ export async function runStartCommand(context: CliContext, deps: StartDeps = rea
   }
   const lock = await acquireLauncherLock(context.root, deps.lock);
   if (lock.kind === "running") {
-    context.out("Mine AI is already running. Open its console with `mine-ai console`, or stop it with `mine-ai stop`.");
+    context.out("CraftyFolk is already running. Open its console with `craftyfolk console`, or stop it with `craftyfolk stop`.");
     return 0;
   }
   try {
@@ -126,7 +126,7 @@ async function runLauncher(context: CliContext, manifest: Manifest, settings: Se
   // Only after the lock is ours: this ends every child a crashed launcher left, which would include a live launcher's.
   describeLeftovers(await deps.cleanupStale(context.root)).forEach(say);
   const warning = deps.guardChildren();
-  if (warning) say(`Warning: ${warning}. If Mine AI is killed from Task Manager, its bots, server and Ollama are not ended with it: end them by hand.`);
+  if (warning) say(`Warning: ${warning}. If CraftyFolk is killed from Task Manager, its bots, server and Ollama are not ended with it: end them by hand.`);
   encryptClearKey(context.root, settings, deps.settings, say);
   const stack = createStack(settings, manifest, deps.createChildren(context.root), context.root, deps.stackDeps(say, context.root));
   let finish: () => void = () => {};
@@ -155,7 +155,7 @@ function encryptClearKey(root: string, settings: Settings, options: SettingsOpti
     saveSettings(root, settings, options);
     say(line);
   } catch (error) {
-    say(`Could not encrypt the API key in ${settingsPath(root)}: ${(error as Error).message}. It stays in the file as it was and Mine AI starts with it. Start Mine AI again to retry, or enter the key again with mine-ai configure --llm-remote <url> <key> <model>.`);
+    say(`Could not encrypt the API key in ${settingsPath(root)}: ${(error as Error).message}. It stays in the file as it was and CraftyFolk starts with it. Start CraftyFolk again to retry, or enter the key again with craftyfolk configure --llm-remote <url> <key> <model>.`);
   }
 }
 
@@ -163,7 +163,7 @@ function encryptClearKey(root: string, settings: Settings, options: SettingsOpti
 async function stopIfNoConsoleAttaches(control: ControlServer, deps: StartDeps, say: (line: string) => void, beginStop: BeginStop): Promise<void> {
   await deps.sleep(CONSOLE_ATTACH_GRACE_MS);
   if (control.hasConsoleAttached()) return;
-  say("No console attached, so Mine AI stops. Open it again from the Start menu.");
+  say("No console attached, so CraftyFolk stops. Open it again from the Start menu.");
   beginStop("no console attached");
 }
 
@@ -175,8 +175,8 @@ function controlHandlers(stack: StackState, beginStop: BeginStop): ControlHandle
     status: () => describeStack(stack),
     startBot: (id) => startBot(stack, id),
     stopBot: (id) => stopBot(stack, id),
-    stop: async () => beginStop("mine-ai stop"),
-    onLastStreamClosed: () => beginStop("the last Mine AI window was closed"),
+    stop: async () => beginStop("craftyfolk stop"),
+    onLastStreamClosed: () => beginStop("the last CraftyFolk window was closed"),
   };
 }
 
@@ -185,7 +185,7 @@ async function startServices(stack: StackState, manifest: Manifest, settings: Se
   try {
     await bringUpStack(stack);
   } catch (error) {
-    stack.problem = `Mine AI could not start: ${(error as Error).message}`;
+    stack.problem = `CraftyFolk could not start: ${(error as Error).message}`;
     stack.phase = "failed";
     say(stack.problem);
   }

@@ -170,8 +170,8 @@ const STOP_TRIGGERS: readonly (readonly [string, string, (launched: Awaited<Retu
   ["SIGBREAK", "Ctrl+Break", ({ run }) => run.signal("SIGBREAK")],
   ["SIGHUP (its console window was closed)", "its window was closed", ({ run }) => run.signal("SIGHUP")],
   ["SIGTERM", "asked to end", ({ run }) => run.signal("SIGTERM")],
-  ["the last console closing", "the last Mine AI window was closed", async ({ base }) => (await attach(base)).hangUp()],
-  ["the stop command", "mine-ai stop", async ({ post }) => void (await post("/stop"))],
+  ["the last console closing", "the last CraftyFolk window was closed", async ({ base }) => (await attach(base)).hangUp()],
+  ["the stop command", "craftyfolk stop", async ({ post }) => void (await post("/stop"))],
 ];
 for (const [trigger, reason, fire] of STOP_TRIGGERS) {
   test(`${trigger} runs the ordered stop and launcher.log says "${reason}", each step and the end`, () =>

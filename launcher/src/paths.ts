@@ -51,7 +51,7 @@ export function readDataRootFile(app: string, read: (path: string) => Buffer = r
   }
   const folder = text.replace(/^﻿/u, "").trim();
   if (folder === "" || !(platform === "win32" ? win32 : posix).isAbsolute(folder)) {
-    throw new Error(`${file} does not hold an absolute folder ("${folder}"); write the full path of your data folder in it, or reinstall Mine AI.`);
+    throw new Error(`${file} does not hold an absolute folder ("${folder}"); write the full path of your data folder in it, or reinstall CraftyFolk.`);
   }
   return folder;
 }

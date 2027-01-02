@@ -10,7 +10,7 @@ const STOP_WAIT_MS = 180_000;
 const POLL_MS = 500;
 const PORT_WAIT_MS = 10_000;
 const SHORT_REQUEST_TIMEOUT_MS = 5_000;
-const NOT_RUNNING = "Mine AI is not running.";
+const NOT_RUNNING = "CraftyFolk is not running.";
 /**
  * `stop` ends with this when a launcher is alive but will not stop (still starting, silent, or not finished in time). The installer
  * (`STOP_REFUSED_EXIT_CODE` in mine-ai.iss) cancels an update or skips the uninstaller's removals only on this code: exit 1 is also
@@ -60,7 +60,7 @@ async function findLauncherWithPort(deps: ControlCommandDeps): Promise<LauncherL
   }
 }
 
-const STILL_STARTING = "Mine AI is still starting; try again in a few seconds.";
+const STILL_STARTING = "CraftyFolk is still starting; try again in a few seconds.";
 
 /** Stops the running launcher and waits for it to finish; with none running, ends what a crashed one left (so an update can replace the files). */
 export async function runStopCommand(context: CliContext, deps: ControlCommandDeps): Promise<number> {
@@ -71,11 +71,11 @@ export async function runStopCommand(context: CliContext, deps: ControlCommandDe
   }
   if (launcher === null) {
     const report = await deps.cleanupStale(context.root);
-    report.killed.forEach((record) => context.out(`Ended ${record.name} (pid ${record.pid}), left running by an earlier Mine AI.`));
+    report.killed.forEach((record) => context.out(`Ended ${record.name} (pid ${record.pid}), left running by an earlier CraftyFolk.`));
     const silent = [...new Set(report.launcherStillRunning.map((record) => record.parentPid))];
     if (silent.length > 0) {
       const left = report.launcherStillRunning.map((record) => `${record.name} (pid ${record.pid})`).join(", ");
-      context.out(`Mine AI's launcher (pid ${silent.join(", ")}) is still running but not answering, so it was left alone: ${left}. Wait a minute and run stop again; if it stays silent, end that process (pid ${silent.join(", ")}) in Task Manager, then run stop once more to end what it left.`);
+      context.out(`CraftyFolk's launcher (pid ${silent.join(", ")}) is still running but not answering, so it was left alone: ${left}. Wait a minute and run stop again; if it stays silent, end that process (pid ${silent.join(", ")}) in Task Manager, then run stop once more to end what it left.`);
       return STOP_REFUSED_EXIT_CODE;
     }
     context.out(NOT_RUNNING);
@@ -85,12 +85,12 @@ export async function runStopCommand(context: CliContext, deps: ControlCommandDe
   const deadline = deps.now() + STOP_WAIT_MS;
   while (deps.now() < deadline) {
     if ((await deps.findRunningLauncher()) === null) {
-      context.out("Mine AI stopped.");
+      context.out("CraftyFolk stopped.");
       return 0;
     }
     await deps.sleep(POLL_MS);
   }
-  context.out(`Mine AI did not finish stopping within ${STOP_WAIT_MS / 1_000} s. End the bun.exe and java.exe of Mine AI in Task Manager (ollama.exe and llama-server.exe too, unless you run Ollama yourself), then try again.`);
+  context.out(`CraftyFolk did not finish stopping within ${STOP_WAIT_MS / 1_000} s. End the bun.exe and java.exe of CraftyFolk in Task Manager (ollama.exe and llama-server.exe too, unless you run Ollama yourself), then try again.`);
   return STOP_REFUSED_EXIT_CODE;
 }
 
@@ -106,7 +106,7 @@ export async function runStatusCommand(context: CliContext, deps: ControlCommand
     return 1;
   }
   const status = (await (await deps.fetch(controlUrl(launcher, "/status"), { signal: AbortSignal.timeout(SHORT_REQUEST_TIMEOUT_MS) })).json()) as StackStatus;
-  context.out(`Mine AI is ${status.phase}.`);
+  context.out(`CraftyFolk is ${status.phase}.`);
   if (status.problem) context.out(`Problem: ${status.problem}`);
   context.out(`Model: ${status.llm.model} (${status.llm.kind})`);
   context.out(`Server: ${status.join ?? "none set"}`);
@@ -118,14 +118,14 @@ export async function runStatusCommand(context: CliContext, deps: ControlCommand
 /** `bot start <id>` / `bot stop <id>`: the hook the in-game spawn commands will call. */
 export async function runBotCommand(args: readonly string[], context: CliContext, deps: ControlCommandDeps): Promise<number> {
   const [action, id] = args;
-  if ((action !== "start" && action !== "stop") || !id) throw new UsageError("bot needs start or stop and a persona id: mine-ai bot start <persona id>.");
+  if ((action !== "start" && action !== "stop") || !id) throw new UsageError("bot needs start or stop and a persona id: craftyfolk bot start <persona id>.");
   const launcher = await findLauncherWithPort(deps);
   if (launcher === STARTING) {
     context.out(STILL_STARTING);
     return 1;
   }
   if (launcher === null) {
-    context.out(`${NOT_RUNNING} Open it first with \`mine-ai console\`.`);
+    context.out(`${NOT_RUNNING} Open it first with \`craftyfolk console\`.`);
     return 1;
   }
   const answer = await post(launcher, `/bots/${encodeURIComponent(id)}/${action}`, deps);

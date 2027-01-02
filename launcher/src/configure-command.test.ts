@@ -293,7 +293,7 @@ test("--server-program bogus is refused naming both values; a missing or repeate
 
 const NO_LAUNCHER = { ...LOCAL_8GB, findRunningLauncher: async () => null };
 const LAUNCHER_RUNS = { ...LOCAL_8GB, findRunningLauncher: async () => ({ pid: 4242, controlPort: 5151, startedAt: 0 }) };
-const LAYOUT_NOTICE = "To use vanilla, Mine AI puts Paper's Nether and End folders back inside the world folder.";
+const LAYOUT_NOTICE = "To use vanilla, CraftyFolk puts Paper's Nether and End folders back inside the world folder.";
 const RETENTION_NOTICE = "Paper's downloaded server files are kept for a switch back. They still use disk space; nothing is deleted.";
 
 /** A server folder as Paper leaves it: `world` for the Overworld, the Nether (and the End when asked) in folders of their own. */
@@ -339,7 +339,7 @@ test("refuses while a launcher runs", async () => {
   const before = writeServerSetting(t, { kind: "local", port: 25_565, memoryMb: 2048, program: "paper" });
   const server = paperServerFolder(t, { withEnd: true });
   assert.equal(await runConfigureCommand(["--server-program", "vanilla"], t.context, LAUNCHER_RUNS), 1);
-  assert.match(t.out.join("\n"), /mine-ai stop/u);
+  assert.match(t.out.join("\n"), /craftyfolk stop/u);
   assert.equal(readFileSync(join(t.root, "settings.json"), "utf8"), before);
   assert.equal(worldRanOnPaper(server), true);
 });

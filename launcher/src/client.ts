@@ -35,7 +35,7 @@ function chatCommandsLine({ prefix, audience }: StackStatus["commands"]): string
   const commands = `${prefix}bots lists the bots, ${prefix}bot start <name> and ${prefix}bot stop <name> start and stop one`;
   if (audience === "everyone") return `In the game chat: ${commands}.`;
   if (audience === "listed-players") return `In the game chat, for the players in commands.players: ${commands}.`;
-  if (audience === "needs-players") return "Chat commands are off for everyone: add the players who may use them with mine-ai configure --command-players <name,name>.";
+  if (audience === "needs-players") return "Chat commands are off for everyone: add the players who may use them with craftyfolk configure --command-players <name,name>.";
   return "Chat commands are off (commands.enabled is false in the settings file).";
 }
 
@@ -57,14 +57,14 @@ export function emphasise(line: string, color: boolean): string {
 export function bannerLines(status: StackStatus, mark: (line: string) => string = (line) => line): string[] {
   // `!== false`: a launcher started before this field existed does not send it.
   const settingsFound = status.settingsFound !== false;
-  const lines = ["Mine AI"];
+  const lines = ["CraftyFolk"];
   if (settingsFound) lines.push(`Model: ${status.llm.kind === "local" ? `${status.llm.model} on this PC` : `${status.llm.model} on your remote endpoint`}`);
   if (status.server === "local") lines.push(mark(`Join from Minecraft Java ${status.minecraftVersion} at ${status.join}.`));
   else if (status.server === "remote") {
     lines.push(mark(`The bots join ${status.join}. That server must be vanilla or Paper Minecraft ${status.minecraftVersion} with online-mode=false.`));
-  } else if (settingsFound) lines.push(`No Minecraft server is set. Put one in ${status.settingsPath} ("server"), then open Mine AI again.`);
+  } else if (settingsFound) lines.push(`No Minecraft server is set. Put one in ${status.settingsPath} ("server"), then open CraftyFolk again.`);
   if (status.server !== "none") lines.push(mark(chatCommandsLine(status.commands)));
-  lines.push(`Settings: ${status.settingsPath}`, "Close this window to stop Mine AI.", "");
+  lines.push(`Settings: ${status.settingsPath}`, "Close this window to stop CraftyFolk.", "");
   return lines;
 }
 
@@ -102,9 +102,9 @@ async function ensureLauncher(deps: ConsoleDeps): Promise<{ launcher: LauncherLo
   let launcher = await deps.findRunningLauncher();
   let status = launcher?.controlPort ? await readStatus(launcher, deps) : null;
   if (status && (status.phase === "stopping" || status.phase === "stopped")) {
-    deps.write("Mine AI is still stopping from the last time; waiting for it to finish...");
+    deps.write("CraftyFolk is still stopping from the last time; waiting for it to finish...");
     const gone = await waitFor(deps, LAUNCHER_STOP_WAIT_MS, async () => (await deps.findRunningLauncher()) === null);
-    if (!gone) return "The previous Mine AI did not finish stopping. End the bun.exe and java.exe of Mine AI in Task Manager (ollama.exe and llama-server.exe too, unless you run Ollama yourself), then open Mine AI again.";
+    if (!gone) return "The previous CraftyFolk did not finish stopping. End the bun.exe and java.exe of CraftyFolk in Task Manager (ollama.exe and llama-server.exe too, unless you run Ollama yourself), then open CraftyFolk again.";
     launcher = null;
   }
   if (launcher === null) deps.startLauncher();
@@ -115,7 +115,7 @@ async function ensureLauncher(deps: ConsoleDeps): Promise<{ launcher: LauncherLo
     if (lock && current) found = { launcher: lock, status: current };
     return found !== null;
   });
-  return appeared && found ? found : `Mine AI did not start within ${LAUNCHER_START_WAIT_MS / 1_000} s. Its logs are in ${deps.logsFolder}.`;
+  return appeared && found ? found : `CraftyFolk did not start within ${LAUNCHER_START_WAIT_MS / 1_000} s. Its logs are in ${deps.logsFolder}.`;
 }
 
 /** The text of each `data:` line of an event stream, until the stream ends (the launcher stopped or died). */
@@ -146,7 +146,7 @@ async function showAttachedStream(deps: ConsoleDeps, launcher: LauncherLock): Pr
   try {
     const attached = await deps.fetch(`http://127.0.0.1:${launcher.controlPort}/attach`, { headers: { [CONTROL_HEADER]: "1" }, ...NO_IDLE_TIMEOUT });
     if (!attached.ok || attached.body === null) {
-      deps.write(`Could not attach to Mine AI (HTTP ${attached.status}).`);
+      deps.write(`Could not attach to CraftyFolk (HTTP ${attached.status}).`);
       return "error";
     }
     for await (const event of streamLines(attached.body)) {
@@ -155,10 +155,10 @@ async function showAttachedStream(deps: ConsoleDeps, launcher: LauncherLock): Pr
     }
   } catch (error) {
     // Not "is stopping": with another window attached, or a launcher that is already gone, the stack does not stop now.
-    deps.write(`This window lost its connection to Mine AI (${fetchErrorText(error)}). Mine AI stops when no window is left open. Open it again from the Start menu.`);
+    deps.write(`This window lost its connection to CraftyFolk (${fetchErrorText(error)}). CraftyFolk stops when no window is left open. Open it again from the Start menu.`);
     return "error";
   }
-  deps.write("Mine AI has stopped.");
+  deps.write("CraftyFolk has stopped.");
   return startFailed ? "error" : "ended";
 }
 
