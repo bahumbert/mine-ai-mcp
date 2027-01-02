@@ -30,10 +30,17 @@ export const VIEW_STATUS_DESCRIPTION =
 const positionSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number() });
 const nearbyReachSchema = z.strictObject({ name: z.string(), distance: z.number().nonnegative() });
 
+/** A cell named in the request: the input's own schema, so its x, y and z say they are absolute (the output's positionSchema does not). */
+const cellInputSchema = z.strictObject({
+  x: z.number().describe("Absolute world x of the cell."),
+  y: z.number().describe("Absolute world y of the cell."),
+  z: z.number().describe("Absolute world z of the cell."),
+});
+
 /** `exit`: a cell the bot would stand in to leave; `bed`: a bed's cell. Each is answered only when given. */
 export const viewStatusInputSchema = z.strictObject({
-  exit: positionSchema.optional(),
-  bed: positionSchema.optional(),
+  exit: cellInputSchema.optional(),
+  bed: cellInputSchema.optional(),
 });
 export type ViewStatusInput = z.input<typeof viewStatusInputSchema>;
 export type ViewStatusRequest = z.output<typeof viewStatusInputSchema>;
