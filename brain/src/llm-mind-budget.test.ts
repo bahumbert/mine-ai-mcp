@@ -1151,7 +1151,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The dig_shelter usage line's new step-2 text (plan 2027-01-01-interview-haiku-texts Task 1: "unless night is under 0.4 min
 // away or here; ... add \"home\":true to shut yourself in there") moved the edge up 28 tokens, from 10990 to 11018 (a scan in
 // steps of 1 from 10900 to 11300, 2027-01-01); the budget stays 11042, which keeps the facts line.
-const DEATH_TRIP_FACTS_EDGE = 11018;
+// The farm line's new clause (Task 8, 49 characters) moved the edge up 15, from 11018 to 11033 (a scan in steps of 1 from 11018 to 11039, 2027-01-02:
+// red at 11032, green at 11033); the work budget rises to 11057 (from 11042).
+const DEATH_TRIP_FACTS_EDGE = 11033;
 
 /** The village parts of the longest work call: an agreed move's room line with every place, and the longest wall list. */
 function moveAndWallWorst() {
@@ -1163,7 +1165,7 @@ function moveAndWallWorst() {
 }
 
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 11042);
+  assert.equal(PROMPT_BUDGET.work, 11057);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst(), ...moveAndWallWorst() };
@@ -1190,7 +1192,9 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
 // The dig_shelter usage line's new step-2 text (plan 2027-01-01-interview-haiku-texts Task 1) moved the asked-again edge up 28 tokens,
 // from 11014 to 11042 (a scan in steps of 1 from 10900 to 11300, 2027-01-01: the tried form whole from 11005; the asked-again
 // form shrinks its trip deaths at 11041 and keeps them at 11042); the budget stays 11042.
-const ASKED_AGAIN_WHOLE_EDGE = 11042;
+// The farm line's new clause (plan 2027-01-01-interview-haiku-texts Task 8, 49 characters) moved the asked-again edge up 15 tokens, from 11042 to 11057
+// (the test's shed check at 11056 and keep check at 11057, 2027-01-02); the work budget rises to 11057 (from 11042).
+const ASKED_AGAIN_WHOLE_EDGE = 11057;
 const TRIP_DEATHS_LEFT_OUT = "situation-event: trip deaths left out of Not listed";
 test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
   const worst = workWorst();
