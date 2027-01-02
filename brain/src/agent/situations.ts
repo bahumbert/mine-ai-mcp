@@ -189,7 +189,7 @@ export function coordinates(at: Position): string {
 export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boolean, homes: readonly KnownPlace[], arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position }): string {
   const cause = death.cause === null || oneLine(death.cause) === "" ? "" : JSON.stringify(cut(oneLine(death.cause), 120));
   const hour = snapshot.clock?.timeOfDay;
-  const prefix = night ? `It is night${hour === undefined ? "" : ` (day comes in ${minutesToDay(hour).toFixed(1)} min)`}. ` : "";
+  const prefix = night ? `${snapshot.clock?.phase === "day" ? "It is evening" : "It is night"}${hour === undefined ? "" : ` (day comes in ${minutesToDay(hour).toFixed(1)} min)`}. ` : "";
   const age = death.worldTicksAgo === null ? `${Number(death.minutesAgo.toFixed(1))} min` : `${(death.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min`;
   const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";
   const places = deathPlaces(snapshot);
@@ -493,7 +493,9 @@ export class SituationWatch {
     if (newest !== null && !sameCoverKey(key, coverKey(newest.snapshot, this.#nightKey))) return;
     this.#cover = covered ? { key, readAt } : null;
     if (newest !== null || !this.canRaiseNight(snapshot) || covered) return;
-    this.raiseOrHoldNight(snapshot, `Night has just fallen ${nightFull(this.minutesToDay()!, snapshot.clock)}`);
+    // Before the bed window (phase day) the night is still to come; the words change, the facts after them do not.
+    const fallen = snapshot.clock?.phase === "day" ? "Night is about to fall" : "Night has just fallen";
+    this.raiseOrHoldNight(snapshot, `${fallen} ${nightFull(this.minutesToDay()!, snapshot.clock)}`);
   }
 
   /** Set handled before notifying the host, so reentrant observations cannot duplicate a night. */
