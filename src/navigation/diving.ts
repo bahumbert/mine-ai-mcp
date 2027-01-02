@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { airSupplyTicks } from "../world/air-supply.js";
+import { airSupplyTicks, FULL_AIR_TICKS } from "../world/air-supply.js";
 import { botEyesInWater, standingEyesInWater } from "../world/eyes-in-water.js";
 import { elapsedSince, monotonicNow } from "../utils/monotonic-clock.js";
 import { waitForPhysicsTicks } from "../utils/physics-ticks.js";
@@ -71,7 +71,6 @@ class BreathingStops {
   }
 }
 
-const FULL_AIR_TICKS = 300;
 /** How long a submerged bot with no air metadata is watched before the air is taken as unchanged. */
 const AIR_OBSERVATION_TICKS = 40;
 
@@ -307,7 +306,7 @@ export class Diving {
     if (!session?.owned || !surface || air === null || !this.bot.entity.onGround)
       return `Underwater stance unavailable at ${feet}: owned=${session?.owned === true}, escape=${!!surface}, air=${air}, grounded=${this.bot.entity.onGround}`;
     // A fresh dive must be able to finish this work, otherwise resurfacing would repeat forever.
-    if (swimTravelTicks(surface, feet) + ticks + swimTravelTicks(feet, surface) + DIVE_RESERVE_TICKS > 300)
+    if (swimTravelTicks(surface, feet) + ticks + swimTravelTicks(feet, surface) + DIVE_RESERVE_TICKS > FULL_AIR_TICKS)
       return `Underwater work needs ${ticks} ticks at ${feet}; the full dive exceeds one breath`;
     if (ticks + swimTravelTicks(feet, surface) + DIVE_RESERVE_TICKS <= air) return null;
     session.stop.abort(BREATHING_STOP);

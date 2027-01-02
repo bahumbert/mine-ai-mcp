@@ -2,8 +2,8 @@ import type { Bot } from "mineflayer";
 import { botEyesInWater } from "./eyes-in-water.js";
 import { SERVER_ANSWER_TICKS } from "./world-age.js";
 
-/** A full meter: what a body that was never under water has (`LivingEntity.getMaxAirSupply`). */
-const FULL_AIR_TICKS = 300;
+/** A full meter: what a body that was never under water has (`LivingEntity.getMaxAirSupply`). The one copy of the number. */
+export const FULL_AIR_TICKS = 300;
 
 /**
  * What one body (a login or a respawn starts a new one) has shown since the tracker attached. The server sends the air

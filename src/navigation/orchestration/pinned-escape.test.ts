@@ -323,7 +323,7 @@ const HOLE_BANK = { x: 1, y: -54, z: -1 } as const;
  */
 const POOL_LEDGE = { x: 1, y: 61, z: 0 } as const;
 const POOL_DIRT = { x: 2, y: 61, z: 0 } as const;
-function stillPoolCells(): Record<string, string> {
+function stillPoolCells(target = "dirt"): Record<string, string> {
   const cells: Record<string, string> = {};
   for (let x = -3; x <= 7; x += 1) for (let z = -2; z <= 2; z += 1) for (let y = 55; y <= 72; y += 1) {
     const wall = x === -3 || x === 7 || Math.abs(z) === 2;
@@ -331,10 +331,31 @@ function stillPoolCells(): Record<string, string> {
     let name = y > 66 || (!wall && y > 63) ? "air" : "water";
     if (wall && y <= 66) name = "bedrock";
     if (y <= 59 || (y === 60 && x >= 1) || (x === 2 && y === 62 && z === 0)) name = "stone";
-    if (x === POOL_DIRT.x && y === POOL_DIRT.y && z === POOL_DIRT.z) name = "dirt";
+    if (x === POOL_DIRT.x && y === POOL_DIRT.y && z === POOL_DIRT.z) name = target;
     cells[`${x},${y},${z}`] = name;
   }
   return cells;
+}
+
+/** A step up onto the pool ledge with an empty bag, then a dig of the block beside it: the body lands afloat first, so the dig is priced on the floor. */
+async function digAtPoolLedge(ticksPerSecond: number, target = "dirt"):
+  Promise<{ readonly status: string; readonly grounded: boolean } | null> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, groundY: null, position: new Vec3(0.5, 60, 0.5), cells: stillPoolCells(target),
+    carried: {}, server: { ticksPerSecond }, simulatePhysics: true });
+  installNativeDigClock(bot);
+  await clock.advance(2_000); // the server reports the air
+  await using navigation = createNavigationRuntime(bot);
+  let dig: { readonly status: string; readonly grounded: boolean } | null = null;
+  const out = await clock.settle(navigation.navigate({ goal: exactBlockGoal(POOL_LEDGE), movements: createMovements(bot),
+    onArrival: async ({ signal }) => {
+      const dug = await navigation.breakBlockInPlace({ movements: createMovements(bot), position: POOL_DIRT, signal });
+      dig = { status: dug.status === "failed" ? dug.reason : dug.status, grounded: bot.entity.onGround };
+      return { kind: "completed" };
+    } }), 60_000, 1_000);
+  assert.equal(out.status, "completed", JSON.stringify(out));
+  return dig;
 }
 
 for (const ticksPerSecond of [20, 10]) {
@@ -373,23 +394,14 @@ for (const ticksPerSecond of [20, 10]) {
     assert.equal(out.result.status, "succeeded", JSON.stringify(out.result));
   });
 
-  test(`a dig at the end of a step up onto a ledge in still water starts from the ledge (${ticksPerSecond} tps)`, async () => {
-    const clock = createFakeClock({ mode: "mocked" });
-    using _timers = clock.install();
-    const { bot } = createFakeBot({ clock, groundY: null, position: new Vec3(0.5, 60, 0.5), cells: stillPoolCells(),
-      carried: { iron_shovel: 1 }, server: { ticksPerSecond }, simulatePhysics: true });
-    installNativeDigClock(bot);
-    await clock.advance(2_000); // the server reports the air
-    await using navigation = createNavigationRuntime(bot);
-    let dig: { readonly status: string; readonly grounded: boolean } | null = null;
-    const out = await clock.settle(navigation.navigate({ goal: exactBlockGoal(POOL_LEDGE), movements: createMovements(bot),
-      onArrival: async ({ signal }) => {
-        const dug = await navigation.breakBlockInPlace({ movements: createMovements(bot), position: POOL_DIRT, signal });
-        dig = { status: dug.status === "failed" ? dug.reason : dug.status, grounded: bot.entity.onGround };
-        return { kind: "completed" };
-      } }), 60_000, 1_000);
-    assert.equal(out.status, "completed", JSON.stringify(out));
-    assert.deepEqual(dig, { status: "broken", grounded: true });
+  test(`a dig by hand at the end of a step up onto a ledge in still water starts from the ledge (${ticksPerSecond} tps)`, async () => {
+    assert.deepEqual(await digAtPoolLedge(ticksPerSecond), { status: "broken", grounded: true });
+  });
+
+  // Kept: a dig too long for one breath even from the floor is still refused, and the text names the landed price.
+  test(`a stone dig by hand at the end of a step up is refused with the price from the floor (${ticksPerSecond} tps)`, async () => {
+    const dig = await digAtPoolLedge(ticksPerSecond, "stone");
+    assert.deepEqual(dig, { status: "Underwater work needs 750 ticks at (1, 61, 0); the full dive exceeds one breath", grounded: true });
   });
 }
 

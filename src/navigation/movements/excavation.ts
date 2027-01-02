@@ -9,6 +9,7 @@ import type { BreakEvaluation, DigContext, MovementPolicy } from "./policy.js";
 import type { ExpansionCells } from "./expansion-cells.js";
 import { STANCE_LANDING_TICKS } from "../steering/hold-water-position.js";
 import { DIVE_RESERVE_TICKS } from "../world/swimming.js";
+import { FULL_AIR_TICKS } from "../../world/air-supply.js";
 
 /** Mineflayer canDigBlock measures block centre from feet + 1.65, within 5.1 blocks. */
 export const DIG_REACH = 5.1;
@@ -346,8 +347,6 @@ function tracePaths(dx: number, dy: number, dz: number, ex: number, ey: number, 
   return paths;
 }
 
-/** A full breath of air, in server ticks: the air a body under water starts with. */
-const FULL_AIR_TICKS = 300;
 /**
  * The longest single dig planned or made with the eyes under water and no Water Breathing: what one full breath
  * leaves once the dive's reserve and the stance's landing are kept (plan 2026-12-28-fix-water-body, D2).

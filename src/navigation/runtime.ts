@@ -140,6 +140,10 @@ async function breakInPlaceWithinDive(
   options: Parameters<BreakBlockInPlace>[0],
 ): ReturnType<BreakBlockInPlace> {
   requireOpen();
+  // A body that arrived afloat lands on its floor first, as a route's own dig does (a step up can end above its ledge).
+  // The landing comes before the price: the estimate reads `onGround`, and a body still afloat is priced off the ground.
+  if (diving.owned && !bot.entity.onGround && botEyesInWater(bot))
+    await settleInWaterForDig(bot, liveBlockReader(bot), bot.entity.position.floored(), true, options.signal);
   const block = world.blockAt(options.position.x, options.position.y, options.position.z);
   const evaluation = options.movements.evaluateBreak(block, options.position, world);
   const ticks = options.movements.digTimeEstimator.estimate(block, evaluation.tool, {
@@ -148,9 +152,6 @@ async function breakInPlaceWithinDive(
     eyesWetStanding: false,
     ...navigationBot.observe().player,
   });
-  // A body that arrived afloat lands on its floor first, as a route's own dig does (a step up can end above its ledge).
-  if (diving.owned && !bot.entity.onGround && botEyesInWater(bot))
-    await settleInWaterForDig(bot, liveBlockReader(bot), bot.entity.position.floored(), true, options.signal);
   const refused = diving.beforeWork(ticks);
   if (refused !== null) {
     options.signal?.throwIfAborted();

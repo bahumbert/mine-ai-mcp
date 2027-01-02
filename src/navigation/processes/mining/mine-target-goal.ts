@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, cellKey } from "../../../utils/index.js";
+import { FULL_AIR_TICKS } from "../../../world/air-supply.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import { sourceInSight, USE_RAY_REACH } from "../../../world/liquid.js";
 import { excavateGoal, type StanceBreathReport } from "../../goals/excavate.js";
@@ -118,7 +119,7 @@ export function workingCells(
     // The in-place break refuses such a dig from this cell, so it is no stance to walk to.
     if (refusedForBreath(dig, onBreathRefusal)) return false;
     // Filter impossible work at full air. The runtime checks current air before the actual dig.
-    return admitsDive(read, cell, { origin: surface, airTicks: 300 }, digTicks(dig, position) + 20);
+    return admitsDive(read, cell, { origin: surface, airTicks: FULL_AIR_TICKS }, digTicks(dig, position) + 20);
   });
 }
 

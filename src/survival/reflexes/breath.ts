@@ -16,7 +16,7 @@ import { breathesByRising, swimmingRoof } from "../positioning/swim-escape.js";
 import { DIVE_RESERVE_TICKS } from "../../navigation/world/swimming.js";
 import { surface, type RoofDig } from "../responses/breath.js";
 import { suffocatingCell, unbury, unburyDigTicks, unburyPlan, type UnburyOutcome } from "../responses/unbury.js";
-import { airSupplyTicks } from "../../world/air-supply.js";
+import { airSupplyTicks, FULL_AIR_TICKS } from "../../world/air-supply.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 
 /** What the runner reports as the body's owner while the bot surfaces for air. */
@@ -30,8 +30,6 @@ const BREATH_LIMITS: ReflexLimits = { ceilingTicks: 800, noProgressTicks: 100, s
 const CLIMB_BLOCKS = 1;
 /** Check air every quarter second while another action or idle buoyancy owns movement. */
 const CHECK_INTERVAL_TICKS = 5;
-/** Air ticks on the server's meter while the bot breathes. */
-const FULL_AIR_TICKS = 300;
 /** Surfacing this many times within the window and radius means the action keeps diving to a place it cannot reach on one breath. */
 const REPEAT_FIRINGS = 3;
 const REPEAT_WINDOW_MS = 3 * 60_000;

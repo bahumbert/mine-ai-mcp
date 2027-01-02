@@ -1,14 +1,11 @@
 // The first-air-packet allowance of a dive from a dry start: how long and how far a leg may go on before the server's first air packet.
 import type { Bot } from "mineflayer";
-import { type FullAirProof, fullAirProofHolds, readAirSupply } from "../world/air-supply.js";
+import { FULL_AIR_TICKS, type FullAirProof, fullAirProofHolds, readAirSupply } from "../world/air-supply.js";
 import { hasQualifiedEyeWaterSample } from "../world/eyes-in-water.js";
 import { type ServerPacedSignal, serverPacedSignal } from "../world/server-paced.js";
 import { AGE_PACKET_TICKS, STALE_AGE_TICKS, serverPacedWallMs } from "../world/world-age.js";
 import { DIVE_RESERVE_TICKS } from "./world/swimming.js";
 import type { WorldView } from "./world/world.js";
-
-/** A full meter (`LivingEntity.getMaxAirSupply`). */
-const FULL_AIR_TICKS = 300;
 
 /**
  * Whether a dive may go on through the first-air-packet gap: the air it can have lost since its last dry proof, `charge`,
