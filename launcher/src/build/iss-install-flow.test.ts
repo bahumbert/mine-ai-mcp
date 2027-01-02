@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { STOP_REFUSED_EXIT_CODE } from "../control-commands.ts";
-import { code, codeFunctions, functionBody, iss, scriptLines } from "./iss-test-support.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { code, codeFunctions, functionBody, iss, repoRoot, scriptLines } from "./iss-test-support.ts";
 
 // The text of a function body with its line breaks and runs of spaces as one space, so a test pins the statements, not the layout.
 const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
@@ -358,4 +360,15 @@ test("a removal the player asked for logs its result, shows the detail unless it
   // Shown once, together, and only when the player can answer.
   assert.match(functionBody("ShowUninstallNotes"), /\(UninstallNotes <> ''\) and \(not UninstallSilent\)/u);
   assert.match(functionBody("NoteUninstall"), /Log\(/u);
+});
+
+// The setup installs `craftyfolk.cmd` beside the launcher: one line that runs the bundled launcher with the player's arguments. The
+// file is CRLF (a Windows batch file; `.gitattributes` keeps it so), and the setup changes no PATH, so no new command is on the player's PATH.
+test("the setup installs craftyfolk.cmd in the program folder, a CRLF line that runs the bundled launcher, and changes no PATH", () => {
+  const cmd = readFileSync(join(repoRoot, "packaging", "windows", "craftyfolk.cmd"), "utf8");
+  assert.equal(cmd, '@"%~dp0bun.exe" "%~dp0launcher\\src\\main.js" %*\r\n');
+  assert.match(iss, /^Source: "craftyfolk\.cmd"; DestDir: "\{app\}"; Flags: ignoreversion$/mu);
+  assert.doesNotMatch(iss, /^ChangesEnvironment=/mu);
+  assert.doesNotMatch(iss, /Subkey:\s*"[^"]*Environment"/iu);
+  assert.match(readFileSync(join(repoRoot, ".gitattributes"), "utf8"), /^\*\.cmd text eol=crlf$/mu);
 });

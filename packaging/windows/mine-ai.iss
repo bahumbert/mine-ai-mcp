@@ -101,6 +101,8 @@ Type: files; Name: "{userprograms}\Mine AI\Uninstall Mine AI.lnk"
 Type: dirifempty; Name: "{userprograms}\Mine AI"
 
 [Files]
+; The command `craftyfolk` in the program folder: one line that runs the launcher. The setup changes no PATH.
+Source: "craftyfolk.cmd"; DestDir: "{app}"; Flags: ignoreversion
 ; The app, without the personas: a user's edit of a persona survives updates (second entry).
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "\personas\*"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#StageDir}\personas\*"; DestDir: "{code:DataDir}\personas"; Flags: onlyifdoesntexist uninsneveruninstall
