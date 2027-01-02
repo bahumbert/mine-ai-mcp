@@ -10,12 +10,14 @@
  * What counts (2026-12-29): the nine names of `HIDE_CAP_BLOCKS` first, then every other carried
  * item whose block is one full cube in every state and does not fall (game data:
  * the registry's collision shapes and `isFallingBlock`, no name list), by carried
- * count, most first. Stairs, slabs, chests, torches, sand and gravel count for nothing.
+ * count, most first. Stairs, slabs, chests, torches, sand and gravel count for nothing, and so does
+ * a member of the `storage` family (a shulker box keeps its items: a wall must not take them away, 2027-01-02).
  * A caller that passes its own list (the End's `DRAGON_PROTECTION_BLOCKS`, a hide's
  * `blockNames`) counts only that list.
  */
 import type { Bot } from "mineflayer";
 import { isFallingBlock } from "../../../world/block-classes.js";
+import { hasItemFamily } from "../../../world/item-families.js";
 import { isFullCube } from "../../../world/placement.js";
 
 type Item = ReturnType<Bot["inventory"]["items"]>[number];
@@ -41,7 +43,10 @@ type Registry = Bot["registry"];
 /** Per registry, the verdict on each block name, read once: the registry does not change. */
 const cubeVerdicts = new WeakMap<Registry, Map<string, boolean>>();
 
-/** Whether the block is one full cube in every state and does not fall (O2): read from the game data. */
+/**
+ * Whether the block is one full cube in every state and does not fall (O2): read from the game data. A member of the
+ * `storage` family is no cap: a shulker box is a full cube that holds items (2027-01-02).
+ */
 export function isCapCube(bot: Bot, name: string): boolean {
   const verdicts = cubeVerdicts.get(bot.registry) ?? new Map<string, boolean>();
   cubeVerdicts.set(bot.registry, verdicts);
@@ -50,7 +55,7 @@ export function isCapCube(bot: Bot, name: string): boolean {
     verdict = readCapCube(bot.registry, name);
     verdicts.set(name, verdict);
   }
-  return verdict;
+  return verdict && !hasItemFamily(bot, name, "storage");
 }
 
 function readCapCube(registry: Registry, name: string): boolean {

@@ -282,22 +282,8 @@ for (const rate of [20, 10]) {
  * where each one starts after the lid stands.)
  */
 for (const rate of [20, 10]) test(`a pass on a capped pit with open sides and nothing carried places no side, at ${rate} tps`, async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  const harness = createFakeBot({ clock, health: 7, position: { x: 0.5, y: 61, z: 0.5 }, server: { ticksPerSecond: rate },
-    carried: {}, cells: { "0,63,0": "cobblestone" } });
-  const { bot } = harness;
+  const { clock, bot, harness, build } = finishedPitPass(rate, { "-1,61,0": "air", "-1,62,0": "air" }, {}, 5_000);
   using _installed = clock.install();
-  const context = combatTestContext(bot);
-  const build: ShelterBuild = {
-    bot,
-    options: { signal: new AbortController().signal, threatContext: context, maximumMs: 5_000, recoverTo: 7 },
-    itemUse: new CombatItemUse(bot, (ticks) => clock.sleep(ticks * 50)),
-    constructionDeadline: clock.now() + 5_000,
-    enclosed: false, dug: 0, walled: 0, capped: false, ate: null, swings: 0, recovery: null, refusal: null,
-    pass: 0, blockedCells: new Map(),
-    shaft: { origin: new Vec3(0, 64, 0), bottom: new Vec3(0, 61, 0), descended: 3, complete: true },
-  };
-  bot.entity.onGround = true;
   await clock.settle(constructShelterPass(build), 6_000);
   const sidesOpen = WEST.every((cell) => bot.blockAt(cell)?.name === "air");
   const placed = harness.server.packets.filter((packet) => packet.name === "block_place").length;
@@ -305,3 +291,69 @@ for (const rate of [20, 10]) test(`a pass on a capped pit with open sides and no
   assert.equal(placed, 0, "nothing is placed at all");
   assert.equal(clock.pendingGlobalTimers(), 0, "no timer is left after the pass");
 });
+
+/**
+ * A completed pit's bottom with its lid standing, one construction pass, and its deadline `deadlineMs` away: the pass places
+ * the sides it can from the bottom, and the time they take can pass the deadline (2027-01-02: a side landing after it).
+ */
+function finishedPitPass(rate: number, cells: Record<string, string>, carried: Record<string, number>, deadlineMs: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  // The lid and the pit's other three sides are standing; `cells` opens the sides under test.
+  const standing = { "0,63,0": "cobblestone", "1,61,0": "stone", "1,62,0": "stone", "0,61,1": "stone", "0,62,1": "stone", "0,61,-1": "stone", "0,62,-1": "stone", "-1,62,0": "stone" };
+  const harness = createFakeBot({ clock, health: 7, position: { x: 0.5, y: 61, z: 0.5 }, server: { ticksPerSecond: rate },
+    carried, cells: { ...standing, ...cells } });
+  const { bot } = harness;
+  const build: ShelterBuild = {
+    bot,
+    options: { signal: new AbortController().signal, threatContext: combatTestContext(bot), maximumMs: deadlineMs, recoverTo: 7 },
+    itemUse: new CombatItemUse(bot, (ticks) => clock.sleep(ticks * 50)),
+    constructionDeadline: clock.now() + deadlineMs,
+    enclosed: false, dug: 0, walled: 0, capped: true, ate: null, swings: 0, recovery: null, refusal: null,
+    pass: 0, blockedCells: new Map(),
+    shaft: { origin: new Vec3(0, 64, 0), bottom: SHAFT_BOTTOM, descended: 3, complete: true },
+  };
+  bot.entity.onGround = true;
+  return { clock, bot, harness, build };
+}
+
+/** The passes the hide runs: each one "again" until it ends (`hideInPlace`'s loop), at most 40 of them. */
+async function runPasses(build: ShelterBuild): Promise<Awaited<ReturnType<typeof constructShelterPass>>> {
+  for (let pass = 0; pass < 40; pass += 1) {
+    const result = await constructShelterPass(build);
+    if (result !== "again") return result;
+  }
+  throw new Error("the passes did not end in 40 tries");
+}
+
+for (const rate of [20, 10]) {
+  test(`a pit whose last open side is placed after the deadline is built, not failed, at ${rate} tps`, async () => {
+    const { clock, bot, build } = finishedPitPass(rate, { "-1,61,0": "air", "-1,62,0": "stone" }, { cobblestone: 1 }, 50);
+    using _installed = clock.install();
+    const result = await clock.settle(runPasses(build), 6_000);
+    assert.equal(result, "built", JSON.stringify(result));
+    assert.equal(bot.blockAt(WEST[0])?.name, "cobblestone", "the last side stands");
+    assert.equal(enclosedInPlace(bot), true, "the pit is closed");
+    assert.ok(clock.now() >= build.constructionDeadline, "the last side lands after the deadline");
+    assert.equal(clock.pendingGlobalTimers(), 0, "no timer is left after the pit is built");
+  });
+
+  test(`a pit closed at the deadline is still failed by a hazard that comes after it, at ${rate} tps`, async () => {
+    const { clock, bot, build } = finishedPitPass(rate, { "-1,61,0": "air", "-1,62,0": "stone" }, { cobblestone: 1 }, 50);
+    const options = { ...build.options, unsafe: () => (bot.blockAt(WEST[0])?.name === "cobblestone" ? "a creeper is hissing" : null) };
+    using _installed = clock.install();
+    const result = await clock.settle(runPasses({ ...build, options }), 6_000);
+    assert.equal(typeof result === "object" && result.kind, "failed", JSON.stringify(result));
+    assert.equal(typeof result === "object" && result.refusal?.cause, "hazard");
+    assert.equal(clock.pendingGlobalTimers(), 0, "no timer is left after the hazard");
+  });
+
+  test(`a pit still open at the deadline fails at the deadline, at ${rate} tps`, async () => {
+    const { clock, bot, build } = finishedPitPass(rate, { "-1,61,0": "air", "-1,62,0": "air" }, { cobblestone: 1 }, 50);
+    using _installed = clock.install();
+    const result = await clock.settle(runPasses(build), 6_000);
+    assert.equal(typeof result === "object" && result.kind, "failed", JSON.stringify(result));
+    assert.equal(typeof result === "object" && result.refusal?.cause, "deadline");
+    assert.equal(enclosedInPlace(bot), false, "the pit stays open");
+    assert.equal(clock.pendingGlobalTimers(), 0, "no timer is left after the failure");
+  });
+}

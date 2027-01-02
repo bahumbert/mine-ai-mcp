@@ -414,7 +414,10 @@ function hidePermitted({ bot, options }: ShelterBuild): boolean {
   return options.reason === "cover" ? permitsProtectiveHide(policy) : permitsHide(policy, recoveryAvailable(bot, food));
 }
 
-/** Why the hide must stop before another construction pass (a hazard, a ban, a liquid, the deadline), or null. */
+/**
+ * Why the hide must stop before another construction pass (a hazard, a ban, a liquid, the deadline), or null. The deadline
+ * fails an open cell only: a cell closed by the time it ends is built (`constructShelterPass`, `retryPitSide`; 2027-01-02).
+ */
 function constructionStopped(build: ShelterBuild): StepEnd | null {
   const { bot } = build;
   const hazard = shelterHazard(build);
@@ -423,7 +426,8 @@ function constructionStopped(build: ShelterBuild): StepEnd | null {
     return { kind: "failed", error: "[COMBAT_CONSTRAINED] Hiding is no longer permitted.", refusal: describeShelterRefusal(build, "constrained") };
   const liquid = shelterLiquidFailure(bot);
   if (liquid) return { ...liquid, refusal: describeShelterRefusal(build, "liquid") };
-  return monotonicNow() >= build.constructionDeadline ? shelterDeadlineFailure(build) : null;
+  if (monotonicNow() < build.constructionDeadline || enclosedInPlace(bot, build.options.blockNames)) return null;
+  return shelterDeadlineFailure(build);
 }
 
 /** Finish the other walls, but hand an open shelter back after three consecutive intruder-blocked passes. */
@@ -497,6 +501,7 @@ async function retryShaftCap(build: ShelterBuild): Promise<StepEnd | null> {
  */
 async function retryPitSide(build: ShelterBuild): Promise<StepEnd | null> {
   const { bot, options } = build;
+  options.signal.throwIfAborted();
   const stopped = constructionStopped(build);
   if (stopped) return stopped;
   if (!options.threatContext.policy.terrain.place || shelterBlocks(build) === 0 || enclosedInPlace(bot, options.blockNames)) return null;
@@ -529,6 +534,8 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
   options.signal.throwIfAborted();
   const stopped = constructionStopped(build);
   if (stopped) return stopped;
+  // The last side landed after the deadline: the cell is closed, so it is built and nothing is left to place (2027-01-02).
+  if (monotonicNow() >= build.constructionDeadline && enclosedInPlace(bot, options.blockNames)) return "built";
   build.pass += 1;
   const intruder = shelterIntruder(bot, options.threatContext);
   if (intruder && (constructionChanged(build, shelterFeet(bot)) ||

@@ -37,6 +37,12 @@ test("a lone furnace is a full cube and counts", () => {
   assert.equal(countCapBlocks(botCarrying({ furnace: 1 })), 1);
 });
 
+test("a shulker box is a full cube that holds items, so it is no wall: one shulker box and nine cobblestone count 9", () => {
+  const bot = botCarrying({ shulker_box: 1, cobblestone: 9 });
+  assert.ok(!capBlockNames(bot).includes("shulker_box"));
+  assert.equal(countCapBlocks(bot), 9);
+});
+
 test("a passed list counts only its own names, not the other cubes carried", () => {
   const bot = botCarrying({ andesite: 41 });
   assert.equal(countCapBlocks(bot, ["cobblestone"]), 0);
