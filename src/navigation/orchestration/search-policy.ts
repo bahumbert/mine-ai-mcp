@@ -5,8 +5,7 @@
  */
 import type { MovementKind } from "../movements/movement.js";
 import type { MovementPolicy, PolicyDecision } from "../movements/policy.js";
-import { type BodyHarm, lavaPrice, priceLavaStep } from "../movements/step-harm.js";
-import { LAVA_TOUCH_DAMAGE } from "../../survival/perception/burn.js";
+import { type BodyHarm, bodyHarmFrom, lavaPrice, priceLavaStep } from "../movements/step-harm.js";
 import { type BlockPosition, blockKey, type WorldView } from "../world/world.js";
 import { relaxedForEscape } from "./escape-policy.js";
 import type { FailedEdges } from "./failed-edges.js";
@@ -24,14 +23,7 @@ export type LavaStepPrice = (from: BlockPosition, to: BlockPosition, decision: P
 export function bodyHarmOf(policy: MovementPolicy, weighed: boolean, accepted = 0): BodyHarm | null {
   if (!weighed) return null;
   const now = policy.hurtingDropNow?.();
-  if (!now) return null;
-  return {
-    rule: now.rule,
-    margin: now.health - now.criticalHealth,
-    lavaDamage: LAVA_TOUCH_DAMAGE,
-    accepted,
-    maxHealth: now.maxHealth,
-  };
+  return now ? bodyHarmFrom(now, accepted) : null;
 }
 
 /**

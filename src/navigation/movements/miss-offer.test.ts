@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type Cell, type GenerateOptions, generateFrom } from "../../test-support/generate-movements.js";
+import { riskRefusedAt } from "../execution/refused-takeoff.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import type { GeneratedMovement, RefusedRisk } from "./catalogue.js";
 import type { BodyHarm } from "./step-harm.js";
@@ -109,6 +110,35 @@ test("a lava gap is priced for a full body and refused for one at its line", () 
   assert.deepEqual(hurt.refused.map(({ kind, damage }) => ({ kind, damage })), [{ kind: "lava", damage: 19 }]);
   const waived = offer(lavaGap(), "jump", JUMP, WELL, { riskLavaPrice: () => 0 }).movement;
   assert.equal(waived?.step.cost.hazardPenalty, 0, "a search whose lava price is waived adds none");
+});
+
+test("a lava miss keeps the fall the same jump could also end in, from another column or beside its landing", () => {
+  // Lava three deep under the gap, and a twelve-deep dry column past the landing.
+  const column = offer(pool(pits({ 1: 3, 3: 10 }), 1, 2, 1, LAVA), "jump", JUMP, WELL).movement;
+  assert.equal(column?.step.risk?.kind, "lava");
+  assert.equal(column?.step.risk?.fall, 9);
+  const beside = offer(pits({ 1: 6 }), "jump", JUMP, WELL, { touchesLava: (x) => x === 2 }).movement;
+  assert.deepEqual([beside?.step.risk?.kind, beside?.step.risk?.fall], ["lava", 5]);
+  // No second fall, no second number.
+  assert.equal(offer(pool(pits({ 1: 3 }), 1, 2, 1, LAVA), "jump", JUMP, WELL).movement?.step.risk?.fall, undefined);
+});
+
+test("a fall that needs the consent, beside a lava miss, is named and accepted at the larger of the two numbers", () => {
+  // Two over the line: the nine-point fall needs the consent and the lava (19) is only priced. Lava under the gap and the
+  // deep column past the landing, then the other way round.
+  const worlds = [pool(pits({ 1: 3, 3: 10 }), 1, 2, 1, LAVA), pool(pits({ 1: 10, 3: 3 }), 3, 2, 1, LAVA)];
+  const live = { health: 10, criticalHealth: 8, budget: 2, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 };
+  for (const world of worlds) {
+    const refused = offer(world, "jump", JUMP, body(2, 9));
+    assert.equal(refused.movement, undefined, "a consent for the fall does not cover the lava");
+    assert.equal(refused.refused[0]?.damage, 19);
+    const risk = offer(world, "jump", JUMP, body(2, 19)).movement?.step.risk;
+    assert.deepEqual([risk?.kind, risk?.damage, risk?.needsAccepted], ["fall", 19, true]);
+    assert.equal(riskRefusedAt(live, risk, 9), true);
+    assert.equal(riskRefusedAt(live, risk, 19), false);
+  }
+  // A fall that needs no consent stays beside a lava miss as before.
+  assert.equal(offer(worlds[0]!, "jump", JUMP, WELL).movement?.step.risk?.damage, 19);
 });
 
 test("a landing beside lava counts as lava for a body at its line, and adds no second price", () => {

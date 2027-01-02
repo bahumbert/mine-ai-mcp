@@ -1,6 +1,7 @@
 // A run's hurting drop or jump: an escape's retry, the look at a held walk's drop, the proof that a refused jump is the
 // only way on, and the caller's consent to take one drop or jump.
 import { admissible, fallBudget } from "../../world/fall-damage.js";
+import type { RouteExecutionRequest } from "../execution/route-execution-contract.js";
 import type { PlannedStep, RefusedDrop, RoutePlan } from "../movements/movement.js";
 import type { HarmKind } from "../movements/step-harm.js";
 import type { HurtingDropSnapshot, MovementPolicy } from "../movements/policy.js";
@@ -83,6 +84,19 @@ export class HurtingDrops {
   /** Whether the next search is a proof: it pays no lava price, so that a price cannot hide the way. */
   get proving(): boolean {
     return this.#proof !== null;
+  }
+
+  /** What the route executor reads and reports of this run's drops and risky jumps; `landed` hears a confirmed landing after the drops. */
+  executorHooks(landed: () => void): Pick<RouteExecutionRequest, "hurtingDropNow" | "hurtingDropLanded" | "riskTaken" | "riskAccepted"> {
+    return {
+      hurtingDropNow: this.reader,
+      hurtingDropLanded: (receipt) => {
+        this.landed(receipt);
+        landed();
+      },
+      riskTaken: () => this.riskTaken(),
+      riskAccepted: () => this.accepted,
+    };
   }
 
   /** The jump left the ground: the consent that let it is spent, whatever comes of it. */

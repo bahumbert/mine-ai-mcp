@@ -4,6 +4,9 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { LAVA_TOUCH_DAMAGE } from "../../survival/perception/burn.js";
 import { type HeldScene, feetText, gapCorridor, heldBot, heldWalk, searchCount, stoppedResult } from "../../test-support/held-walk.js";
+import { installNativeDigClock } from "../mineflayer/native-dig-clock.js";
+import { createMovements } from "../runtime.js";
+import type { NavigationEvent } from "../telemetry/index.js";
 import type { DropConsent } from "./hurting-drop.js";
 
 const HURT = { health: 3, criticalHealth: 8 };
@@ -211,5 +214,126 @@ for (const rate of [20, 10]) {
     assert.deepEqual([stoppedResult(result).heldDrop?.blocks, stoppedResult(result).heldDrop?.risk], [6, undefined], JSON.stringify(result));
     assert.deepEqual(f.bot.entity.position, new Vec3(0.5, 75, 0.5));
     assert.equal(consent.spent, false);
+  });
+}
+
+/** A 7-deep pit at x=6 (a miss costs 6), and a dry way round it two cells to the side. */
+function gapWithWayRound(): HeldScene {
+  const corridor = gapCorridor({ gaps: [6], depth: 7, end: 9 });
+  const cells = { ...corridor.cells };
+  for (const [x, z] of [[4, 1], [4, 2], [5, 2], [6, 2], [7, 2], [8, 2], [8, 1]]) {
+    for (let y = 69; y <= 72; y++) delete cells[`${x},${y},${z}`];
+    cells[`${x},68,${z}`] = "bedrock";
+  }
+  for (let x = 3; x <= 9; x++) for (let y = 68; y <= 72; y++) cells[`${x},${y},3`] = "bedrock";
+  for (const x of [3, 9]) for (let y = 68; y <= 72; y++) cells[`${x},${y},2`] = "bedrock";
+  return { ...corridor, cells };
+}
+
+/** Shut in a pocket whose only way out is straight down, into a corridor with that pit. */
+function pocketOverJump(): HeldScene {
+  const corridor = gapCorridor({ gaps: [5], depth: 7, end: 8 });
+  const cells = { ...corridor.cells };
+  // The corridor one level under the pocket is the scene moved down by two.
+  const lowered: HeldScene["cells"] = {};
+  for (const [key, cell] of Object.entries(cells)) {
+    const [x, y, z] = key.split(",").map(Number);
+    lowered[`${x},${y! - 2},${z}`] = cell;
+  }
+  for (let x = -1; x <= 9; x++) for (let y = 71; y <= 73; y++) for (const z of [-1, 0, 1]) lowered[`${x},${y},${z}`] = "bedrock";
+  for (let x = -1; x <= 9; x++) for (const z of [-1, 1]) lowered[`${x},70,${z}`] = "bedrock";
+  delete lowered["0,69,0"];
+  delete lowered["0,70,0"];
+  lowered["1,70,0"] = "bedrock";
+  // Two blocks to dig: a dig down is refused by the run's own rule only where the block under the feet rests on another.
+  lowered["0,68,0"] = "dirt";
+  lowered["0,67,0"] = "dirt";
+  lowered["1,69,0"] = "bedrock";
+  return { ...corridor, cells: lowered, start: [0.5, 69, 0.5], goal: { x: 8, y: 67, z: 0 } };
+}
+
+const committedSteps = (events: readonly NavigationEvent[]) =>
+  events.flatMap((event) => event.kind === "route_committed" ? event.plan.steps : []);
+const failedSteps = (events: readonly NavigationEvent[]) => events.filter((event) => event.kind === "step_failed").length;
+
+for (const rate of [20, 10]) {
+  test(`health dropping in the run-up stops the body before the pit, and the next search takes the way round (${rate} tps)`, async () => {
+    const scene = gapWithWayRound();
+    const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+    using _timers = f.clock.install();
+    let dropped = false;
+    let lowest = 69;
+    f.bot.on("physicsTick", () => {
+      lowest = Math.min(lowest, f.bot.entity.position.y);
+      if (!dropped && f.bot.entity.position.x > 4.4) { dropped = true; f.combat.setHealth(9); }
+    });
+    const { result, events } = await heldWalk(f, scene.goal);
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    assert.ok(dropped);
+    assert.equal(failedSteps(events), 1);
+    assert.equal(lowest, 69, "never jumped nor fell");
+    assert.ok(committedSteps(events).some((step) => step.to.z === 2), "the way round");
+  });
+
+  test(`a jump refused at takeoff twice from one place is not kept as a failed move (${rate} tps)`, async () => {
+    const scene = gapCorridor({ gaps: [6], depth: 7, end: 9 });
+    const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+    using _timers = f.clock.install();
+    let dropped = false;
+    let routes = 0;
+    let refusals = 0;
+    f.bot.on("physicsTick", () => {
+      if (!dropped && f.bot.entity.position.x > 4.4) { dropped = true; f.combat.setHealth(9); }
+    });
+    const { result, events } = await heldWalk(f, scene.goal, {}, (event) => {
+      // Healed after each refusal, hurt again as the second route is committed: the same jump is refused from the same cell.
+      if (event.kind === "step_failed") f.combat.setHealth(++refusals === 1 ? 20 : 19);
+      if (event.kind === "route_committed" && ++routes === 2) f.combat.setHealth(9);
+    });
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    assert.equal(failedSteps(events), 2);
+  });
+
+  test(`an escape, a fight and a run with relaxed rules hold no risk and take the jump a walk refuses (${rate} tps)`, async () => {
+    const hurt = { health: 9, criticalHealth: 8 };
+    const runs = [
+      { who: "a walk", scene: pitAhead(), options: {} },
+      { who: "an escape", scene: pitAhead(), options: { escape: true } },
+      { who: "a fight", scene: pitAhead(), options: { darkCost: false } },
+    ] as const;
+    for (const { who, scene, options } of runs) {
+      const f = heldBot(scene, rate, hurt);
+      using _timers = f.clock.install();
+      const { result, events } = await heldWalk(f, scene.goal, options);
+      assert.equal(result.status, who === "a walk" ? "stopped" : "completed", `${who}: ${JSON.stringify(result)}`);
+      assert.equal(committedSteps(events).filter((step) => step.risk).length, 0, who);
+      assert.equal(failedSteps(events), 0, who);
+    }
+    const scene = pocketOverJump();
+    const f = heldBot(scene, rate, hurt);
+    using _timers = f.clock.install();
+    installNativeDigClock(f.bot);
+    const movements = Object.freeze({ ...createMovements(f.bot), allowDownward: false });
+    const { result, events } = await heldWalk(f, scene.goal, { movements });
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    assert.ok(events.some((event) => event.kind === "escape_relaxed"), "the run set its own rules aside");
+    assert.ok(committedSteps(events).some((step) => step.kind === "jump" || step.kind === "sprint_jump" || step.kind === "parkour"));
+    assert.equal(committedSteps(events).filter((step) => step.risk).length, 0);
+    assert.deepEqual(events.filter((event) => event.kind === "step_failed"), []);
+  });
+
+  test(`a cancel during a free risky jump lands it, holds nothing, and the next walk finishes (${rate} tps)`, async () => {
+    const scene = pitAhead();
+    const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+    using _timers = f.clock.install();
+    const stop = new AbortController();
+    f.bot.on("physicsTick", () => { if (!f.bot.entity.onGround && f.bot.entity.position.x > 1) stop.abort("reflex"); });
+    const first = await heldWalk(f, scene.goal, { stopSignal: stop.signal });
+    assert.equal(stoppedResult(first.result).reason, "reflex", JSON.stringify(first.result));
+    assert.ok(committedSteps(first.events).some((step) => step.risk), "the jump carried a risk");
+    assert.ok(f.bot.entity.position.x > 3 && f.bot.entity.position.y === 69, feetText(f));
+    assert.equal(f.bot.controlState.forward, false);
+    const second = await heldWalk(f, scene.goal);
+    assert.equal(second.result.status, "completed", JSON.stringify(second.result));
   });
 }

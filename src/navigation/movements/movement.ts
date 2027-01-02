@@ -181,6 +181,8 @@ export interface StepRisk {
   readonly blocks: number;
   readonly damage: number;
   readonly kind: HarmKind;
+  /** Beside a lava miss only: the damage of the worst fall the step could also end in. */
+  readonly fall?: number;
   readonly needsAccepted?: true;
 }
 

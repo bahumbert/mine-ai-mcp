@@ -18,6 +18,7 @@ import {
   routePlan,
   stepUpStep,
 } from "../../test-support/navigation.js";
+import { hurtingExecutor } from "../../test-support/hurting-executor.js";
 import { watch } from "../../test-support/pending.js";
 import type { MovementPreparation } from "../bot.js";
 import type { PlannedStep } from "../movements/movement.js";
@@ -38,35 +39,9 @@ import { NO_TICK_CANCEL_MS } from "./no-tick-cancel.js";
 import { Vec3 } from "vec3";
 import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
 import { MineflayerWorldView } from "../mineflayer/world.js";
-import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { createNavigator } from "../orchestration/navigator.js";
 import { exactBlockGoal } from "../goals/index.js";
 import { createMovementPolicy } from "../movements/policy.js";
-
-/** Real actuator with a deferred preparation seam; the shared fake supplies physics and server time. */
-function hurtingExecutor(rate = 20) {
-  const clock = createFakeClock({ mode: "mocked" });
-  const harness = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63, 0.5), groundY: 56,
-    cells: { "0,62,0": "stone", "-1,62,0": "stone" }, server: { ticksPerSecond: rate, startAge: 0 } });
-  const world = new MineflayerWorldView(harness.bot);
-  const port = mineflayerBotSurface(harness.bot);
-  const actuator = new MineflayerBot(port, world);
-  const added = listenersAddedSince(harness.bot);
-  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 };
-  let onRead = () => {};
-  const receipts: { blocks: number; damage: number }[] = [];
-  const drop = { ...movementStep("drop", { x: 0, y: 63, z: 0 }, { x: 1, y: 57, z: 0 }), hurtingDrop: { blocks: 6, damage: 3 } };
-  const control = new AbortController();
-  const start = (steps: PlannedStep[] = [drop], passages = new OpenedPassages(world, "overworld")) => {
-    const executor = new RouteExecutor({ context: { world, bot: actuator, signal: control.signal, ledger: new ExpectedMutationLedger(), runId: "hurting" },
-      passages, allowDoors: true, plan: routePlan(steps), stepStarted() {}, phase() {}, effectConfirmed() {}, stepCompleted: () => "continue",
-      hurtingDropNow: () => { onRead(); return live; }, hurtingDropLanded: receipt => receipts.push(receipt) });
-    return { executor, pending: executor.execute() };
-  };
-  return { ...harness, world, port, actuator, added, receipts, drop, control, start,
-    onRead: (read: () => void) => { onRead = read; },
-    setLive: (patch: Partial<typeof live>) => { live = { ...live, ...patch }; } };
-}
 
 test("hurting takeoff rechecks admission after preparation and releases a stale or cancelled step", async () => {
   for (const change of ["before", "health", "null", "safe", "multiplier", "critical", "cancel", "admission_cancel", "terminate", "stall"] as const) for (const rate of [20, 10]) {

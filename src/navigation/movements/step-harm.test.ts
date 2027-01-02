@@ -55,8 +55,11 @@ test("the scan ends once the fall would take the body's whole health", () => {
 test("the worst column is the one refused, then the one needing consent, then lava, then the deepest", () => {
   const world = shafts({ 0: { 49: STONE }, 1: { 60: LAVA }, 2: { 54: STONE } });
   assert.equal(miss(world, [0, 1, 2], body({ margin: 12 })).kind, "lava", "10 points are free under a margin of 12, lava is priced");
-  assert.equal(miss(world, [0, 1, 2], body({ margin: 5 })).damage, 10, "refused");
-  assert.equal(miss(world, [1, 2], body({ margin: 5, accepted: 5 })).damage, 5, "needs consent");
+  assert.equal(miss(world, [0, 1, 2], body({ margin: 5 })).damage, 19, "refused: the fall of 10, named with the larger lava beside it");
+  assert.equal(miss(world, [0, 2], body({ margin: 5 })).damage, 10, "refused");
+  assert.deepEqual(miss(world, [1, 2], body({ margin: 5, accepted: 5 })), { damage: 19, blocks: 8, kind: "fall" },
+    "the fall that needs consent outweighs the priced lava, and takes its larger number");
+  assert.equal(miss(world, [2], body({ margin: 5, accepted: 5 })).damage, 5, "no lava beside it: its own number");
   assert.equal(miss(world, [0, 1], body({ margin: 12, lavaDamage: 4 })).kind, "lava", "a priced lava miss over a deeper free fall");
 });
 

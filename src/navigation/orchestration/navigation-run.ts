@@ -831,7 +831,7 @@ export class NavigationRun {
         });
         const held = await this.#releaseOverheadPin(plan);
         if (held) return held;
-        const repeated = this.#movementFailureRepeated(goal, result.step);
+        const repeated = !result.refusedTakeoff && this.#movementFailureRepeated(goal, result.step);
         if (repeated) this.context.failedEdges?.record(result.step.kind, result.step.from, result.step.to, blockPosition(this.context.bot.observe().position));
         return repeated
           ? {
@@ -856,9 +856,7 @@ export class NavigationRun {
       passages: this.#passages,
       allowDoors: this.#policy.allowDoors,
       allowSprinting: this.#policy.allowSprinting,
-      hurtingDropNow: this.#drops.reader,
-      hurtingDropLanded: receipt => { this.#drops.landed(receipt); this.#relaxedRulesUsed.noteExecutedHurtingDrop(); },
-      riskTaken: () => this.#drops.riskTaken(),
+      ...this.#drops.executorHooks(() => this.#relaxedRulesUsed.noteExecutedHurtingDrop()),
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
       plan,
       stepStarted: (step) => this.#onStepStarted(plan, step),

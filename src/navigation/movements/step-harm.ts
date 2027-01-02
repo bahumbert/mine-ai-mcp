@@ -6,7 +6,8 @@
 import { type FallRule, fallDamage } from "../../world/fall-damage.js";
 import { isLava, isWater, stopsCentredBody } from "../world/block-geometry.js";
 import type { WorldView } from "../world/world.js";
-import type { PolicyDecision } from "./policy.js";
+import { LAVA_TOUCH_DAMAGE } from "../../survival/perception/burn.js";
+import type { HurtingDropSnapshot, PolicyDecision } from "./policy.js";
 
 /** Ticks of route a point of health is worth (today's rate of a hurting drop). */
 export const HARM_TICKS_PER_HP = 100;
@@ -28,6 +29,17 @@ export interface BodyHarm {
   readonly accepted: number;
   /** The most health the body can have: a fall that takes it all is death, and is read no deeper. */
   readonly maxHealth: number;
+}
+
+/** The body's harm from its live fall numbers and the damage the caller accepts: the one builder search and takeoff share. */
+export function bodyHarmFrom(now: HurtingDropSnapshot, accepted: number): BodyHarm {
+  return {
+    rule: now.rule,
+    margin: now.health - now.criticalHealth,
+    lavaDamage: LAVA_TOUCH_DAMAGE,
+    accepted,
+    maxHealth: now.maxHealth,
+  };
 }
 
 /** The kinds of step whose possible harm is weighed. */
@@ -75,6 +87,8 @@ export interface Miss {
   readonly damage: number;
   readonly blocks: number;
   readonly kind: HarmKind;
+  /** On a lava miss only: the damage of the worst fall the same step could also end in. */
+  readonly fall?: number;
 }
 
 const NO_MISS: Miss = { damage: 0, blocks: 0, kind: "fall" };
@@ -106,10 +120,23 @@ function weightOf(miss: Miss, body: BodyHarm): number {
   return miss.kind === "lava" ? 1 : 0;
 }
 
-/** The one of two misses that weighs more on the choice, the deeper of two that weigh the same, else the first. */
+const fallOf = (miss: Miss): number => (miss.kind === "fall" ? miss.damage : miss.fall ?? 0);
+
+/**
+ * The one of two misses that weighs more on the choice, the deeper of two that weigh the same, else the first. Neither loses the
+ * other: a lava miss keeps the worst fall of the two beside it (a body hurt since the search can be refused the fall and not the
+ * lava), and a fall that needs the consent takes the number of a larger lava miss, which the consent must cover too.
+ */
 export function worseMiss(first: Miss, second: Miss, body: BodyHarm): Miss {
   const heavier = weightOf(second, body) - weightOf(first, body);
-  return heavier > 0 || (heavier === 0 && second.damage > first.damage) ? second : first;
+  const worst = heavier > 0 || (heavier === 0 && second.damage > first.damage) ? second : first;
+  if (worst.kind === "lava") {
+    const fall = Math.max(fallOf(first), fallOf(second));
+    return fall > 0 ? { ...worst, fall } : worst;
+  }
+  const lava = [first, second].find((miss) => miss.kind === "lava");
+  const covers = lava && lava.damage > worst.damage && refusesRisk("fall", worst.damage, { ...body, accepted: 0 });
+  return covers ? { ...worst, damage: lava.damage } : worst;
 }
 
 /** A miss that ends in lava, `blocks` whole blocks down (0: beside where the step lands). */

@@ -69,11 +69,8 @@ function offerWeighed(context: MovementGenerationContext, out: MovementCandidate
   // One price a stretch: a step that starts or lands touching lava has its price already (`priceLavaStep`, where the route
   // entered the stretch), and so has a miss found only beside the landing. Any other miss into lava pays its own.
   const ownPrice = miss.kind === "lava" && !touches(context, context.state.node.feet) && !touches(context, move.landing);
-  if (move.landingByLava && miss.kind !== "lava") {
-    const beside = lavaMiss(body, 0);
-    if (worseMiss(miss, beside, body) === beside) miss = beside;
-  }
-  const { blocks, damage, kind } = miss;
+  if (move.landingByLava && miss.kind !== "lava") miss = worseMiss(miss, lavaMiss(body, 0), body);
+  const { blocks, damage, kind, fall } = miss;
   if (refusesRisk(kind, damage, body)) {
     if (out.validRefusal()) context.refusedRisk?.({ blocks, damage, landing: move.landing, kind });
     return;
@@ -82,6 +79,7 @@ function offerWeighed(context: MovementGenerationContext, out: MovementCandidate
   const needsAccepted = needsConsent(kind, damage, body);
   const lavaTicks = ownPrice ? (context.policy.riskLavaPrice?.() ?? lavaPrice(body.lavaDamage)) : 0;
   out
-    .risk({ blocks, damage, kind, ...(needsAccepted && { needsAccepted: true as const }) }, lavaTicks + (needsAccepted ? HARM_TICKS_PER_HP * damage : 0))
+    .risk({ blocks, damage, kind, ...(fall !== undefined && { fall }), ...(needsAccepted && { needsAccepted: true as const }) },
+      lavaTicks + (needsAccepted ? HARM_TICKS_PER_HP * damage : 0))
     .offer();
 }
