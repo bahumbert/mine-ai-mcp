@@ -646,7 +646,7 @@ test("an unwritable list is said once per failed state, names the chat command l
   const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
   const lines = () => fixture.said.filter((line) => line.includes("other-agents.json"));
   assert.equal(lines().length, 1, "one line, not one per status change");
-  assert.match(lines()[0]!, /If the chat command listener \(MineAI\) is on the server, a bot may answer it as if it were a player\./u);
+  assert.match(lines()[0]!, /If the chat command listener \(CraftyFolk\) is on the server, a bot may answer it as if it were a player\./u);
   assert.match(lines()[0]!, /Delete or fix .*run, then stop and start the bots/u);
   rmSync(join(fixture.root, "run"));
   writeOtherAgents(state);

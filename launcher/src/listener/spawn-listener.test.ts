@@ -23,7 +23,7 @@ test("the listener child gets the server, the version, its name and the prefix, 
   const call = fixture.children.spawns.find((entry) => entry.name === "listener")!;
   assert.equal(call.cmd, "C:/MineAI/bun.exe");
   assert.ok(call.args[0]!.replaceAll("\\", "/").endsWith("launcher/src/listener/main.ts"));
-  assert.deepEqual(call.args.slice(1), ["--host", "play.example", "--port", "25570", "--version", fixture.manifest.minecraft.version, "--username", "MineAI", "--prefix", "!"]);
+  assert.deepEqual(call.args.slice(1), ["--host", "play.example", "--port", "25570", "--version", fixture.manifest.minecraft.version, "--username", "CraftyFolk", "--prefix", "!"]);
   assert.equal(call.options.stdin, "pipe");
 });
 

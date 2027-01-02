@@ -56,7 +56,7 @@ const commandsSchema = z.looseObject({
   enabled: z.boolean().default(true),
   prefix: commandPrefix.default("!"),
   players: z.array(commandPlayer).default([]),
-  listenerName: commandPlayer.default("MineAI"),
+  listenerName: commandPlayer.default("CraftyFolk"),
 });
 
 const settingsShape = {

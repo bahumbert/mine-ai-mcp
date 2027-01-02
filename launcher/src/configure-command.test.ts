@@ -100,7 +100,7 @@ test("--command-players writes the names, keeps the rest and unknown keys of com
   const t = setup();
   writeFileSync(join(t.root, "settings.json"), JSON.stringify({ commands: { prefix: "?", note: "kept" } }));
   assert.equal(await runConfigureCommand(["--command-players", "Tom, Dara_2"], t.context), 0);
-  assert.deepEqual(t.settings().commands, { enabled: true, prefix: "?", players: ["Tom", "Dara_2"], listenerName: "MineAI", note: "kept" });
+  assert.deepEqual(t.settings().commands, { enabled: true, prefix: "?", players: ["Tom", "Dara_2"], listenerName: "CraftyFolk", note: "kept" });
   assert.equal(await runConfigureCommand(["--command-players", ""], t.context), 0);
   assert.deepEqual(t.settings().commands.players, []);
   assert.equal(await runConfigureCommand(["--server-remote", "play.example", "25570", "--command-players", "Tom"], t.context), 0);

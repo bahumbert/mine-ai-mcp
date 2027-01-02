@@ -461,8 +461,8 @@ test("the listener is wanted on a remote server with players and no bot, and gon
   assert.ok(listener);
   listener.send({ kind: "joined" });
   await h.clock.advance(POLL_MS);
-  assert.equal(h.state.listenerJoined, "MineAI");
-  assert.deepEqual((JSON.parse(readFileSync(join(h.fixture.root, "run", "other-agents.json"), "utf8")) as { usernames: string[] }).usernames, ["MineAI"]);
+  assert.equal(h.state.listenerJoined, "CraftyFolk");
+  assert.deepEqual((JSON.parse(readFileSync(join(h.fixture.root, "run", "other-agents.json"), "utf8")) as { usernames: string[] }).usernames, ["CraftyFolk"]);
   hostHealth(h.fixture, HOST_PORT_BASE);
   h.hosts.set(HOST_PORT_BASE, new FakeHost(h.clock));
   assert.equal((await startBot(h.state, "ayla")).ok, true);
@@ -595,7 +595,7 @@ test("stop() during the wait drops the answer", async () => {
   h.processes[0]!.send({ kind: "joined" });
   await h.commands.stop();
   await settle();
-  assert.ok(h.fixture.said.some((line) => /Answer to Tom not sent, Mine AI is stopping: Brea stopped\./u.test(line)));
+  assert.ok(h.fixture.said.some((line) => /Answer to Tom not sent, CraftyFolk is stopping: Brea stopped\./u.test(line)));
   assert.equal(listenerWhispers(h.processes[0]!).length, 0);
 });
 

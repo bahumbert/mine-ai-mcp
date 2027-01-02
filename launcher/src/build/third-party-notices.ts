@@ -105,7 +105,7 @@ function bunNoticeSection(stageDir: string): NoticeSection {
 /** The notices file text: a line saying what it is, then each section under a `===== title =====` line. */
 function renderThirdPartyNotices(sections: readonly NoticeSection[]): string {
   const blocks = sections.map((section) => `===== ${section.title} =====\n${section.body}\n`);
-  return `Mine AI includes the third-party software below. Each part keeps its own licence; the texts are reproduced as the packages ship them.\n\n${blocks.join("\n")}`;
+  return `CraftyFolk includes the third-party software below. Each part keeps its own licence; the texts are reproduced as the packages ship them.\n\n${blocks.join("\n")}`;
 }
 
 /**

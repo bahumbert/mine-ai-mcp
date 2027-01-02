@@ -354,7 +354,7 @@ class ChatCommandSources {
   }
 
   private dropAnswer(line: CommandLine, text: string): false {
-    this.deps.say(`Answer to ${line.username} not sent, Mine AI is stopping: ${text}`);
+    this.deps.say(`Answer to ${line.username} not sent, CraftyFolk is stopping: ${text}`);
     return false;
   }
 

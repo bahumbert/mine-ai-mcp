@@ -145,7 +145,7 @@ async function runStep({ step, acceptEula, dir, noModel, models, serverProgram }
     const settings = loadSettings(context.root, manifest);
     return await steps[step]({ manifest, settings, root: context.root, onProgress: progressPrinter(context.out) }, acceptEula, dir, noModel, models, serverProgram);
   } catch (error) {
-    return stepFailure(error, "Run the installer again to resume: the steps that are done are not repeated. If it repeats, `mine-ai doctor` lists the last errors.");
+    return stepFailure(error, "Run the installer again to resume: the steps that are done are not repeated. If it repeats, `craftyfolk doctor` lists the last errors.");
   }
 }
 

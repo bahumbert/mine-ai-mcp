@@ -103,7 +103,7 @@ test("a settings file holding something other than an object is refused with its
   assert.throws(() => loadSettings(root, MANIFEST), (error: Error) => error.message.includes(settingsPath(root)));
 });
 
-const DEFAULT_COMMANDS = { enabled: true, prefix: "!", players: [], listenerName: "MineAI" };
+const DEFAULT_COMMANDS = { enabled: true, prefix: "!", players: [], listenerName: "CraftyFolk" };
 
 test("a missing file and an old file without commands both give the chat command defaults", () => {
   assert.deepEqual(loadSettings(join(tempRoot(), "absent"), MANIFEST).commands, DEFAULT_COMMANDS);
@@ -119,6 +119,15 @@ test("a commands object with some keys keeps them, takes the defaults for the re
   assert.deepEqual(settings.commands, { ...DEFAULT_COMMANDS, players: ["Tom_1"], note: "keep" });
   saveSettings(root, settings);
   assert.equal(JSON.parse(readFileSync(settingsPath(root), "utf8")).commands.note, "keep");
+});
+
+test("a listener name saved under the earlier default, MineAI, loads and saves back as MineAI", () => {
+  const root = tempRoot();
+  writeSettings(root, JSON.stringify({ commands: { listenerName: "MineAI" } }));
+  const settings = loadSettings(root, MANIFEST);
+  assert.equal(settings.commands.listenerName, "MineAI");
+  saveSettings(root, settings);
+  assert.equal(JSON.parse(readFileSync(settingsPath(root), "utf8")).commands.listenerName, "MineAI");
 });
 
 for (const [label, commands, path] of [

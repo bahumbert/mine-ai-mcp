@@ -49,7 +49,7 @@ export function testContext(root: string, manifest: Manifest = testManifest()): 
     hostBasePort: 25575,
     controlPort: 25599,
     checkUpdates: true,
-    commands: { enabled: true, prefix: "!", players: [], listenerName: "MineAI" },
+    commands: { enabled: true, prefix: "!", players: [], listenerName: "CraftyFolk" },
   };
   const progress: [number, string][] = [];
   return { manifest, settings, root, progress, onProgress: (fraction, label) => progress.push([fraction, label]) };
