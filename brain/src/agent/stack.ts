@@ -1,6 +1,5 @@
 // The agent's stack of objectives (Work): where later work waits, and the two ways a stop ends work on it: everything, or one player's share.
 import { SITUATION_STOP } from "../actions.ts";
-import type { SkillResult } from "../skills.ts";
 import { isShelterStep } from "./way-out.ts";
 import { isOwnGoal, newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
 
@@ -38,7 +37,7 @@ const waitsForShelter = new WeakMap<Work, Work>();
 
 /**
  * Puts a trade hand-off's work on the stack. A shelter step under way is never stopped for it: it waits below that work
- * until the step ends (`shelterStepOver`). With a situation on top it goes below the situations, which go on uncut, and
+ * until the step ends, stopped or not (`shelterStepOver`). With a situation on top it goes below the situations, which go on uncut, and
  * runs once they are over (true); else it goes on top, the step running there stopped (false). A hand-off under way is
  * stopped as a situation stops it: a toss already made is finished and credited.
  */
@@ -60,22 +59,28 @@ export function pushHandoff(stack: Work[], work: Work): boolean {
 }
 
 /**
- * After a step of `work`: the hand-offs that waited for it go just above it, and start (`handoffStep` looks at the way
- * out first). A stopped step keeps them waiting.
+ * After a step of `work`, however it ended: the hand-offs that waited for it go just above it, and start (`handoffStep`
+ * looks at the way out first). A stopped step raises them too (later-brain F1). A question or an order that stopped it
+ * lies above them, so they cut nothing; with nothing above (a death, a stall), the hand-off is next at once.
  */
-function shelterStepOver(stack: Work[], work: Work, result: SkillResult): void {
-  // Stopped, the shelter may be taken up again: they wait on.
-  if (result.status === "stopped" || !stack.includes(work)) return;
+function shelterStepOver(stack: Work[], work: Work): void {
+  if (!stack.includes(work)) return;
   const waiting = stack.filter((entry) => waitsForShelter.get(entry) === work);
   for (const handoff of waiting) stack.splice(stack.indexOf(handoff), 1);
   stack.splice(stack.indexOf(work) + 1, 0, ...waiting);
 }
 
-/** One step of `work`, run by `run`, then its hand-offs that waited for it start (`shelterStepOver`: a trade's hand-off that waited for a shelter). */
-export async function runStepOver<R extends { readonly result: SkillResult }>(stack: Work[], work: Work, run: () => Promise<R>): Promise<R> {
-  const done = await run();
-  shelterStepOver(stack, work, done.result);
-  return done;
+/**
+ * One step of `work`, run by `run`, then its hand-offs that waited for it start (`shelterStepOver`: a trade's hand-off
+ * that waited for a shelter, or for the work's next step at a mob). A step that throws (a body restart) raises them
+ * the same way, then throws on.
+ */
+export async function runStepOver<R>(stack: Work[], work: Work, run: () => Promise<R>): Promise<R> {
+  try {
+    return await run();
+  } finally {
+    shelterStepOver(stack, work);
+  }
 }
 
 /**
