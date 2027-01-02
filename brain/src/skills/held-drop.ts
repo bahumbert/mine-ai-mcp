@@ -27,7 +27,7 @@ const heldSchema = z.object({
       // A move over a fall or beside lava that is the only way on (navigationEvidenceSchema.heldDrop.risk): `held` when the
       // walk could not leave where it stood, `stepDown` for one that is no jump, `orLava` for a fall whose miss can end in
       // lava, `goFirst` for one past one search.
-      risk: z.object({ kind: riskKindSchema,landing: pointSchema, held: z.literal(true).optional(), stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
+      risk: z.object({ kind: riskKindSchema, landing: pointSchema, held: z.literal(true).optional(), stepDown: z.number().optional(), orLava: z.literal(true).optional(), goFirst: z.literal(true).optional() }).optional(),
       // The drop tried led nowhere: the landing of the jump left, to walk to first.
       goByLanding: pointSchema.optional(),
     }),

@@ -1,11 +1,11 @@
 /** A planned step's risk against the live body, and what the body does at the takeoff of a risk it then refuses. */
-import { COAST_TICKS, PLAYER_STEP_HEIGHT } from "../../world/player-physics.js";
+import { COAST_TICKS, PLAYER_STEP_HEIGHT, PLAYER_VELOCITY_EPSILON } from "../../world/player-physics.js";
 import type { PlannedStep, StepRisk } from "../movements/movement.js";
 import type { HurtingDropSnapshot } from "../movements/policy.js";
 import { bodyHarmFrom, refusesRisk } from "../movements/step-harm.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
-import { isOpenFallCell, isSafeSupport } from "../world/block-geometry.js";
-import type { Position3, WorldView } from "../world/world.js";
+import { isOpenFallCell, isSafeSupport, isSolid } from "../world/block-geometry.js";
+import type { BlockObservation, Position3, WorldView } from "../world/world.js";
 import type { MovementController } from "./movement-controller.js";
 import { type MovementControlIntent, type MovementSnapshot, releasedControls } from "./movement-controls.js";
 import { type MovementTick, running } from "./movement-tick.js";
@@ -29,8 +29,13 @@ const BRAKE_TICKS = 20;
 /** What the body does at the takeoff of a refused step: `jumps` (too fast to stop on the takeoff cell), or it does not, braked first when it moves. */
 export type RefusedTakeoff = { readonly kind: "jumps" } | { readonly kind: "stays"; readonly brake?: MovementController };
 
+/** A floor or anything else a body can rest on (a slab, a chest, magma): never a liquid or fire, which have no box. */
+function carriesBody(block: BlockObservation): boolean {
+  return isSafeSupport(block) || isSolid(block);
+}
+
 /**
- * Whether the column at `position` holds a body of the takeoff's run-up: a floor at the takeoff's height, or one block
+ * Whether the column at `position` holds a body of the takeoff's run-up: something at the takeoff's height, or one block
  * under it through an open, harmless cell (a step the run-up climbed, and a harmless walk off; never lava or fire over a
  * floor). An unloaded cell holds nothing.
  */
@@ -38,7 +43,15 @@ function runUpHoldsAt(world: WorldView, from: Position3, position: Position3): b
   const x = Math.floor(position.x);
   const z = Math.floor(position.z);
   const level = world.blockAt(x, from.y - 1, z);
-  return isSafeSupport(level) || (isOpenFallCell(level) && isSafeSupport(world.blockAt(x, from.y - 2, z)));
+  return carriesBody(level) || (isOpenFallCell(level) && carriesBody(world.blockAt(x, from.y - 2, z)));
+}
+
+/**
+ * Whether `position` is off the run-up of a takeoff whose own cell carries a body, so the body can be walked back there. Where
+ * the cell carries none (a lip), there is nowhere to walk back to and nothing is "off" (2027-01-02).
+ */
+function offRunUp(world: WorldView, from: Position3, takeoffHolds: boolean, position: Position3): boolean {
+  return takeoffHolds && !runUpHoldsAt(world, from, position);
 }
 
 /** The body's speed toward the step's far side, and how far past the takeoff cell's centre it is that way. */
@@ -55,7 +68,7 @@ function towardFarSide(step: PlannedStep, { position, velocity }: MovementSnapsh
 /**
  * "Carried off" is read from the body's speed, not its position: a body whose released coast (`coastTicks` is the floor's,
  * `floorCoastTicks`) ends past the takeoff cell's far edge, the way the step goes, is not braked and jumps. Any other body
- * does not: one moving, in the air, or with its centre over no floor is braked to rest.
+ * does not: one moving, in the air, or creeping with its centre off the run-up (`offRunUp`) is braked to rest.
  */
 export function decideRefusedTakeoff(step: PlannedStep, snapshot: MovementSnapshot, world: WorldView, coastTicks = COAST_TICKS): RefusedTakeoff {
   const { position, velocity, onGround } = snapshot;
@@ -63,16 +76,19 @@ export function decideRefusedTakeoff(step: PlannedStep, snapshot: MovementSnapsh
   const { speed, past } = towardFarSide(step, snapshot);
   if (speed > restSpeed && past + speed * coastTicks >= 0.5) return { kind: "jumps" };
   // A body in the air drifts far past its ground coast, so it is braked however slow it is.
-  const moving = !onGround || Math.hypot(velocity.x, velocity.z) > restSpeed || !runUpHoldsAt(world, step.from, position);
+  const pace = Math.hypot(velocity.x, velocity.z);
+  // A body that does not move at all stands, over an edge or not; one still creeping with its centre past it may yet go over.
+  const moving = !onGround || pace > restSpeed ||
+    (pace > PLAYER_VELOCITY_EPSILON && offRunUp(world, step.from, runUpHoldsAt(world, step.from, step.from), position));
   return { kind: "stays", ...(moving && { brake: new BrakeController(step, snapshot, world, coastTicks) }) };
 }
 
 /**
  * Holds the key against the body's motion, crouched, until it is at rest and what is left of its slide ends over a floor;
  * then the step has `arrived` where it stands. A body that fell off the takeoff floor is let go at once: nothing a key does
- * brings it back, and a reflex needs it. At its tick bound a body still moving is let go only if its slide ends over a
- * floor; else it is held for as long again, and then the step fails. `SupportedPositionController` also holds a body with
- * counter input, but it never ends.
+ * brings it back, and a reflex needs it. At its
+ * tick bound a body still moving is let go only if its slide ends over a floor; else it is held for as long again, and then
+ * the step fails. `SupportedPositionController` also holds a body with counter input, but it never ends.
  */
 export class BrakeController implements MovementController {
   readonly aim: Position3;
@@ -81,6 +97,8 @@ export class BrakeController implements MovementController {
   readonly #tickBound: number;
   /** Feet lower than this cannot walk back up to where the brake holds them. */
   readonly #fallenBelow: number;
+  /** Whether the takeoff cell itself carries a body, asked once. */
+  readonly #takeoffHolds: boolean;
   #ticks = 0;
 
   constructor(
@@ -94,6 +112,7 @@ export class BrakeController implements MovementController {
     this.#tickBound = Math.ceil((BRAKE_TICKS * coastTicks) / COAST_TICKS);
     // From the takeoff, not the body now: it may already lie in the pit. A slab's or soul sand's feet are within the step.
     this.#fallenBelow = step.from.y - PLAYER_STEP_HEIGHT;
+    this.#takeoffHolds = runUpHoldsAt(world, step.from, step.from);
     this.initialControls = this.#against(start);
   }
 
@@ -114,10 +133,14 @@ export class BrakeController implements MovementController {
     return position.y < this.#fallenBelow;
   }
 
-  /** The body's centre is over no floor, or its released coast ends over none: whichever edge that is. */
+  #offRunUp(position: Position3): boolean {
+    return offRunUp(this.world, this.step.from, this.#takeoffHolds, position);
+  }
+
+  /** The body's centre is off the run-up, or its released coast ends off it: whichever edge that is. */
   #slidesOff({ position, velocity }: MovementSnapshot): boolean {
     const end = { x: position.x + velocity.x * this.coastTicks, y: position.y, z: position.z + velocity.z * this.coastTicks };
-    return !runUpHoldsAt(this.world, this.step.from, position) || !runUpHoldsAt(this.world, this.step.from, end);
+    return this.#offRunUp(position) || this.#offRunUp(end);
   }
 
   #still({ velocity, onGround }: MovementSnapshot): boolean {
@@ -129,12 +152,12 @@ export class BrakeController implements MovementController {
   }
 
   /**
-   * Against the motion; toward the takeoff cell's centre for a body whose centre is over no floor, or still with its slide
-   * ending over none: only the crouch holds such a body, and it would fall when let go.
+   * Against the motion; toward the takeoff cell's centre for a body whose centre is off the run-up, or still with its slide
+   * ending off it: only the crouch holds such a body, and it would fall when let go.
    */
   #against(snapshot: MovementSnapshot): MovementControlIntent {
     const { position, velocity, yaw } = snapshot;
-    const back = !runUpHoldsAt(this.world, this.step.from, position) || (this.#still(snapshot) && this.#slidesOff(snapshot));
+    const back = this.#offRunUp(position) || (this.#still(snapshot) && this.#slidesOff(snapshot));
     const target = back
       ? { x: this.step.from.x + 0.5, y: position.y, z: this.step.from.z + 0.5 }
       : { x: position.x - velocity.x, y: position.y, z: position.z - velocity.z };

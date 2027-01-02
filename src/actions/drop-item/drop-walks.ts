@@ -143,7 +143,7 @@ function walkCutOutcome(bot: Bot, name: string, approach: Approach, dependencies
 /**
  * The sides the walk up may end on, judged at the height a recipient over water is walked to: the height the last wait read
  * (the bottom of the bob), or, before any wait, the height `refusalFeet` gives when the walk starts (their own when below the
- * giver or more than a bob above, else the giver's, never under the water). Judged once per walk, so one search keeps one
+ * giver or more than a bob above, else the giver's, never under the water). Judged once per search, so one search keeps one
  * answer; not at the peak of the bob, where a wait reads `away` (review 2027-01-02, last-rest finding 1; task 21 review: a
  * giver above an unread friend must still reach the floor beside them; final SF3: the cylinder and both tests share one target).
  */

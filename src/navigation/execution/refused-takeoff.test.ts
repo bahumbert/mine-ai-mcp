@@ -1,7 +1,7 @@
 // A risk weighed again at takeoff: what refuses it, and what the body and the route do then.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hurtingExecutor } from "../../test-support/hurting-executor.js";
+import { brokenBrakeRows, hurtingExecutor, shoveSidewaysAtTakeoff } from "../../test-support/hurting-executor.js";
 import { movementStep } from "../../test-support/navigation.js";
 import { floorCoastTicks } from "../../world/player-physics.js";
 import type { PlannedStep, StepRisk } from "../movements/movement.js";
@@ -45,14 +45,16 @@ test("a body in the air at a refused takeoff is braked, not released to drift of
   assert.ok(decided.kind === "stays" && decided.brake);
 });
 
-test("a still body whose centre is over a side edge is walked back, not released", () => {
+test("a body past a side edge is let be when it does not move at all, and walked back when it creeps", () => {
   const over = { ...DRIFTING, position: { x: 0.5, y: 63, z: 1.1 }, velocity: { x: 0, y: 0, z: 0 } };
-  const decided = decideRefusedTakeoff(sprintIntoJump()[4]!, over, WORLD);
+  assert.deepEqual(decideRefusedTakeoff(sprintIntoJump()[4]!, over, WORLD), { kind: "stays" });
+  const creeping = { ...over, velocity: { x: 0, y: 0, z: 0.02 } };
+  const decided = decideRefusedTakeoff(sprintIntoJump()[4]!, creeping, WORLD);
   assert.ok(decided.kind === "stays" && decided.brake);
   // Yaw faces +x, so the takeoff cell's centre, toward -z, is on the left.
   assert.deepEqual([decided.brake.initialControls.left, decided.brake.initialControls.sneak], [true, true]);
-  assert.equal(decided.brake.advance(over).kind, "running");
-  assert.equal(decided.brake.cancel(over), "settling");
+  assert.equal(decided.brake.advance(creeping).kind, "running");
+  assert.equal(decided.brake.cancel(creeping), "settling");
 });
 
 const ON_ICE = { "-1,62,0": "ice", "0,62,0": "ice" };
@@ -156,7 +158,7 @@ function slidingTakeoff(rate: number, cells: Record<string, string>, x: number, 
   return { ...f, onBrake, braked: () => braked, run: () => f.start([sprintIntoJump()[4]!]).pending };
 }
 
-function assertNothingLeft(f: ReturnType<typeof slidingTakeoff>) {
+function assertNothingLeft(f: ReturnType<typeof hurtingExecutor>) {
   assert.equal(f.added("physicsTick"), 0);
   assert.equal(f.actuator.ownedControlCount, 0);
   assert.equal(f.clock.pendingGlobalTimers(), 0);
@@ -471,6 +473,69 @@ test("a body already in the pit when the brake starts is let go at once", async 
     assert.ok(braked === undefined || ended - braked <= 2, `${rate} tps, ${floor}: braked ${braked}, ended ${ended}`);
     await f.clock.advance(5_000);
     assert.equal(f.actuator.ownedControlCount, 0);
+    f.world.close();
+  }
+});
+
+test("the brake against a body released at the same moment: it never ends lower, and a body at rest is free within 2 ticks of a cancel", () => {
+  assert.deepEqual(brokenBrakeRows(), []);
+});
+
+/** Sideways shoves met at takeoff: on ice with a reflex's cancel at the first brake tick, and on a run-up into a slab or a chest takeoff. */
+const SHOVES = [
+  ...(["ice", "blue_ice"] as const).flatMap(floor => [0.3, -0.3].map(vz => ({ cells: { "-1,62,0": floor, "0,62,0": floor }, x: 0.5, z: 0.5, vz, cancel: true }))),
+  ...["stone_slab", "chest"].flatMap(take => [[0.3, -0.4], [0.7, 0.4]].map(([z, vz]) => ({ cells: { "0,62,0": take }, x: -0.5, z: z!, vz: vz!, cancel: false }))),
+];
+
+test("a sideways shove the crouch holds past an edge is not dropped, by a cancel or on a slab or chest takeoff", async () => {
+  for (const rate of [20, 10]) for (const { cells, x, z, vz, cancel } of SHOVES) {
+    const row = `${rate} tps, ${JSON.stringify(cells)}, vz ${vz}`;
+    const f = hurtingExecutor(rate, cells);
+    using _timers = f.clock.install();
+    f.bot.entity.position.set(x, 63, z);
+    f.setLive({ health: 9 });
+    await f.clock.advance(500);
+    shoveSidewaysAtTakeoff(f, vz);
+    const watch = () => { if (cancel && !f.control.signal.aborted && f.bot.getControlState("sneak")) f.control.abort("a reflex"); };
+    f.bot.on("physicsTick", watch);
+    const result = await f.clock.settle(f.start([sprintIntoJump()[4]!]).pending, 20_000);
+    f.bot.off("physicsTick", watch);
+    assert.equal(result.kind, cancel ? "cancelled" : "failed", row);
+    await f.clock.advance(5_000);
+    assert.equal(f.bot.entity.position.y, 63, row);
+    assertNothingLeft(f);
+    f.world.close();
+  }
+});
+
+test("a body at rest on a lip, a chest or past a side edge is not walked over a pit, is free within 2 ticks of a cancel, and walks on", async () => {
+  for (const rate of [20, 10]) for (const { when, cells, x, y, z } of [
+    { when: "at the lip", cells: { "0,62,0": "air" }, x: 0.05, y: 63, z: 0.5 },
+    { when: "on a chest", cells: { "0,62,0": "chest" }, x: 0.5, y: 62.875, z: 0.5 },
+    { when: "past a side edge", cells: {}, x: 0.5, y: 63, z: 1.1 },
+  ]) for (const cancel of [false, true]) {
+    const row = `${rate} tps, ${when}, cancel ${cancel}`;
+    const f = hurtingExecutor(rate, cells);
+    using _timers = f.clock.install();
+    f.bot.entity.position.set(x, y, z);
+    f.setLive({ health: 9 });
+    await f.clock.advance(500);
+    let ticks = 0, braked: number | undefined, ended = 0;
+    const watch = () => { ticks++; if (braked === undefined && f.bot.getControlState("sneak")) { braked = ticks; if (cancel) f.control.abort("a reflex"); } };
+    f.bot.on("physicsTick", watch);
+    const result = await f.clock.settle(f.start([sprintIntoJump()[4]!]).pending.then(outcome => { ended = ticks; return outcome; }), 60_000);
+    f.bot.off("physicsTick", watch);
+    assert.ok(braked === undefined || ended - braked <= 2, `${row}: braked ${braked}, ended ${ended}`);
+    assert.equal(result.kind, braked !== undefined && cancel ? "cancelled" : "failed", row);
+    await f.clock.advance(3_000);
+    assert.equal(f.bot.entity.position.y, y, `${row}: x ${f.bot.entity.position.x}`);
+    assertNothingLeft(f);
+    if (!f.control.signal.aborted) {
+      // The next walk, from where it was let go, ends within its bound and stays up.
+      await f.clock.settle(f.start([movementStep("walk", { x: 0, y: 63, z: 0 }, { x: -1, y: 63, z: 0 })]).pending, 30_000);
+      assert.equal(Math.round(f.bot.entity.position.y), 63, row);
+      assertNothingLeft(f);
+    }
     f.world.close();
   }
 });
