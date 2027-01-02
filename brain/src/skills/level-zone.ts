@@ -8,11 +8,13 @@ import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, typ
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import { headMaterials } from "../building/tool-materials.ts";
 import type { Stacks } from "../gathering/stacks.ts";
-import { carriesFamily } from "../inventory-room.ts";
+import { carriedRows, carriesFamily, INVENTORY_SLOTS } from "../inventory-room.ts";
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
+import { DEFAULT_STACK, stackSizeOf } from "../relations/item-ids.ts";
 import { heldCounts, spareCounter } from "../relations/items.ts";
-import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
+import { UNLOADED_CELL } from "../runtime-blocks.ts";
+import { areaKey, errorCode, type BlockArea, type BotRuntime, type CarriedStack, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { afterGoalOf } from "./step-outcome.ts";
@@ -351,7 +353,7 @@ async function afterGoalToolLoss(levelRun: LevelRun, batches: Batches, index: nu
 /** Sends the batches to the runtime one by one; null when all went through, else the result that ends the leveling. */
 async function buildLevelBatches(levelRun: LevelRun, asked: Batches): Promise<SkillResult | null> {
   const { context, what, plan, area, reserved, toolLosses, counts, remadeNotes } = levelRun;
-  const sending: Sending = { batches: [...asked], lastShort: new Map() };
+  const sending: Sending = { batches: [...asked], lastShort: new Map(), turned: new Set() };
   const { batches } = sending;
   for (let index = 0; index < batches.length; index += 1) {
     const batch = batches[index]!;
@@ -408,37 +410,82 @@ function batchFailure({ counts, plan, remadeNotes }: LevelRun, outcome: ActOutco
   return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${remadeClause(remadeNotes)}` };
 }
 
-/** The batches being sent, a copy a short fill may change, and how many cells each batch was short at its last shortage. */
+/** The batches being sent, a copy a short fill may change, how many cells each batch was short at its last shortage, and the batches turned to dirt. */
 interface Sending {
   readonly batches: (readonly TerrainCell[])[];
   readonly lastShort: Map<number, number>;
+  readonly turned: Set<number>;
 }
 
 /**
  * The fill batch at `index` left `short` cells for want of their block: what it and the later batches lack is fetched, and
  * null says to send it again; else the result that ends the leveling. A stone the bot chose itself is never mined for: this
- * batch and the later fills turn to dirt. It goes on only while fewer cells are short than at the shortage before.
+ * batch turns to dirt where no chosen stone is laid yet, and the later fills turn whole. A turned batch is sent again with its
+ * laid stone kept. It goes on only while fewer cells are short than at the shortage before.
  */
-async function fetchShortFill(levelRun: LevelRun, { batches, lastShort }: Sending, index: number, outcome: ActOutcome, short: number): Promise<SkillResult | null> {
+async function fetchShortFill(levelRun: LevelRun, sending: Sending, index: number, outcome: ActOutcome, short: number): Promise<SkillResult | null> {
   const { context, progressName, reserved, namedFill, counts, plan, remadeNotes } = levelRun;
+  const { batches, lastShort, turned } = sending;
   const stop = (words: string): SkillResult => ({ status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${words}${remadeClause(remadeNotes)}` });
-  const spareNow = async (item: string) => spareOf(context, (await context.runtime.status()).inventory, reserved)(item);
   const chosen = batches[index]![0]!.block;
-  const toDirt = namedFill === undefined && chosen !== DEFAULT_FILL;
-  const block = toDirt ? DEFAULT_FILL : chosen;
-  if (toDirt) for (let later = index; later < batches.length; later += 1) batches[later] = filledWith(batches[later]!, block);
-  else if (short >= (lastShort.get(index) ?? Infinity)) return batchFailure(levelRun, outcome, "");
+  const wasTurned = turned.has(index);
+  const toDirt = namedFill === undefined && chosen !== DEFAULT_FILL && !wasTurned;
+  const block = namedFill === undefined && (toDirt || wasTurned) ? DEFAULT_FILL : chosen;
+  if (toDirt) {
+    const laid = await batchWithDirtFor(context, batches[index]!, chosen);
+    // The world cannot be read: no cell is turned, the step ends short as it is (nothing is dug for want of a sight of it).
+    if (laid === null) return batchFailure(levelRun, outcome, "");
+    batches[index] = laid;
+    turned.add(index);
+    for (let later = index + 1; later < batches.length; later += 1) batches[later] = filledWith(batches[later]!, DEFAULT_FILL);
+  } else if (short >= (lastShort.get(index) ?? Infinity)) return batchFailure(levelRun, outcome, "");
   const need = short + cellCount(batches.slice(index + 1).map((batch) => batch.filter((cell) => cell.block !== DIG_CLEAR_BLOCK)));
-  const fetch = need - Math.max(0, await spareNow(block));
-  if (fetch > 0) {
-    context.progress?.(`short of ${fetch} ${block}: fetching them to go on with ${progressName}`);
-    const got = await getItems(context, [{ item: block, count: fetch }], { purpose: `filling the holes of ${progressName}`, means: true, walksBack: false });
+  // The reserve the build has used up is counted too: the spare count may be negative, and what is fetched brings it back to `need`.
+  const stacks = (await context.runtime.status()).inventory;
+  const spareBefore = spareOf(context, stacks, reserved)(block);
+  const fetch = need - spareBefore;
+  const room = roomFor(stacks, block);
+  // The bag's room bounds the fetch: when it cannot hold what would do, the words name that count and nothing is fetched.
+  if (fetch > 0 && spareBefore + Math.min(fetch, room) < short) return stop(`short of ${short} ${block}: the bag has room for ${room} more, and ${fetch} more would do: make room, then carry ${fetch} more ${block} before the next try`);
+  const asked = Math.min(Math.max(0, fetch), room);
+  if (asked > 0) {
+    context.progress?.(`short of ${asked} ${block}: fetching them to go on with ${progressName}`);
+    const got = await getItems(context, [{ item: block, count: asked }], { purpose: `filling the holes of ${progressName}`, means: true, walksBack: false });
     if (context.signal.aborted || got.status === "stopped") return { status: "stopped" };
     if (got.status === "failed") return stop(`short of ${short} ${block}; ${got.detail}`);
   }
-  if (await spareNow(block) < short) return stop(`short of ${short} ${block} after fetching it: carry ${short} before the next try`);
+  if (await spareOf(context, (await context.runtime.status()).inventory, reserved)(block) < short) return stop(`short of ${short} ${block} after fetching it: carry ${short} before the next try`);
   if (!toDirt) lastShort.set(index, short);
   return null;
+}
+
+/** How many of an item the bag has room for: the free part of its stacks, and the empty slots at its stack size. Worn armour and the off-hand take no slot of the bag. */
+function roomFor(inventory: readonly CarriedStack[], item: string): number {
+  const size = stackSizeOf(item) ?? DEFAULT_STACK;
+  const rows = carriedRows(inventory);
+  const partial = rows.filter((stack) => stack.name === item).reduce((sum, stack) => sum + Math.max(0, size - stack.count), 0);
+  return partial + Math.max(0, INVENTORY_SLOTS - rows.length) * size;
+}
+
+/**
+ * A batch turned to dirt where it is not laid yet: each fill cell that holds `block` in the world keeps it, the others become
+ * dirt. Null when a cell of the batch cannot be read (unloaded, or the read fails): nothing is turned then.
+ */
+async function batchWithDirtFor(context: SkillContext, batch: readonly TerrainCell[], block: string): Promise<TerrainCell[] | null> {
+  const fills = batch.filter((cell) => cell.block !== DIG_CLEAR_BLOCK);
+  if (fills.length === 0) return [...batch];
+  let read: BlockArea;
+  try {
+    read = await context.runtime.blocksIn(
+      { x: Math.min(...fills.map((cell) => cell.x)), y: Math.min(...fills.map((cell) => cell.y)), z: Math.min(...fills.map((cell) => cell.z)) },
+      { x: Math.max(...fills.map((cell) => cell.x)), y: Math.max(...fills.map((cell) => cell.y)), z: Math.max(...fills.map((cell) => cell.z)) },
+    );
+  } catch {
+    return null;
+  }
+  const names = fills.map((cell) => read.blocks.get(areaKey(cell.x, cell.y, cell.z)));
+  if (names.some((name) => name === undefined || name === UNLOADED_CELL)) return null;
+  return batch.map((cell) => (cell.block === DIG_CLEAR_BLOCK || read.blocks.get(areaKey(cell.x, cell.y, cell.z)) === block ? cell : { ...cell, block: DEFAULT_FILL }));
 }
 
 /** A batch with its fill cells laid in `block`; a dig stays a dig. */

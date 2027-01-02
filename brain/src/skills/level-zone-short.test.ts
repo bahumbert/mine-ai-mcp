@@ -211,3 +211,128 @@ test("a stop during the fetch ends stopped, with no further build and the zone r
   assert.equal(builds(runtime).length, 1);
   assert.ok(runtime.submitted.some((call) => call.tool === "unprotect_region"));
 });
+
+/** A layer of six holes, the two rows of the zone at the level's floor. */
+const LAYER = ["3,63,3", "4,63,3", "5,63,3", "3,63,4", "4,63,4", "5,63,4"];
+/** How many of these cells hold `block` in the fake's world. */
+const cellsHolding = (runtime: FakeRuntime, block: string, cells: readonly string[] = LAYER): number => cells.filter((cell) => runtime.world.get(cell) === block).length;
+
+test("a stone fill one block short keeps the stone laid: only the cell not laid turns to dirt, and no stone is dug", async () => {
+  // SF1: the batch is sent again with its laid cells kept. Rows: no dirt carried (one is fetched); one dirt carried (the fetch that
+  // would find nothing is never asked, so no cell laid is open again).
+  for (const { dirt, fetch } of [{ dirt: 0, fetch: [["dirt", 1]] }, { dirt: 1, fetch: [] }] as const) {
+    const runtime = holedZone(LAYER, { cobbled_deepslate: 6, ...(dirt > 0 && { dirt }) });
+    losing(runtime, "cobbled_deepslate", (call) => (call === 0 ? 1 : 0));
+    if (dirt > 0) runtime.failures.collect_block = "[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded dirt blocks.";
+    const result = await level(runtime);
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(LAYER.filter((cell) => runtime.world.get(cell) === "air").length, 0);
+    assert.equal(cellsHolding(runtime, "cobbled_deepslate"), 5);
+    assert.equal(cellsHolding(runtime, "dirt"), 1);
+    assert.deepEqual(fetched(runtime), fetch);
+  }
+});
+
+test("a stone fill whose batch cannot be read digs nothing: the step ends short and no dirt is sent", async () => {
+  // SF1 (unread): after the first send, either the read throws (no answer), or a cell reads unloaded. Nothing is turned to dirt.
+  for (const unread of ["throws", "unloaded"] as const) {
+    const runtime = holedZone(LAYER, { cobbled_deepslate: 6 });
+    if (unread === "throws") {
+      losing(runtime, "cobbled_deepslate", (call) => (call === 0 ? 1 : 0));
+      const readBox = runtime.blocksIn.bind(runtime);
+      let reads = 0;
+      runtime.blocksIn = async (min, max) => {
+        reads += 1;
+        if (reads > 1) throw new Error("transport failed: no answer to the block read");
+        return readBox(min, max);
+      };
+    } else {
+      const place = runtime.succeedEffects.build_structure!;
+      runtime.succeedEffects.build_structure = (input) => {
+        runtime.addItem("cobbled_deepslate", -1);
+        place(input);
+        runtime.world.set("3,63,3", "unloaded");
+      };
+    }
+    const result = await level(runtime);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.ok(result.detail.startsWith("leveling stopped at 1/1: [BUILD_INCOMPLETE]"), result.detail);
+    assert.equal(cellsHolding(runtime, "dirt"), 0);
+    assert.deepEqual(fetched(runtime), []);
+    assert.equal(builds(runtime).length, 1);
+  }
+});
+
+test("a stone fill turned to dirt that runs short again is fetched for once more, then the shortage stops: the laid stone stays", async () => {
+  // SF1 and the loop bound: two shortages after the turn make two fetches; the third one at the same count ends the leveling.
+  const runtime = holedZone(["3,63,4", "4,63,4"], { cobbled_deepslate: 2 });
+  const place = runtime.succeedEffects.build_structure!;
+  runtime.succeedEffects.build_structure = (input) => {
+    const call = builds(runtime).length - 1;
+    if (call === 0) runtime.addItem("cobbled_deepslate", -1);
+    if (call === 1) runtime.addItem("dirt", -1);
+    if (call === 2) runtime.addItem("dirt", -1);
+    place(input);
+  };
+  const result = await level(runtime);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(fetched(runtime), [["dirt", 1], ["dirt", 1]]);
+  assert.equal(builds(runtime).length, 3);
+  assert.equal(runtime.world.get("3,63,4"), "cobbled_deepslate");
+});
+
+test("a fill short for dirt kept for the house is fetched for with the reserve counted, and goes on", async () => {
+  // SF2: 4 dirt carried, 3 of them kept for the house: one cell short after the build, so 4 more are fetched, not 1.
+  const runtime = holedZone(ONE_HOLE, { dirt: 4 });
+  losing(runtime, "dirt", (call) => (call === 0 ? 4 : 0));
+  const result = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, [{ item: "dirt", count: 3 }]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(fetched(runtime), [["dirt", 4]]);
+  assert.equal(runtime.world.get("3,63,4"), "dirt");
+});
+
+test("a fetch for a short fill asks no more than the bag has room for, and the text names the count that would do", async () => {
+  // SF2 (bounded): a full bag (36 stacks) holds no more dirt; the fetch is not asked, and the words say how much would do.
+  const carriedFull = { dirt: 4, ...Object.fromEntries(Array.from({ length: 36 }, (_, index) => [`junk_${index}`, 1])) };
+  const runtime = holedZone(ONE_HOLE, carriedFull);
+  losing(runtime, "dirt", (call) => (call === 0 ? 4 : 0));
+  const result = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, [{ item: "dirt", count: 3 }]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(result.detail.includes("the bag has room for 0 more, and 4 more would do"), result.detail);
+  assert.deepEqual(fetched(runtime), []);
+  assert.equal(builds(runtime).length, 1);
+});
+
+test("after the bag-full stop, with room made, the next try fills the hole", async () => {
+  // The next action from the stop: the bag is emptied of the junk, the same reserve is kept, and the step runs again.
+  const carriedFull = { dirt: 4, ...Object.fromEntries(Array.from({ length: 36 }, (_, index) => [`junk_${index}`, 1])) };
+  const runtime = holedZone(ONE_HOLE, carriedFull);
+  losing(runtime, "dirt", (call) => (call === 0 ? 4 : 0));
+  const reserve = [{ item: "dirt", count: 3 }];
+  const first = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, reserve);
+  assert.equal(first.status, "failed", JSON.stringify(first));
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 4 }] };
+  const again = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, reserve);
+  assert.equal(again.status, "done", JSON.stringify(again));
+  assert.equal(runtime.world.get("3,63,4"), "dirt");
+});
+
+test("a fetch for a short fill is capped at the room left when the room is less than the fetch would need", async () => {
+  // SF2 (bounded, the other side): 63 dirt with 60 kept for the house give a spare of 3, the three holes, so no preflight fetch.
+  // Three cells are short and 2 more of the later ones would do (need 5, fetch 2), but the one free cell of the dirt stack holds 1.
+  const runtime = holedZone(DEEP_HOLE, { dirt: 63, ...Object.fromEntries(Array.from({ length: 35 }, (_, index) => [`junk_${index}`, 1])) });
+  runtime.failNext.build_structure = shortAnswer([{ reason: "block_not_carried", count: 3 }], 3);
+  const result = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, [{ item: "dirt", count: 60 }]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(fetched(runtime)[0], ["dirt", 1]);
+});
+
+test("worn armour and the off-hand take no slot of the bag: a short fill is still fetched", async () => {
+  const runtime = holedZone(ONE_HOLE, { dirt: 4, ...Object.fromEntries(Array.from({ length: 31 }, (_, index) => [`junk_${index}`, 1])) });
+  const worn = (["head", "torso", "legs", "feet", "off-hand"] as const).map((location) => ({ name: `worn_${location}`, count: 1, location }));
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, ...worn] };
+  losing(runtime, "dirt", (call) => (call === 0 ? 4 : 0));
+  const result = await levelZone(contextFor(runtime, { areas: [] }), ZONE, 64, "the zone", { below: 3 }, [{ item: "dirt", count: 3 }]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(fetched(runtime), [["dirt", 4]]);
+});
