@@ -233,6 +233,35 @@ function gapWithWayRound(): HeldScene {
   return { ...corridor, cells };
 }
 
+/** `gapWithWayRound` with its run-up (x 0 to 5) of `floor`. */
+function slipperyRunUp(floor: string): HeldScene {
+  const scene = gapWithWayRound();
+  const cells = { ...scene.cells };
+  for (let x = 0; x <= 5; x++) cells[`${x},68,0`] = floor;
+  return { ...scene, cells };
+}
+
+// The way x at which the health drops, in the run-up to the takeoff cell x 5: on ice the body slides far past where it brakes.
+for (const rate of [20, 10]) {
+  for (const floor of ["bedrock", "ice", "blue_ice"]) for (const dropAt of [4.2, 4.6, 5.0, 5.2]) {
+    test(`a jump refused at takeoff on ${floor} never lets the body slide into the pit, health dropping at x ${dropAt} (${rate} tps)`, async () => {
+      const scene = slipperyRunUp(floor);
+      const f = heldBot(scene, rate, { health: 20, criticalHealth: 8 });
+      using _timers = f.clock.install();
+      let dropped = false;
+      let lowest = 69;
+      f.bot.on("physicsTick", () => {
+        lowest = Math.min(lowest, f.bot.entity.position.y);
+        if (!dropped && f.bot.entity.position.x > dropAt) { dropped = true; f.combat.setHealth(9); }
+      });
+      const { result } = await heldWalk(f, scene.goal);
+      assert.ok(dropped);
+      assert.equal(lowest, 69, `never in the pit: ${feetText(f)} ${JSON.stringify(result)}`);
+      assert.equal(result.status, "completed", JSON.stringify(result));
+    });
+  }
+}
+
 /** Shut in a pocket whose only way out is straight down, into a corridor with that pit. */
 function pocketOverJump(): HeldScene {
   const corridor = gapCorridor({ gaps: [5], depth: 7, end: 8 });

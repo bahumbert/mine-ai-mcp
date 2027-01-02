@@ -28,7 +28,7 @@ import { awaitLanding, LANDING_WALL_MS } from "../orchestration/landing-wait.js"
 import type { RouteExecutionRequest, RouteExecutionResult, WalkRefusal, MovementResult, StepResult } from "./route-execution-contract.js";
 export type { RouteContext, RouteExecutionRequest, RouteExecutionResult, StepDecision } from "./route-execution-contract.js";
 import { canHandoffToInteraction, longestDigTime, mutationTargets } from "./route-step-shapes.js";
-import { decideRefusedTakeoff, riskRefusedAt } from "./refused-takeoff.js";
+import { BrakeController, decideRefusedTakeoff, riskRefusedAt } from "./refused-takeoff.js";
 
 
 
@@ -409,8 +409,8 @@ export class RouteExecutor {
         stepIndex,
         controller,
         execution: refused ? { end: "settled" } : execution,
-        // A brake that came to rest ends the step with the refusal; a cancel or an invalidation keeps its own word.
-        settle: refused ? (ended) => settle(ended.kind === "completed" ? refused.result : ended) : settle,
+        // A brake that ends, at rest or at its bound, ends the step with the refusal; a cancel or an invalidation keeps its own word.
+        settle: refused ? (ended) => settle(ended.kind === "completed" || ended.kind === "failed" ? refused.result : ended) : settle,
         airborneObserved: !snapshot.onGround,
         ...(hurtingDrop && { hurtingDrop }),
       };
@@ -436,10 +436,18 @@ export class RouteExecutor {
   /** A risky jump the body now refuses: its result, and the brake that stops the body first. Nothing for a body too fast to stop (`decideRefusedTakeoff`). */
   #refusedJump(step: PlannedStep): { readonly result: MovementResult; readonly brake?: MovementController } | undefined {
     if (!this.#refusedNow(step.risk)) return undefined;
-    const takeoff = decideRefusedTakeoff(step, this.#movementSnapshot());
+    const takeoff = decideRefusedTakeoff(step, this.#movementSnapshot(), this.#coastTicksAt(step));
     if (takeoff.kind === "jumps") return undefined;
     const observation = "This jump is no longer admitted at this health; replan.";
     return { result: { kind: "failed", preconditionChanged: true, refusedTakeoff: true, observation }, brake: takeoff.brake };
+  }
+
+  /** The longer coast of the floor under the body and of the takeoff cell's, which the body slides on next. */
+  #coastTicksAt({ from }: PlannedStep): number | undefined {
+    const { bot } = this.request.context;
+    if (!bot.floorCoastTicks) return undefined;
+    return Math.max(bot.floorCoastTicks(this.#movementSnapshot().position),
+      bot.floorCoastTicks({ x: from.x + 0.5, y: from.y, z: from.z + 0.5 }));
   }
 
   async #prepareMovement(step: PlannedStep, token: AttemptToken, execution: MovementExecution): Promise<MovementPreparation | undefined> {
@@ -548,7 +556,8 @@ export class RouteExecutor {
     const { world } = this.request.context;
     // The coast check can fail on a ledge even after touchdown. Brake without turning the head.
     if (snapshot.onGround && (this.#state.airborneObserved || this.#walkRefusal) &&
-      !(this.#state.controller instanceof SupportedPositionController) && safeSupportingCell(world, snapshot.position))
+      !(this.#state.controller instanceof SupportedPositionController) && !(this.#state.controller instanceof BrakeController) &&
+      safeSupportingCell(world, snapshot.position))
       this.#state = { ...this.#state, controller: new SupportedPositionController(world, snapshot) };
     return false;
   }
@@ -571,7 +580,8 @@ export class RouteExecutor {
 
   #canReleaseMovement(snapshot: MovementSnapshot): boolean {
     return this.#state.kind === "moving" &&
-      (canReleaseOnObservedGround(this.request.context.world, snapshot) ||
+      // A brake knows its floor's slide; the observed-ground check takes an ordinary floor's coast.
+      ((!(this.#state.controller instanceof BrakeController) && canReleaseOnObservedGround(this.request.context.world, snapshot)) ||
         this.#state.controller.cancel(snapshot) === "stopped");
   }
 

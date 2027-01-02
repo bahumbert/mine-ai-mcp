@@ -32,6 +32,7 @@ export function createRunScopedBot(shared: NavigationBot): RunScopedBot {
     },
     ...(shared.longestBreakDurationMs && { longestBreakDurationMs: (operation) => shared.longestBreakDurationMs!(operation) }),
     ...(shared.worldAge && { worldAge: () => shared.worldAge!() }),
+    ...(shared.floorCoastTicks && { floorCoastTicks: (feet) => shared.floorCoastTicks!(feet) }),
     ...(shared.requestCellResync && {
       requestCellResync: async (cell, signal) => (revoked ? "unavailable" : shared.requestCellResync!(cell, signal)),
     }),

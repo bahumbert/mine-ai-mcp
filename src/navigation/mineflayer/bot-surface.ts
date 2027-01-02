@@ -33,6 +33,8 @@ export interface MineflayerBotSurface {
   readonly food?: number;
   /** The world age the client last heard, null before the first time packet. Optional so fakes need no change. */
   worldAge?(): number | null;
+  /** The coast of a released body on the floor under `feet`, asked of the physics engine. Optional so fakes need no change. */
+  floorCoastTicks?(feet: Position3): number;
   /** Water Breathing or Conduit Power is active: read from the registry's effect ids. Optional so fakes need no change. */
   breathesUnderWater?(): boolean;
   setControlState(control: "forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak", state: boolean): void;

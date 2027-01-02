@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { hurtingExecutor } from "../../test-support/hurting-executor.js";
 import { movementStep } from "../../test-support/navigation.js";
+import { floorCoastTicks } from "../../world/player-physics.js";
 import type { PlannedStep, StepRisk } from "../movements/movement.js";
 import { decideRefusedTakeoff } from "./refused-takeoff.js";
 
@@ -40,6 +41,186 @@ test("a body in the air at a refused takeoff is braked, not released to drift of
   const air = { ...DRIFTING, position: { x: 0.4, y: 63.4, z: 0.5 }, velocity: { x: 0.1, y: -0.08, z: 0 }, onGround: false };
   const decided = decideRefusedTakeoff(sprintIntoJump()[4]!, air);
   assert.ok(decided.kind === "stays" && decided.brake);
+});
+
+const ON_ICE = { "-1,62,0": "ice", "0,62,0": "ice" };
+/** `DRIFTING` slower than an ordinary floor's rest speed, fast enough to slide a quarter block on ice. */
+const CREEPING = { ...DRIFTING, velocity: { x: 0.02, y: 0, z: 0 } };
+
+test("the floor's coast is the engine's: ice and blue ice keep the speed, stone and air are ordinary floors", () => {
+  for (const [floor, least, most] of [["stone", 2, 2], ["air", 2, 2], ["ice", 8, 8.6], ["blue_ice", 8.7, 9.3]] as const) {
+    const f = hurtingExecutor(20, { "0,62,0": floor });
+    const ticks = floorCoastTicks(f.bot, { x: 0.5, y: 63, z: 0.5 });
+    assert.ok(ticks >= least && ticks <= most, `${floor}: ${ticks}`);
+    f.world.close();
+  }
+});
+
+test("a body that stops on the cell on an ordinary floor slides off it on ice, and jumps", () => {
+  assert.equal(decideRefusedTakeoff(sprintIntoJump()[4]!, DRIFTING).kind, "stays");
+  assert.equal(decideRefusedTakeoff(sprintIntoJump()[4]!, DRIFTING, 8).kind, "jumps");
+});
+
+test("on ice a body under the ordinary rest speed is still braked, and for longer", () => {
+  const ordinary = decideRefusedTakeoff(sprintIntoJump()[4]!, CREEPING);
+  assert.ok(ordinary.kind === "stays" && !ordinary.brake);
+  const ice = decideRefusedTakeoff(sprintIntoJump()[4]!, CREEPING, 8);
+  assert.ok(ice.kind === "stays" && ice.brake);
+  const kinds = Array.from({ length: 80 }, () => ice.brake!.advance(CREEPING).kind);
+  assert.deepEqual([kinds[19], kinds[78], kinds[79]], ["running", "running", "arrived"]);
+});
+
+test("a body still moving at the bound, its slide past the cell, is braked as long again and then the brake fails", () => {
+  const decided = decideRefusedTakeoff(sprintIntoJump()[4]!, CREEPING, 8);
+  assert.ok(decided.kind === "stays" && decided.brake);
+  const sliding = { ...DRIFTING, position: { x: 0.9, y: 63, z: 0.5 } };
+  const kinds = Array.from({ length: 160 }, () => decided.brake!.advance(sliding).kind);
+  assert.deepEqual([kinds[79], kinds[158], kinds[159]], ["running", "running", "failed"]);
+});
+
+test("a cancel of a brake on ice, the body shoved toward the pit, does not let it go", async () => {
+  for (const rate of [20, 10]) {
+    const f = hurtingExecutor(rate, ON_ICE);
+    using _timers = f.clock.install();
+    f.bot.entity.position.x = -0.2;
+    f.setLive({ health: 9 });
+    // Pushed while the step looks at its jump, so the takeoff meets a sliding body.
+    const look = f.port.lookAt;
+    f.port.lookAt = async (target, force) => {
+      f.bot.entity.velocity.x = 0.06;
+      await new Promise<void>(resolve => { let ticks = 0; const seen = () => { if (++ticks === 2) { f.bot.off("physicsTick", seen); resolve(); } }; f.bot.on("physicsTick", seen); });
+      return look(target, force);
+    };
+    let cancelled = false;
+    const watchBrake = () => {
+      if (!cancelled && f.bot.getControlState("sneak")) {
+        cancelled = true;
+        f.bot.entity.velocity.x += 0.12;
+        f.control.abort("cancel while braking");
+      }
+    };
+    f.bot.on("physicsTick", watchBrake);
+    const result = await f.clock.settle(f.start([sprintIntoJump()[4]!]).pending, 20_000);
+    f.bot.off("physicsTick", watchBrake);
+    assert.equal(cancelled, true);
+    assert.equal(result.kind, "cancelled", `rate ${rate}`);
+    await f.clock.advance(10_000);
+    assert.ok(f.bot.entity.position.x < 1, `x ${f.bot.entity.position.x}`);
+    assert.equal(f.bot.entity.position.y, 63);
+    assert.equal(f.added("physicsTick"), 0);
+    assert.equal(f.actuator.ownedControlCount, 0);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+    f.world.close();
+  }
+});
+
+/** A run of the refused jump, the body moving at `speed` while the step looks at its jump, so the takeoff meets it sliding. */
+function slidingTakeoff(rate: number, cells: Record<string, string>, x: number, speed: number) {
+  const f = hurtingExecutor(rate, cells);
+  f.bot.entity.position.x = x;
+  f.setLive({ health: 9 });
+  const look = f.port.lookAt;
+  f.port.lookAt = async (target, force) => {
+    let ticks = 0;
+    await new Promise<void>(resolve => {
+      const slide = () => {
+        f.bot.entity.velocity.x = speed;
+        if (++ticks === 3) { f.bot.off("physicsTick", slide); resolve(); }
+      };
+      f.bot.on("physicsTick", slide);
+    });
+    return look(target, force);
+  };
+  let braked = false;
+  const onBrake = (then?: () => void) => {
+    const watch = () => {
+      if (braked || !f.bot.getControlState("sneak")) return;
+      braked = true;
+      then?.();
+    };
+    f.bot.on("physicsTick", watch);
+    return () => f.bot.off("physicsTick", watch);
+  };
+  return { ...f, onBrake, braked: () => braked, run: () => f.start([sprintIntoJump()[4]!]).pending };
+}
+
+function assertNothingLeft(f: ReturnType<typeof slidingTakeoff>) {
+  assert.equal(f.added("physicsTick"), 0);
+  assert.equal(f.actuator.ownedControlCount, 0);
+  assert.equal(f.clock.pendingGlobalTimers(), 0);
+}
+
+for (const { when, shove } of [{ when: "a creeping body", shove: 0 }, { when: "a body shoved past the edge, where the crouch holds it", shove: 0.4 }]) {
+  test(`${when}: the brake on ice ends with the refusal on the takeoff side, and the next walk leaves from there`, async () => {
+    for (const rate of [20, 10]) {
+      const f = slidingTakeoff(rate, ON_ICE, -0.2, 0.02);
+      using _timers = f.clock.install();
+      const stop = f.onBrake(() => { f.bot.entity.velocity.x += shove; });
+      const result = await f.clock.settle(f.run(), 30_000);
+      stop();
+      assert.equal(f.braked(), true);
+      assert.ok(result.kind === "failed" && result.failure.kind === "precondition_changed", `rate ${rate}: ${JSON.stringify(result)}`);
+      await f.clock.advance(5_000);
+      assert.equal(f.bot.entity.position.y, 63);
+      assert.ok(f.bot.entity.position.x < 1, `on the cell, x ${f.bot.entity.position.x}`);
+      assertNothingLeft(f);
+      const back = await f.clock.settle(f.start([movementStep("walk", { x: 0, y: 63, z: 0 }, { x: -1, y: 63, z: 0 })]).pending, 30_000);
+      assert.ok(back.kind === "exhausted" || back.kind === "failed", `rate ${rate}: ${back.kind}`);
+      assert.equal(f.bot.entity.position.y, 63);
+      f.world.close();
+    }
+  });
+}
+
+test("a cancel of a brake on ice after a knock off the ground keeps braking on landing", async () => {
+  for (const rate of [20, 10]) {
+    const f = slidingTakeoff(rate, ON_ICE, -0.2, 0.02);
+    using _timers = f.clock.install();
+    let cancel: (() => void) | undefined;
+    const stop = f.onBrake(() => {
+      f.bot.entity.velocity.x += 0.15;
+      f.bot.entity.velocity.y = 0.08;
+      f.bot.entity.onGround = false;
+      cancel = () => { if (!f.bot.entity.onGround) f.control.abort("cancel while knocked"); };
+      f.bot.on("physicsTick", cancel);
+    });
+    const result = await f.clock.settle(f.run(), 30_000);
+    stop();
+    f.bot.off("physicsTick", cancel!);
+    assert.equal(result.kind, "cancelled", `rate ${rate}`);
+    await f.clock.advance(5_000);
+    assert.equal(f.bot.entity.position.y, 63, `x ${f.bot.entity.position.x}`);
+    assert.ok(f.bot.entity.position.x < 1, `on the cell, x ${f.bot.entity.position.x}`);
+    assertNothingLeft(f);
+    f.world.close();
+  }
+});
+
+test("the longer coast of the floor under the body and of the takeoff cell's is braked for", async () => {
+  for (const cells of [{ "-1,62,0": "ice", "0,62,0": "stone" }, { "-1,62,0": "stone", "0,62,0": "ice" }]) {
+    const f = slidingTakeoff(20, cells, -0.6, 0.02);
+    using _timers = f.clock.install();
+    const stop = f.onBrake();
+    await f.clock.settle(f.run(), 30_000);
+    stop();
+    assert.equal(f.braked(), true, JSON.stringify(cells));
+    f.world.close();
+  }
+});
+
+test("a brake ends only with the body's slide on the cell, so not while it stands or creeps back past the edge", () => {
+  const rows = [
+    { when: "a slow slide that ends past the edge", x: 0.98, speed: 0.005, ends: "running" },
+    { when: "a slow slide that stays on the cell", x: 0.9, speed: 0.005, ends: "arrived" },
+    { when: "still, past the edge", x: 1.14, speed: 0, ends: "running" },
+    { when: "creeping back, still past the edge", x: 1.02, speed: -0.005, ends: "running" },
+  ];
+  for (const { when, x, speed, ends } of rows) {
+    const decided = decideRefusedTakeoff(sprintIntoJump()[4]!, CREEPING, 8);
+    assert.ok(decided.kind === "stays" && decided.brake);
+    const body = { ...DRIFTING, position: { x, y: 63, z: 0.5 }, velocity: { x: speed, y: 0, z: 0 } };
+    assert.equal(decided.brake.advance(body).kind, ends, when);
+  }
 });
 
 test("a brake that never comes to rest ends at its tick bound", () => {
