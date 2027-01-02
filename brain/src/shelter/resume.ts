@@ -21,6 +21,8 @@ export interface ShelterHole {
   readonly z: number;
   readonly depth: number;
   readonly roofed: boolean;
+  /** The dimension it was dug in; a hole saved before the record held it has none (`isInHoleDimension`). */
+  readonly dimension?: string;
 }
 
 export interface ShelterContext {
@@ -44,7 +46,7 @@ export interface ShelterContext {
   readonly onStayed?: () => void;
   /** Called with the hole at each depth the dig reaches, and as it is roofed or left open: once per depth, never a second time. */
   readonly onHole?: (hole: ShelterHole) => void;
-  /** The hole the memory holds for this bot (the caller passes `SkillContext.shelter()`): a dig_shelter that finds her in its shaft uses it, and digs nothing. */
+  /** The hole the memory holds for this bot (the caller passes `SkillContext.shelter()`): a dig_shelter that finds her in it whole (`readMyHole`) uses it. */
   readonly remembered?: ShelterHole | null;
   /** The waits' lengths; a test seam, the constants by default. */
   readonly timings?: Partial<ShelterTimings>;
@@ -119,12 +121,18 @@ async function roofHole(context: ShelterContext, act: ShelterAct, spot: ShelterS
   return placed.status === "succeeded" ? { block, placed: true, words: `in a hole roofed with ${block}` } : { ...open("the roof was not placed"), block };
 }
 
+/** A threat at the way out as the model reads it: `creeper 3 blocks`. */
+export function mobWords({ name, distance }: ExitThreat): string {
+  const blocks = Math.round(distance);
+  return `${name} ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+}
+
+/** The step that keeps her in her hole. */
+export const SHELTER_STAY = `To stay: {"skill":"dig_shelter","minutes":<1-15>}.`;
+
 /** The way out's threats in the words a step's detail gives: `creeper 3 blocks from the way out (0 64 0)`, in the order given. */
 export function wayOutWords(threats: readonly ExitThreat[], spot: ShelterSpot): string {
-  return threats.map((threat) => {
-    const blocks = Math.round(threat.distance);
-    return `${threat.name} ${blocks} ${blocks === 1 ? "block" : "blocks"} from the way out (${spot.x} ${spot.y} ${spot.z})`;
-  }).join(", ");
+  return threats.map((threat) => `${mobWords(threat)} from the way out (${spot.x} ${spot.y} ${spot.z})`).join(", ");
 }
 
 /**
@@ -140,7 +148,7 @@ async function lookAtExit(context: ShelterContext, state: ShelterProgress, roof:
   if (context.signal.aborted) return { roofStill: roof.placed, result: stopped };
   if (threats.length === 0) return null;
   const where = wayOutWords(threats, spot);
-  const stay = `To stay: {"skill":"dig_shelter","minutes":<1-15>}. To leave: go_to a spot away from it. Or fight it.`;
+  const stay = `${SHELTER_STAY} To leave: go_to a spot away from it. Or fight it.`;
   if (roof.placed) {
     const floor = `${spot.x} ${spot.y - depth} ${spot.z}`;
     return { roofStill: true, result: { status: "done", keptShut: true, sendAgain: true, detail: `sheltered ${roof.words} at ${floor} for ${Math.round(waitedMs / 60_000)} min; I did not open it: ${where}. ${stay}` } };

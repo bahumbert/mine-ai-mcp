@@ -4,12 +4,14 @@ import test from "node:test";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
+import { memoryNote, parseMemory } from "../memory.ts";
 import type { WorkDecision, WorkInput } from "../mind.ts";
 import { goalParts, workParts } from "../prompt-parts.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
 import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { scriptedMind, testPersona } from "../testing.ts";
 import { pickOwnObjective } from "./own-objective.ts";
+import { SHELTER_FORM, withStay } from "./situation-options.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { pushHandoff } from "./stack.ts";
 import { wayOutLine } from "./way-out.ts";
@@ -24,9 +26,10 @@ const running = (step: NonNullable<Work["running"]>["step"], extra: Partial<NonN
   ({ step, controller: new AbortController(), ...extra });
 
 /** `wayOutLine` from `position`, the mobs at the exit `threats`; also the exits that were read. */
-async function lineAt(position: { x: number; y: number; z: number }, options: { threats?: readonly { name: string; distance: number }[]; hole?: ShelterHole | null; step?: Work["running"] } = {}) {
+async function lineAt(position: { x: number; y: number; z: number }, options: { threats?: readonly { name: string; distance: number }[]; hole?: ShelterHole | null; step?: Work["running"]; world?: readonly (readonly [string, string])[] } = {}) {
   const runtime = shelterRuntime(6_000);
   runtime.exitAnswer = () => options.threats ?? ZOMBIE;
+  for (const [cell, block] of options.world ?? []) runtime.world.set(cell, block);
   const hole = options.hole === undefined ? HOLE : options.hole;
   const line = await wayOutLine(runtime, { shelter: hole }, { ...runtime.snapshot, position }, options.step ?? null);
   return { line, reads: runtime.exitReads };
@@ -34,9 +37,20 @@ async function lineAt(position: { x: number; y: number; z: number }, options: { 
 
 test("the line names each mob with its block count, what a walk does under that roof, and the stay", async () => {
   const two = [{ name: "creeper", distance: 1.2 }, { name: "zombie", distance: 5 }];
-  for (const [hole, threats, expected] of [[HOLE, ZOMBIE, LINE], [{ ...HOLE, roofed: false }, two, `- From your way out (0 64 0): creeper 1 block, zombie 5 blocks. A walk climbs out. ${STAY}`]] as const) {
-    assert.equal((await lineAt(IN_HOLE, { hole, threats })).line, expected);
-  }
+  assert.equal((await lineAt(IN_HOLE)).line, LINE);
+  // The roof is read from the world, not from the record: one somebody took leaves a walk that climbs out.
+  const open = `- From your way out (0 64 0): creeper 1 block, zombie 5 blocks. A walk climbs out. ${STAY}`;
+  assert.equal((await lineAt(IN_HOLE, { threats: two, world: [["0,63,0", "air"]] })).line, open);
+});
+
+test("no line above the hole's floor, beside an opened side, or in another dimension", async () => {
+  const opened = [1, 2, 3].map((x) => [`${x},61,0`, "air"] as const);
+  for (const [what, position, options] of [
+    ["on the scaffold dirt of the climb", { x: 0.5, y: 63, z: 0.5 }, {}],
+    ["a side broken open", IN_HOLE, { world: opened }],
+    ["a hole of the Nether", IN_HOLE, { hole: { ...HOLE, dimension: "minecraft:the_nether" } }],
+    ["a hole of the Nether, sheltering", IN_HOLE, { hole: { ...HOLE, dimension: "minecraft:the_nether" }, step: running({ skill: "dig_shelter", minutes: 1 }) }],
+  ] as const) assert.equal((await lineAt(position, options)).line, undefined, what);
 });
 
 test("no hole, a hole left behind, or no mob: no line, and no read without a hole around the bot", async () => {
@@ -219,6 +233,75 @@ clocked("at bedtime with a carried bed the stay the line names is a choice", asy
     assert.equal(a.h.stack.at(-1)!.planned?.step.skill, "dig_shelter");
     assert.equal(a.h.situations().filter((event) => event.event === "refused").length, 0);
     assert.equal(a.inputs[0]!.situation!.view.hidden.some((entry) => entry.startsWith("dig an emergency shelter here")), false);
+    // In its own hole nothing is dug, so the offer is worded as the stay it is.
+    assert.deepEqual(a.inputs[0]!.situation!.view.options.filter(({ form }) => form === SHELTER_FORM), [{ label: "stay in your hole until day", form: SHELTER_FORM }]);
+  } finally { await a.close(); }
+});
+
+// A menu that already lists the plain dig (a bot with no bed) has that offer reworded where it stands.
+test("at night a listed dig is worded as the stay in its place; by day the menu is left", () => {
+  const dig = { label: "dig an emergency shelter here", form: SHELTER_FORM };
+  const other = { label: "go home", form: "other" };
+  const view = { home: null, facts: [], kept: [], weigh: [], options: [dig, other], hidden: [] };
+  const clockAt = (timeOfDay: number) => ({ clock: { phase: dayPhase(timeOfDay), timeOfDay, minutesUntilChange: null, sleeping: false } });
+  assert.deepEqual(withStay(view, clockAt(13_000)).options, [{ label: "stay in your hole until day", form: SHELTER_FORM }, other]);
+  assert.deepEqual(withStay(view, clockAt(6_000)).options, [dig, other]);
+});
+
+// The listed form, run as the model picks it: a stay begun at night waits for day.
+clocked("at bedtime the listed form of the stay is accepted and digs nothing", async (clock) => {
+  const a = shelteringAgent(clock, 20, () => ({ kind: "step", step: { skill: "dig_shelter" }, thought: "" }));
+  try {
+    a.runtime.exitAnswer = () => ZOMBIE;
+    await a.ask("bedtime");
+    await reaches(clock, () => a.h.stack.length === 2 && a.h.stack.at(-1)!.planned !== null);
+    const chosen = a.h.stack.at(-1)!;
+    await a.endShelter();
+    const dug = a.runtime.submitted.filter(({ tool, input }) => tool === "raw_action" && input.operation === "dig").length;
+    const advancing = a.h.agent["advance"](chosen);
+    // It waits in the hole as a shelter begun at night does; then day comes.
+    await reaches(clock, () => chosen.running !== null);
+    await clock.advance(60_000, 1_000);
+    a.runtime.snapshot = { ...a.runtime.snapshot, clock: { phase: "day", timeOfDay: 1_000, minutesUntilChange: null, sleeping: false } };
+    await clock.settle(advancing, 300_000, 1_000);
+    assert.equal(chosen.steps.length, 1);
+    assert.doesNotMatch(JSON.stringify(chosen.steps), /SHELTER_NO_NIGHT/u);
+    // Kept shut beside the zombie: nothing was dug by the stay.
+    assert.equal(a.runtime.submitted.filter(({ tool, input }) => tool === "raw_action" && input.operation === "dig").length, dug);
+  } finally { await a.close(); }
+});
+
+// By day `dig_shelter` without minutes is refused [SHELTER_NO_NIGHT], so the menu lists no stay; the line gives the form.
+clocked("by day the menu lists no stay the skill refuses, and the line's form with minutes is accepted", async (clock) => {
+  const a = shelteringAgent(clock, 20, () => ({ kind: "step", step: { skill: "dig_shelter", minutes: 1 }, thought: "" }));
+  try {
+    a.runtime.exitAnswer = () => ZOMBIE;
+    await a.ask("low_health");
+    await reaches(clock, () => a.h.stack.length === 2 && a.h.stack.at(-1)!.planned !== null);
+    const view = a.inputs[0]!.situation!.view;
+    assert.deepEqual(view.options.filter(({ form }) => form === SHELTER_FORM), []);
+    assert.equal(view.hidden.some((entry) => entry.startsWith("dig an emergency shelter here")), false);
+    assert.equal(view.withheld?.some(({ form }) => form === SHELTER_FORM) ?? false, false);
+    assert.equal(a.h.situations().filter((event) => event.event === "refused").length, 0);
+    const chosen = a.h.stack.at(-1)!;
+    await a.endShelter();
+    await clock.settle(a.h.agent["advance"](chosen), 120_000, 1_000);
+    assert.equal(chosen.steps.length, 1);
+    assert.doesNotMatch(JSON.stringify(chosen.steps), /SHELTER_NO_NIGHT/u);
+  } finally { await a.close(); }
+});
+
+// The hole is kept with its dimension, and the note read back after a restart has it still.
+clocked("the remembered hole is kept with its dimension, through its note", async (clock) => {
+  const a = shelteringAgent(clock, 20, () => carry);
+  try {
+    // The status reading every step of the agent records before it runs (`step-runner.ts` `recordReading`).
+    a.h.agent["memory"].notePosition(a.runtime.snapshot.position, a.runtime.snapshot.dimension, 0);
+    await reaches(clock, () => a.h.agent["memory"].shelter !== null);
+    const hole = a.h.agent["memory"].shelter!;
+    assert.equal(hole.dimension, "minecraft:overworld");
+    const read = parseMemory(memoryNote({ kind: "shelter", hole }).context);
+    assert.deepEqual(read, { kind: "shelter", hole });
   } finally { await a.close(); }
 });
 
@@ -245,6 +328,8 @@ clocked("a sleep in its bed shelter that keeps its hole shut drops the choice an
     const ended = await clock.settle(run, 300_000, 15_000);
     assert.equal(ended.result.status === "done" && ended.result.keptShut, true, ended.result.status === "stopped" ? "stopped" : ended.result.detail);
     assert.equal(chosen.planned, null);
+    // The fixture places every roof at 0 63 0; the lower hole's roof cell is set as the game would hold it.
+    a.runtime.world.set("0,60,0", "dirt");
     await clock.settle(a.h.agent["advance"](chosen), 20_000);
     assert.equal(a.inputs.at(-1)!.wayOut, LINE.replace("(0 64 0)", "(0 61 0)"));
   } finally { await a.close(); }

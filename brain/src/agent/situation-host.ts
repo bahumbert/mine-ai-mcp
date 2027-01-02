@@ -260,7 +260,7 @@ export class SituationDecisions implements SituationHost {
         const keptBefore = this.keptShuts; // read before the way out is: a hole kept shut from here on is not in the line
         const wayOut = await wayOutLine(this.host.options.runtime, { shelter: this.host.shelter() }, this.latest ?? pending.input.snapshot, this.host.stack.findLast((work) => work.running !== null)?.running ?? null);
         if (!this.isCurrent(pending) || signal.aborted) return;
-        pending.input = { ...pending.input, wayOut, farmOffered: this.host.farmOffered(), ...(wayOut !== undefined && { situation: { ...pending.input.situation!, view: withStay(pending.input.situation!.view) } }) };
+        pending.input = { ...pending.input, wayOut, farmOffered: this.host.farmOffered(), ...(wayOut !== undefined && { situation: { ...pending.input.situation!, view: withStay(pending.input.situation!.view, this.latest ?? pending.input.snapshot) } }) };
         refreshRefusal(pending);
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
@@ -582,7 +582,7 @@ export class SituationDecisions implements SituationHost {
     const offered = this.view(work.situation.info, snapshot, running, objectiveWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
     const view = await this.checkDigOffer(offered, this.host.runSignal());
     const stay = await wayOutLine(this.host.options.runtime, { shelter: this.host.shelter() }, snapshot, running?.running ?? null) !== undefined;
-    return { info: this.newestInfo(work.situation.info, snapshot), view: stay ? withStay(view) : view, objective: running?.objective ?? null, running: null, deciding: false };
+    return { info: this.newestInfo(work.situation.info, snapshot), view: stay ? withStay(view, snapshot) : view, objective: running?.objective ?? null, running: null, deciding: false };
   }
 
   /** A respawn's cause is read again from the newest snapshot: its pile may have changed since the raise (spec D4); the arrival stays as it was at the raise. */

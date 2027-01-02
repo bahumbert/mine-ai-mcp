@@ -474,7 +474,7 @@ export class AgentMemory {
    * the dig's own result.
    */
   rememberShelter(hole: Omit<ShelterHole, "at">): void {
-    this.shelter = { ...hole, at: new Date().toISOString() };
+    this.shelter = { ...hole, ...(this.lastPosition && { dimension: this.lastPosition.dimension }), at: new Date().toISOString() };
     this.options.log(`shelter: dug in at ${hole.x} ${hole.y} ${hole.z}, ${hole.depth} deep, ${hole.roofed ? "roofed" : "open"}`);
     void saveShelterNote(this.noteSaver(), this.shelter);
   }

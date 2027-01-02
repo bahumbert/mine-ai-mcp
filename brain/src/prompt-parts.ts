@@ -7,7 +7,9 @@ import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { shortfall } from "./building/blueprint.ts";
 import { shownOrder } from "./chat-place.ts";
-import { stayAndWayOutParts } from "./agent/way-out.ts";
+import { wayOutPart } from "./agent/way-out.ts";
+import { stayPart } from "./prompt-parts-stay.ts";
+import { latelyPart } from "./prompt-parts-lately.ts";
 import { INVENTORY_SLOTS, carriedRows } from "./inventory-room.ts";
 import { askedOps, chestPart, leftPart, offersAskChest } from "./relations/chest-lines.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
@@ -48,8 +50,6 @@ const AREAS_SHOWN = [10, 5, 2];
 /** Others' claims shown per level: the nearest; the brain reads at most 200, nearest first. */
 export const CLAIMS_SHOWN = [6, 3, 1];
 const PAUSED_SHOWN = [Infinity, 2, 1];
-const LATELY_SHOWN = [Infinity, 3, 1];
-const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
 // Level 1 drops the young and breedable clauses (`animalsWithFacts`) and keeps every animal; levels 2 and 3 cut the list.
@@ -510,7 +510,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input), chestPart(input), leftPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), ...(input.freeSign ? [fixedPart("free_sign", input.freeSign)] : []), ...(input.claimNews ? [fixedPart("claim_news", `- ${input.claimNews}`)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
-    ...stayAndWayOutParts(input),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]), ...wayOutPart(input),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
@@ -544,21 +544,11 @@ function hintsPart(input: GoalInput): PromptPart {
   return { key: "hints", render, maxLevel: HINT_LINES_SHOWN.length - 1, label };
 }
 
-function latelyPart(lately: readonly string[]): PromptPart {
-  const render = (level: number): string => {
-    if (lately.length === 0) return "Lately: nothing yet.";
-    const shown = lately.slice(-shownAt(LATELY_SHOWN, level));
-    return `Lately, oldest first:\n${shown.map((line) => `- ${level > 0 ? cut(line, LATELY_LINE_CHARS) : line}`).join("\n")}`;
-  };
-  const label = (level: number) => `lately: last ${Math.min(lately.length, shownAt(LATELY_SHOWN, level))} of ${lately.length}`;
-  return { key: "lately", render, maxLevel: LATELY_SHOWN.length - 1, label };
-}
-
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
     ...situationParts(input.snapshot, "nothing", input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, [], input.combatStance),
-    ...stayAndWayOutParts(input),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]), ...wayOutPart(input),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),

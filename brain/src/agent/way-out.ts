@@ -1,14 +1,9 @@
 // The bot's way out of its shelter: which steps are a shelter now, and the line the prompts carry about the mobs there.
 import type { PromptPart } from "../prompt-budget.ts";
-import { stayPart } from "../prompt-parts-stay.ts";
-import type { StayView } from "./stay.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
-import type { ShelterHole } from "../shelter/resume.ts";
-import { isInShaft } from "../shelter/spot.ts";
+import { mobWords, SHELTER_STAY, type ShelterHole } from "../shelter/resume.ts";
+import { isInHoleDimension, isInShaft, POCKET_LENGTH, readMyHole } from "../shelter/spot.ts";
 import type { Work } from "./work.ts";
-
-/** How far beside the hole's column her feet are still at it: the length of a bed pocket. */
-const POCKET_LENGTH = 2;
 
 /** A `sleep` step in the shelter it dug for its bed (spec 2026-12-07-l4b-shelter-bed D5). */
 export function inBedShelterPhase(running: Work["running"] | undefined): boolean {
@@ -25,17 +20,24 @@ function isShelterStep(running: Work["running"]): boolean {
   return (running?.step.skill === "dig_shelter" && running.step.home !== true) || inBedShelterPhase(running);
 }
 
-/**
- * Her feet are at `hole`: in its shaft, or on the floor of a bed pocket beside it (the memory keeps no pocket, so the
- * four ways out are taken). While a shelter step runs, any cell that near and under the surface counts.
- */
-function isAtHole(position: Position, hole: ShelterHole, sheltering: boolean): boolean {
+/** Her feet are in the shaft at any height, or that near it and under the surface: where a running shelter has her. */
+function isByShelter(position: Position, hole: ShelterHole): boolean {
   if (isInShaft(position, hole, hole.depth)) return true;
   const across = Math.abs(Math.floor(position.x) - hole.x);
   const along = Math.abs(Math.floor(position.z) - hole.z);
   const y = Math.floor(position.y);
-  if (sheltering) return Math.max(across, along) <= POCKET_LENGTH && y >= hole.y - hole.depth && y < hole.y;
-  return Math.min(across, along) === 0 && Math.max(across, along) <= POCKET_LENGTH && y === hole.y - hole.depth;
+  return Math.max(across, along) <= POCKET_LENGTH && y >= hole.y - hole.depth && y < hole.y;
+}
+
+/**
+ * Whether she is at `hole`, and whether it is roofed there. While a shelter step runs, any cell of it or beside it counts
+ * and the memory's roof is current. Else the test `dig_shelter` uses (`readMyHole`): on its floor with the hole whole,
+ * the roof as read now.
+ */
+async function atHole(runtime: Pick<BotRuntime, "cellsAt" | "blockKinds">, status: Pick<BotSnapshot, "position" | "dimension">, hole: ShelterHole, sheltering: boolean): Promise<{ readonly roofed: boolean } | null> {
+  if (sheltering) return isInHoleDimension(status.dimension, hole) && isByShelter(status.position, hole) ? { roofed: hole.roofed } : null;
+  const mine = await readMyHole(runtime, status, hole);
+  return mine === null ? null : { roofed: mine.roof !== null };
 }
 
 /**
@@ -43,21 +45,18 @@ function isAtHole(position: Position, hole: ShelterHole, sheltering: boolean): b
  * which mobs, how far, what a walk does and how to stay (spec 2027-01-01-p5-nights D4.3). Undefined otherwise: no hole,
  * away from it, no mob, or a read that failed.
  */
-export async function wayOutLine(runtime: Pick<BotRuntime, "exitThreats">, memory: { readonly shelter: ShelterHole | null }, status: Pick<BotSnapshot, "position">, running: Work["running"]): Promise<string | undefined> {
+export async function wayOutLine(runtime: Pick<BotRuntime, "exitThreats" | "cellsAt" | "blockKinds">, memory: { readonly shelter: ShelterHole | null }, status: Pick<BotSnapshot, "position" | "dimension">, running: Work["running"]): Promise<string | undefined> {
   const hole = memory.shelter;
-  if (hole === null || !isAtHole(status.position, hole, isShelterStep(running))) return undefined;
+  if (hole === null) return undefined;
+  const at = await atHole(runtime, status, hole, isShelterStep(running));
+  if (at === null) return undefined;
   const threats = await runtime.exitThreats({ x: hole.x, y: hole.y, z: hole.z });
   if (threats.length === 0) return undefined;
-  const mobs = threats.map(({ name, distance }) => `${name} ${Math.round(distance)} ${Math.round(distance) === 1 ? "block" : "blocks"}`).join(", ");
-  const walk = hole.roofed ? "A walk digs out." : "A walk climbs out.";
-  return `- From your way out (${hole.x} ${hole.y} ${hole.z}): ${mobs}. ${walk} To stay: {"skill":"dig_shelter","minutes":<1-15>}.`;
+  const walk = at.roofed ? "A walk digs out." : "A walk climbs out.";
+  return `- From your way out (${hole.x} ${hole.y} ${hole.z}): ${threats.map(mobWords).join(", ")}. ${walk} ${SHELTER_STAY}`;
 }
 
-/** The stay facts and the way-out line of the work and goal prompts, each only when there is one. */
-export function stayAndWayOutParts(input: { readonly stay?: StayView | null; readonly wayOut?: string | undefined; readonly snapshot: BotSnapshot }): PromptPart[] {
-  const { stay, wayOut } = input;
-  return [
-    ...(stay == null ? [] : [stayPart(stay, input.snapshot.inventory)]),
-    ...(wayOut === undefined ? [] : [{ key: "way_out", render: () => wayOut, maxLevel: 0, before: "\n" }]),
-  ];
+/** The way-out line as a part of the work and goal prompts, only when there is one. */
+export function wayOutPart({ wayOut }: { readonly wayOut?: string | undefined }): PromptPart[] {
+  return wayOut === undefined ? [] : [{ key: "way_out", render: () => wayOut, maxLevel: 0, before: "\n" }];
 }

@@ -14,7 +14,7 @@ export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { matchesOfferedForm } from "./offered-form.ts";
-import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, shelterNightOf, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { sameCell } from "../skills/structure-audit.ts";
 import { hasBed } from "./bed-availability.ts";
@@ -194,15 +194,22 @@ export function withheldMatch(view: SituationView, pick: unknown): WithheldStep 
   return view.withheld?.find(({ form }) => matchesOfferedForm(JSON.parse(form), pick));
 }
 
+/** The dig offer's words for a bot already in its own hole, where `dig_shelter` waits (digging on only a hole under full depth). */
+const STAY_OPTION_LABEL = "stay in your hole until day";
+
 /**
- * The menu with the dig listed, for a question that carries the way-out line (`way-out.ts`): in her own hole `dig_shelter`
- * digs nothing and waits, so no reason to hide it holds (carried bed, ground, running shelter, small home).
+ * The menu for a question that carries the way-out line (`way-out.ts`): in her own hole no reason to hide the dig holds
+ * (carried bed, ground, running shelter, small home). At night it lists the dig, worded as a stay. By day
+ * `dig_shelter` without minutes is refused, so none is added: the line gives the form with minutes, which nothing
+ * withholds.
  */
-export function withStay(view: SituationView): SituationView {
-  if (view.options.some(({ form }) => form === SHELTER_FORM)) return view;
+export function withStay(view: SituationView, snapshot: Pick<BotSnapshot, "clock">): SituationView {
   const { noGround: _noGround, withheld, ...rest } = view;
   const others = withheld?.filter(({ form }) => form !== SHELTER_FORM) ?? [];
-  return { ...rest, options: [...view.options, { label: SHELTER_OPTION_LABEL, form: SHELTER_FORM }], hidden: view.hidden.filter((text) => !text.startsWith(`${SHELTER_OPTION_LABEL}:`)), ...(others.length > 0 && { withheld: others }) };
+  const stay = { label: STAY_OPTION_LABEL, form: SHELTER_FORM };
+  const listed = view.options.some(({ form }) => form === SHELTER_FORM);
+  const atNight = listed ? view.options.map((option) => (option.form === SHELTER_FORM ? stay : option)) : [...view.options, stay];
+  return { ...rest, options: shelterNightOf(snapshot) ? atNight : view.options, hidden: view.hidden.filter((text) => !text.startsWith(`${SHELTER_OPTION_LABEL}:`)), ...(others.length > 0 && { withheld: others }) };
 }
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
