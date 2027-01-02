@@ -41,7 +41,9 @@ params:
   legs:
     - name: held-at-the-gap
       call: { action: navigate, input: { x: 12, y: -53, z: 0, range: 0, dig: false, scaffold: false } }
-      expect: { status: failed, error: "a jump over a fall", way: approach, wayBefore: "across+approach", health: 3 }
+      # Where the bot ends, not the way it went: it is held where it stands, and the answer can come before the first physics tick the driver
+      # watches (2027-01-02: 3 of 15 runs, 0 ticks watched, no way seen). The code before the change crosses and ends at x 12.
+      expect: { status: failed, error: "a jump over a fall", health: 3, endWithin: { at: [2.5, -53, 0], radius: 3 } }
     - name: jumps-once-accepted
       acceptHeld: true
       call: { action: navigate, input: { x: 12, y: -53, z: 0, range: 0, dig: false, scaffold: false } }
