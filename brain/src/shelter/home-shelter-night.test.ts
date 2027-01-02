@@ -483,3 +483,54 @@ for (const ends of ["stop", "day", "finish"] as const) {
     assert.equal(result.status, ends === "stop" ? "stopped" : "done");
   });
 }
+
+test("asked to end in the night's wait: the result's last words say the shelter was ended early", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = homeRig();
+  const asked = await run(clock, r, homeShelterFlow(r.context, HOME, {}, () => true));
+  assert.equal(asked.status, "done", said(asked));
+  assert.ok(said(asked).endsWith("; the shelter was ended early for another decision"), said(asked));
+});
+
+test("a cancel as the shelter ends at home: stopped, with no words", async () => {
+  const { clock, installed } = mocked(); using _installed = installed;
+  const r = homeRig({ clock: { phase: "night", minutesUntilChange: 5, timeOfDay: 13_000, worldAge: 1_000 } });
+  clock.after(1_000, () => {
+    r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, timeOfDay: 500, worldAge: 1_020 } };
+    r.dayAt(0);
+  });
+  // The door's last pick-up is the exit's last action: the first clock read after it is the end read, and a cancel there stops the result.
+  let picked = false;
+  const act = r.context.body.act;
+  r.context.body.act = (tool, input, reason, options) => act.call(r.context.body, tool, input, reason, options).then((outcome) => {
+    if (tool === "pick_up_items") picked = true;
+    return outcome;
+  });
+  const status = r.runtime.status.bind(r.runtime);
+  r.runtime.status = async () => {
+    const snapshot = await status();
+    if (picked) r.controller.abort();
+    return snapshot;
+  };
+  const result = await run(clock, r, homeShelterFlow(r.context, HOME));
+  assert.equal(result.status, "stopped", said(result));
+});
+
+// One second of the fake clock at the server's rate: the time of day and the world age both move `tps` ticks, unless the
+// clock jumps (players asleep skip the night: the time of day moves on, the world age does not).
+for (const tps of [20, 10]) {
+  test(`at ${tps} ticks a second, the night's clock jumps to morning in the wait: the result ends with the skip words; an ordinary dawn has none`, async () => {
+    for (const [dawn, words] of [[{ timeOfDay: 500, worldAge: 1_000 + tps }, /the night was skipped: the clock jumped to day/u], [{ timeOfDay: 13_000 + tps, worldAge: 1_000 + tps }, null]] as const) {
+      const { clock, installed } = mocked(); using _installed = installed;
+      const r = homeRig({ clock: { phase: "night", minutesUntilChange: 5, timeOfDay: 13_000, worldAge: 1_000 } });
+      clock.after(1_000, () => {
+        r.runtime.snapshot = { ...r.runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5, ...dawn } };
+        r.dayAt(0);
+      });
+      const result = await run(clock, r, homeShelterFlow(r.context, HOME));
+      assert.equal(result.status, "done", said(result));
+      if (words === null) assert.doesNotMatch(said(result), /the night was skipped/u);
+      else assert.match(said(result), words);
+    }
+  });
+}

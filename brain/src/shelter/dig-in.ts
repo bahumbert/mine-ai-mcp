@@ -410,6 +410,28 @@ async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: S
   }
 }
 
+const REQUEST_WORDS = "; the shelter was ended early for another decision";
+const SKIP_WORDS = "; the night was skipped: the clock jumped to day, as when players sleep";
+/** Ticks the time of day may move beyond the world age's own step before the step counts as a sleep skip. */
+const SKIP_EXCESS_TICKS = 200;
+
+/**
+ * The words that say why a shelter ended early, from the status clocks read at its start and its end: a request to end,
+ * or a time of day that jumped on while the world age did not (players asleep skip the night). Empty when neither applies
+ * or a field is missing.
+ */
+export function endCauseWords(start: BotSnapshot["clock"], end: BotSnapshot["clock"], onRequest: boolean): string {
+  if (onRequest) return REQUEST_WORDS;
+  if (start?.timeOfDay === undefined || start.worldAge === undefined || end?.timeOfDay === undefined || end.worldAge === undefined) return "";
+  const timeStep = (end.timeOfDay - start.timeOfDay + 24_000) % 24_000;
+  return timeStep - (end.worldAge - start.worldAge) > SKIP_EXCESS_TICKS ? SKIP_WORDS : "";
+}
+
+/** The status clock, undefined when the status cannot be read. */
+export async function clockOf(runtime: BotRuntime): Promise<BotSnapshot["clock"]> {
+  return (await runtime.status().catch(() => null))?.clock;
+}
+
 /** Digs, shelters until the requested end, and climbs out, resuming interruptions within a bound. */
 export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}, shouldFinish?: () => boolean, onBegun?: (byDay: boolean) => void): Promise<SkillResult> {
   if (context.signal.aborted) return stopped;
@@ -417,17 +439,30 @@ export async function digShelterFlow(context: ShelterContext, options: ShelterOp
   if (startedByDay && options.minutes === undefined) return withResumes({ status: "done", detail: "no night here: nothing to shelter from; give minutes to stay in a while" }, []);
   onBegun?.(startedByDay && options.minutes !== undefined);
   const healthBefore = (await healthNow(context.runtime))?.health ?? null;
+  const startClock = startedByDay ? undefined : await clockOf(context.runtime);
   const now = context.now ?? (() => performance.now());
   const deadline = !startedByDay || options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
   const originalDayCame = context.dayCame;
   let finishedOnRequest = false;
+  let endedBy: "request" | "other" | undefined;
   context = { ...context, dayCame: async () => {
-    if (shouldFinish?.() === true) { finishedOnRequest = true; return true; }
-    return now() >= deadline || (!startedByDay && await originalDayCame());
+    if (shouldFinish?.() === true) { finishedOnRequest = true; endedBy ??= "request"; return true; }
+    const over = now() >= deadline || (!startedByDay && await originalDayCame());
+    // A request taken back no longer counts: what ends the shelter now is the day or the minutes.
+    endedBy = over ? "other" : undefined;
+    return over;
   } };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
   const result = await runShelter(context, retryBusy(context, act), act, options.spent ?? { causes: [], waitedMs: 0 }, healthBefore);
-  return result.status !== "stopped" && !finishedOnRequest && !startedByDay && options.minutes !== undefined
-    ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
+  if (result.status === "stopped") return result;
+  const minutesNote = !finishedOnRequest && !startedByDay && options.minutes !== undefined
+    ? "; minutes ignored because a shelter begun at night waits for day" : "";
+  let endClock: BotSnapshot["clock"];
+  if (result.status === "done" && !startedByDay) {
+    endClock = await clockOf(context.runtime);
+    if (signal.aborted) return stopped;
+  }
+  const words = result.status === "done" ? endCauseWords(startClock, endClock, endedBy === "request") : "";
+  return minutesNote === "" && words === "" ? result : { ...result, detail: `${result.detail}${minutesNote}${words}` };
 }
