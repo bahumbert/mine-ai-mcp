@@ -4,7 +4,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { facing } from "../test-support/navigation.js";
-import { airborneTravel, footprintStandsOnCell } from "./player-physics.js";
+import { airborneTravel, COAST_TICKS, floorCoastTicks, footprintStandsOnCell } from "./player-physics.js";
 
 const CELL = { x: 1, y: 64, z: 0 };
 const none = () => false;
@@ -60,6 +60,12 @@ for (const height of [1, 2, 6, 31, 49]) {
     }
   }
 }
+
+test("floorCoastTicks: an unloaded floor is an ordinary floor", () => {
+  const { bot } = createFakeBot({ position: { x: 0.5, y: 63, z: 0.5 }, simulatePhysics: true, cells: { "4,62,0": "void" } });
+  assert.equal(bot.blockAt(new Vec3(4.5, 62, 0.5), false), null);
+  assert.equal(floorCoastTicks(bot, { x: 4.5, y: 63, z: 0.5 }), COAST_TICKS);
+});
 
 test("airborneTravel: no height left, no travel", () => {
   assert.equal(airborneTravel(0.2, -0.3, 0, true), 0);

@@ -436,7 +436,7 @@ export class RouteExecutor {
   /** A risky jump the body now refuses: its result, and the brake that stops the body first. Nothing for a body too fast to stop (`decideRefusedTakeoff`). */
   #refusedJump(step: PlannedStep): { readonly result: MovementResult; readonly brake?: MovementController } | undefined {
     if (!this.#refusedNow(step.risk)) return undefined;
-    const takeoff = decideRefusedTakeoff(step, this.#movementSnapshot(), this.#coastTicksAt(step));
+    const takeoff = decideRefusedTakeoff(step, this.#movementSnapshot(), this.request.context.world, this.#coastTicksAt(step));
     if (takeoff.kind === "jumps") return undefined;
     const observation = "This jump is no longer admitted at this health; replan.";
     return { result: { kind: "failed", preconditionChanged: true, refusedTakeoff: true, observation }, brake: takeoff.brake };
