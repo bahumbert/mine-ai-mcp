@@ -27,11 +27,10 @@
  * shared fake's, or a real one whose light has not arrived yet, which `lightAt` reads as 0 and 0) is read through `chunkLightAt`. The price only adds to a
  * step, so no cell becomes cheaper than today.
  */
-import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { dayPhase } from "../../world/daylight.js";
-import { type Attribute, attributeValue } from "../../world/entity-attribute.js";
+import { bodyAttribute } from "../../world/fall-damage.js";
 import { gearExposure } from "../../world/gear-exposure.js";
 import { chunkLightAt } from "../../world/light.js";
 import { placedLightAt, placedLightsNear, placedLightsOf, type PlacedLight } from "../../world/placed-lights.js";
@@ -44,19 +43,12 @@ export const DARK_STEP_TICKS = HORIZONTAL_TICKS_PER_BLOCK;
 /** The weight a covered cell adds to its price: the gear's exposure and the health lost, capped at 1 (`darkWeight`). */
 const WEIGHT_CAP = 1;
 
-/** The body's max health: its `generic.max_health` attribute when the packet sent one, else the version's registry default (as `world/fall-damage.ts`). */
-function maxHealthOf(bot: Bot): number {
-  const definition = minecraftData(bot.version).attributesArray.find((attribute) => attribute.name === "maxHealth")!;
-  const attribute = (bot.entity as { attributes?: Record<string, Attribute> }).attributes?.["generic.max_health"];
-  return attribute === undefined ? definition.default : attributeValue(attribute);
-}
-
 /**
  * The weight of a covered dark cell (plan 2027-01-01-p5-routes Task 3): `min(1, exposure + (1 - health / max health))`, the exposure of the gear
  * (1 bare, 0.19 in the best gear the shipped data holds) and the health the body has lost. Read once per search, in `createDarkStepPrice`.
  */
 function darkWeight(bot: Bot): number {
-  const maxHealth = maxHealthOf(bot);
+  const maxHealth = bodyAttribute(bot, "maxHealth", "generic.max_health");
   const lostHealth = Math.max(0, 1 - (bot.health ?? maxHealth) / maxHealth);
   return Math.min(WEIGHT_CAP, gearExposure(bot).exposure + lostHealth);
 }

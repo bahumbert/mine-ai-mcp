@@ -14,12 +14,8 @@
  * filled them and are overwritten by the next: a movement is only good until
  * the catalogue's next `generate`, and says so if read later.
  */
-import {
-  hasUnstableFallingSupport,
-  isSafeSupport,
-  isSolid,
-} from "../world/block-geometry.js";
-import type { BlockObservation } from "../world/world.js";
+import { isSafeSupport, isSolid } from "../world/block-geometry.js";
+import { duplicatesEarlierDig, grown, stepHazard } from "./row-pricing.js";
 import { SWIM_DOWN_TICKS, SWIM_UP_TICKS, SWIM_HORIZONTAL_TICKS } from "../world/swimming.js";
 import { type BlockPosition, blockLabel } from "../world/world.js";
 import { arrivals } from "./arrival-cells.js";
@@ -33,6 +29,8 @@ import {
   type PredictedWorldEffect,
   type WorldPrecondition,
   Movement,
+  SUPPORT_FACES,
+  openedMatcher,
   stateMatcher,
 } from "./movement.js";
 
@@ -81,13 +79,6 @@ export function movementList(movements: readonly GeneratedMovement[]): Generated
   };
 }
 
-/** What an opened door or gate must read as before the route walks through it. */
-const OPENED = {
-  description: "open block",
-  matches: (candidate: BlockObservation) =>
-    candidate.kind === "loaded" && candidate.traits.openable && candidate.traits.open,
-};
-
 const NO_DIGS: readonly Dig[] = [];
 const CELLS_PER_MOVEMENT = 4;
 const INITIAL_CAPACITY = 64;
@@ -97,14 +88,6 @@ const SETTLE_PENDING = 0;
 const SETTLE_CLEAR = 1;
 const SETTLE_REFUSED = 2;
 
-/** The five faces a scaffold can be placed against, in the order tried. */
-const SUPPORT_FACES = [
-  { x: -1, y: 0, z: 0 },
-  { x: 1, y: 0, z: 0 },
-  { x: 0, y: -1, z: 0 },
-  { x: 0, y: 0, z: -1 },
-  { x: 0, y: 0, z: 1 },
-] as const;
 const NO_FACE = -1;
 
 export class MovementCandidates implements GeneratedMovements {
@@ -119,6 +102,7 @@ export class MovementCandidates implements GeneratedMovements {
   remainingScaffolds = new Int32Array(INITIAL_CAPACITY);
   hurtDrops = new Uint8Array(INITIAL_CAPACITY);
   readonly #hurtingDrops: (PlannedStep["hurtingDrop"] | undefined)[] = [];
+  readonly #risks: (PlannedStep["risk"] | undefined)[] = [];
   cost = new Float64Array(INITIAL_CAPACITY);
   readonly #kind: MovementKind[] = [];
   /** Handles into the expansion's cell grid, `CELLS_PER_MOVEMENT` per row. */
@@ -180,6 +164,7 @@ export class MovementCandidates implements GeneratedMovements {
     this.remainingScaffolds[row] = this.#context.state.node.remainingScaffolds;
     this.hurtDrops[row] = this.#context.state.node.hurtDrops ?? 0;
     this.#hurtingDrops[row] = undefined;
+    this.#risks[row] = undefined;
     this.#cellCount[row] = 0;
     this.#places[row] = 0;
     this.#placement[row] = null;
@@ -218,6 +203,13 @@ export class MovementCandidates implements GeneratedMovements {
 
   hazard(penalty: number): this {
     this.#hazard = penalty;
+    return this;
+  }
+
+  /** What a miss of the row's jump or drop would cost, and the ticks that adds on top of its `hazard`. */
+  risk(risk: PlannedStep["risk"], price: number): this {
+    this.#risks[this.length] = risk;
+    this.#hazard += price;
     return this;
   }
 
@@ -578,7 +570,7 @@ export class MovementCandidates implements GeneratedMovements {
         // Both halves of a door share one activation group; the movement opens it once.
         const group = grid.cellActivationGroup(cell);
         if (group === null || !activated.has(group)) {
-          operations.push({ kind: "activate", position, before: expected, after: OPENED });
+          operations.push({ kind: "activate", position, before: expected, after: openedMatcher });
           if (group !== null) activated.add(group);
         }
         effects.push({ kind: "activate", position, stateId });
@@ -605,6 +597,7 @@ export class MovementCandidates implements GeneratedMovements {
       id: `${blockLabel(from)}>${blockLabel(to)}:${kind}:${state.overlay.identity}`,
       kind,
       ...(this.#hurtingDrops[row] && { hurtingDrop: this.#hurtingDrops[row] }), ...(context.policy.besideLava?.(to) && { besideLava: true as const }),
+      ...(this.#risks[row] && { risk: this.#risks[row] }),
       from,
       to,
       validArrivals: dx !== 0 || dz !== 0 ? arrivals(context, to, dx, dz) : [to],
@@ -620,35 +613,4 @@ export class MovementCandidates implements GeneratedMovements {
       },
     };
   }
-}
-
-/**
- * What standing in this cell costs beyond the movement itself: the policy's
- * own penalty plus whatever the supplied field prices there, or null when the
- * policy refuses the cell outright.
- *
- * The field is only ever an addition. Somewhere the policy will not go stays
- * somewhere the route will not go, however cheap the field says it is.
- */
-function stepHazard(context: MovementGenerationContext, x: number, y: number, z: number): number | null {
-  const penalty = context.cells.stepPenalty(x, y, z, context.policy);
-  if (penalty === null) return null;
-  if (hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z)) return null;
-  return penalty + (context.stepField?.costAt(x, y, z) ?? 0) + (context.darkPrice?.costAt(x, y, z) ?? 0);
-}
-
-/** Whether a dig earlier in the list clears the same cell as the one at `index`: the cell is dug once, so it is charged once. */
-function duplicatesEarlierDig(digs: readonly Dig[], index: number): boolean {
-  const { x, y, z } = digs[index]!.position;
-  for (let earlier = 0; earlier < index; earlier += 1) {
-    const at = digs[earlier]!.position;
-    if (at.x === x && at.y === y && at.z === z) return true;
-  }
-  return false;
-}
-
-function grown<T extends Int32Array | Int8Array | Uint8Array | Float64Array>(column: T, capacity: number): T {
-  const wider = new (column.constructor as new (length: number) => T)(capacity);
-  wider.set(column);
-  return wider;
 }

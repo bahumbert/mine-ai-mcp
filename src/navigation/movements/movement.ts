@@ -7,6 +7,7 @@
 import type { PlanningNode } from "../goals/goal.js";
 import type { PlanningOverlay } from "../search/planning-overlay.js";
 import type { MovementCandidates } from "./movement-candidates.js";
+import type { HarmKind } from "./step-harm.js";
 import type { BlockObservation, BlockPosition, Position3 } from "../world/world.js";
 
 export interface PlanningState {
@@ -131,6 +132,8 @@ export interface PlannedStep {
   readonly hurtingDrop?: { readonly blocks: number; readonly damage: number };
   /** The body touches lava at rest on the step's destination, and the search weighs that: the step is walked, never sprinted. */
   readonly besideLava?: true;
+  /** What a miss of this jump or drop would cost (`step-harm.ts`), where it costs anything. */
+  readonly risk?: StepRisk;
   readonly id: string;
   readonly kind: MovementKind;
   readonly from: BlockPosition;
@@ -172,6 +175,37 @@ export interface RefusedDrop {
   readonly landing: BlockPosition;
   readonly into: "ground";
 }
+
+/** A step's possible miss: how far, the health it takes, and whether the route holds it only by the caller's consent. */
+export interface StepRisk {
+  readonly blocks: number;
+  readonly damage: number;
+  readonly kind: HarmKind;
+  readonly needsAccepted?: true;
+}
+
+/** A jump or drop refused for what a miss would cost (`landing`: where the step would have ended). */
+export interface RefusedRisk {
+  readonly blocks: number;
+  readonly damage: number;
+  readonly landing: BlockPosition;
+  readonly kind: HarmKind;
+}
+
+/** What an opened door or gate must read as before the route walks through it. */
+export const openedMatcher: BlockMatcher = {
+  description: "open block",
+  matches: (block) => block.kind === "loaded" && block.traits.openable && block.traits.open,
+};
+
+/** The five faces a scaffold can be placed against, in the order tried. */
+export const SUPPORT_FACES = [
+  { x: -1, y: 0, z: 0 },
+  { x: 1, y: 0, z: 0 },
+  { x: 0, y: -1, z: 0 },
+  { x: 0, y: 0, z: -1 },
+  { x: 0, y: 0, z: 1 },
+] as const;
 
 export const airMatcher: BlockMatcher = {
   description: "empty block",

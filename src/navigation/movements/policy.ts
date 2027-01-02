@@ -9,6 +9,7 @@ import type { MovementKind } from "./movement.js";
 import type { DiveAdmission } from "../world/swimming.js";
 import type { FallRule } from "../../world/fall-damage.js";
 import type { DarkStepPriceProvider } from "../step-field.js";
+import type { BodyHarm } from "./step-harm.js";
 
 export interface ToolSelection {
   readonly itemType: number | null;
@@ -119,6 +120,7 @@ export interface HurtingDropSnapshot {
   readonly criticalHealth: number;
   readonly budget: number | null;
   readonly rule: FallRule;
+  readonly maxHealth: number;
 }
 
 export interface MovementPolicy {
@@ -218,6 +220,10 @@ export interface MovementPolicy {
   touchesLava?(x: number, y: number, z: number, world: WorldView): boolean;
   /** One search's reading of `touchesLava`, set only while the body's harm is weighed: the catalogue walks such cells and marks their steps. */
   besideLava?(cell: BlockPosition): boolean;
+  /** The body one search weighs a missed jump or drop against (`step-harm.ts`). Absent: no fall is weighed. */
+  readonly bodyHarm?: BodyHarm;
+  /** The ticks a missed jump into lava costs in this search (nothing where the price is waived); absent: `lavaPrice`. */
+  riskLavaPrice?(): number;
   /** Whether the route may place a scaffold in this cell, and at what penalty. */
   decidePlace(x: number, y: number, z: number, world: WorldView): PolicyDecision;
 }

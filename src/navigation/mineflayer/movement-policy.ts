@@ -1,7 +1,7 @@
 import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { readCriticalHealth } from "../../survival/state/combat-policy.js";
-import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
+import { bodyAttribute, bodyFallRule, fallBudget } from "../../world/fall-damage.js";
 import { createDarkStepPrice } from "./dark-step-price.js";
 /**
  * The production movement policy: what the bot may dig, place, or step on,
@@ -196,5 +196,6 @@ export function createMineflayerMovementPolicy(
 function hurtingDropSnapshot(bot: Bot) {
   const health = bot.health;
   const criticalHealth = readCriticalHealth(bot);
-  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot) };
+  const maxHealth = bodyAttribute(bot, "maxHealth", "generic.max_health");
+  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot), maxHealth };
 }

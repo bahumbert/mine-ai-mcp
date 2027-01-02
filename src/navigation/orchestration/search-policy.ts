@@ -30,6 +30,7 @@ export function bodyHarmOf(policy: MovementPolicy, weighed: boolean): BodyHarm |
     margin: now.health - now.criticalHealth,
     lavaDamage: LAVA_TOUCH_DAMAGE,
     accepted: 0,
+    maxHealth: now.maxHealth,
   };
 }
 
@@ -80,8 +81,10 @@ export class LavaPriceWaiver {
 }
 
 /** What one search reads about lava: the price of a step into a stretch beside it, and whether a cell is beside it. */
-export interface LavaReading {
+interface LavaReading {
   readonly price: LavaStepPrice;
+  /** The price of a missed jump into lava, charged like a step's: nothing where the price is waived. */
+  readonly missPrice: () => number;
   readonly touches: (cell: BlockPosition) => boolean;
 }
 
@@ -89,7 +92,7 @@ export interface LavaReading {
  * The lava reading of one search, or null where no harm is weighed or the policy cannot say what touches lava.
  * The touch reading is kept per cell for this one search; a waived price leaves every decision as it was.
  */
-export function lavaReadingOf(policy: MovementPolicy, harm: BodyHarm | null, world: WorldView, waiver: LavaPriceWaiver): LavaReading | null {
+function lavaReadingOf(policy: MovementPolicy, harm: BodyHarm | null, world: WorldView, waiver: LavaPriceWaiver): LavaReading | null {
   const touchesLava = policy.touchesLava;
   if (!harm || !touchesLava) return null;
   const touching = new Map<string, boolean>();
@@ -109,7 +112,12 @@ export function lavaReadingOf(policy: MovementPolicy, harm: BodyHarm | null, wor
     if (priced !== decision) waiver.charge();
     return priced;
   };
-  return { price, touches };
+  const missPrice = (): number => {
+    if (waiver.waived) return 0;
+    waiver.charge();
+    return full;
+  };
+  return { price, missPrice, touches };
 }
 
 /** What a run adds to its request's policy for one search. */
@@ -122,18 +130,23 @@ export interface SearchPolicyParts {
   readonly opensFarmland: boolean;
   readonly hurtingDrop: MovementPolicy["hurtingDrop"];
   readonly failedEdges: FailedEdges | undefined;
-  readonly lava: LavaReading | null;
+  /** The body's harm this search weighs (`bodyHarmOf`), with what the lava reading needs. */
+  readonly harm: BodyHarm | null;
+  readonly world: WorldView;
+  readonly waiver: LavaPriceWaiver;
 }
 
 /** The request's policy as one search reads it, with the escape's relaxations applied on top. */
 export function searchPolicyOf(policy: MovementPolicy, parts: SearchPolicyParts): MovementPolicy {
-  const { guarded, failedEdges, lava } = parts;
+  const { guarded, failedEdges, harm } = parts;
+  const lava = lavaReadingOf(policy, harm, parts.world, parts.waiver);
   return Object.freeze<MovementPolicy>({
     ...(parts.relaxed ? relaxedForEscape(policy) : policy),
     ...(parts.opensFarmland && { noLandingOn: new Set<number>() }),
     hurtingDrop: parts.hurtingDrop,
     ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
-    ...(lava && { besideLava: lava.touches }),
+    ...(harm && { bodyHarm: harm }),
+    ...(lava && { besideLava: lava.touches, riskLavaPrice: lava.missPrice }),
     ...((guarded || failedEdges || lava) && { decideMovement: searchDecideMovement(policy, guarded, failedEdges, lava?.price ?? null) }),
   });
 }

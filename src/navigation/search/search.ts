@@ -40,6 +40,7 @@ import { countStartRefusals } from "./start-refusals.js";
 import { NodeStore, bestHurtingArrival, routeFeetOf, routeNodes } from "./node-store.js";
 import { startWaterRegion } from "./start-water.js";
 import { OpenSet } from "./open-set.js";
+import { MINIMUM_PARTIAL_ROUTE_BLOCKS, NO_NODE, PartialRouteCandidates, type ProgressSelection } from "./partial-route-candidates.js";
 
 export type { SearchEvidence } from "./search-result.js";
 export type SearchUpdate =
@@ -69,128 +70,7 @@ export interface PlanningBudget {
   readonly maximumExpansions?: number;
 }
 
-/** A node index that names no node: the root has no parent, and a search may have no goal node yet. */
-const NO_NODE = -1;
-
-const PROGRESS_COEFFICIENTS = [1.5, 2, 2.5, 3, 4, 5, 10] as const;
-/**
- * How far a partial route must carry the bot before it is worth committing.
- *
- * Baritone's `AbstractNodeCostSearch.MIN_DIST_PATH`, also five. Its `bestSoFar`
- * walks the coefficient family and returns the first node that has travelled
- * this far, giving up entirely rather than hand back a path that barely moves.
- * The lowest-heuristic node is where that matters here: it is regularly one
- * step toward a target it cannot actually reach, and committing to it spends a
- * movement to arrive somewhere no better.
- */
-export const MINIMUM_PARTIAL_ROUTE_BLOCKS = 5;
-
-interface ProgressSelection {
-  readonly node: number;
-  readonly selectedBy: PartialRouteCheckpoint["selectedBy"];
-  /** Whether the node cleared `MINIMUM_PARTIAL_ROUTE_BLOCKS` of displacement. */
-  readonly travelled: boolean;
-}
-
-/**
- * The best node seen for one appetite for spending.
- *
- * A node scores `progress + cost / coefficient`. A small coefficient charges
- * the cost nearly in full, so the slot holds a node that got nearer the goal
- * cheaply; a large one barely charges it, so the slot holds whatever is
- * nearest the goal at almost any price.
- */
-interface Candidate {
-  readonly coefficient: number;
-  node: number;
-  score: number;
-}
-
-/**
- * Where the search would walk if it had to stop now.
- *
- * One candidate per coefficient, strict to permissive, plus the nearest node
- * at any price for the diagnostics. Selection prefers the strictest candidate
- * that has actually gone somewhere: at least `MINIMUM_PARTIAL_ROUTE_BLOCKS`
- * from the start. The first time any candidate has, the search has a
- * fallback and stays that way; that is Baritone's `failing` flag turning off,
- * and it is what lets the short primary timeout apply.
- */
-class PartialRouteCandidates {
-  readonly #store: NodeStore;
-  readonly #candidates: readonly Candidate[];
-  /** The nearest node by progress alone, whatever it cost: the limit of the family. */
-  #nearest = NO_NODE;
-  #nearestHeuristic = Number.POSITIVE_INFINITY;
-  /** The best node by the most permissive score, kept even when it never beat the root, so a checkpoint can say how far short it fell. */
-  #mostPermissive: { readonly node: number; readonly score: number } | null = null;
-  #hasTravelled = false;
-
-  constructor(
-    store: NodeStore,
-    readonly root: number,
-  ) {
-    this.#store = store;
-    const estimate = store.progress[root]!;
-    this.#candidates = PROGRESS_COEFFICIENTS.map((coefficient) => ({ coefficient, node: root, score: estimate }));
-  }
-
-  consider(node: number): void {
-    const heuristic = this.#store.progress[node]!;
-    const cost = this.#store.cost[node]!;
-    if (heuristic < this.#nearestHeuristic) {
-      this.#nearest = node;
-      this.#nearestHeuristic = heuristic;
-    }
-    const permissiveScore = heuristic + cost / this.#candidates[this.#candidates.length - 1]!.coefficient;
-    if (permissiveScore < (this.#mostPermissive?.score ?? Number.POSITIVE_INFINITY)) {
-      this.#mostPermissive = { node, score: permissiveScore };
-    }
-    for (const candidate of this.#candidates) {
-      const score = heuristic + cost / candidate.coefficient;
-      if (score >= candidate.score) continue;
-      candidate.score = score;
-      candidate.node = node;
-      if (!this.#hasTravelled && this.travelled(node)) this.#hasTravelled = true;
-    }
-  }
-
-  /** Whether some candidate has ever gone far enough to be worth walking to. */
-  get hasTravelled(): boolean {
-    return this.#hasTravelled;
-  }
-
-  /** Whether the node is at least `MINIMUM_PARTIAL_ROUTE_BLOCKS` from where the search started. */
-  travelled(node: number): boolean {
-    const from = this.#store.feet(this.root);
-    const to = this.#store.feet(node);
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const dz = to.z - from.z;
-    return dx * dx + dy * dy + dz * dz >= MINIMUM_PARTIAL_ROUTE_BLOCKS ** 2;
-  }
-
-  /** The goal if reached; else the strictest travelled candidate; else the strictest that moved; else `closest`. */
-  select(goal: number, closest: number): ProgressSelection {
-    if (goal !== NO_NODE) return { node: goal, selectedBy: "goal", travelled: true };
-    const moved = (candidate: Candidate) => this.#store.parent[candidate.node] !== NO_NODE;
-    const travelled = this.#candidates.find((candidate) => moved(candidate) && this.travelled(candidate.node));
-    if (travelled) return { node: travelled.node, selectedBy: "long_progress", travelled: true };
-    const first = this.#candidates.find(moved);
-    if (first) return { node: first.node, selectedBy: "progress", travelled: this.travelled(first.node) };
-    return { node: closest, selectedBy: "closest", travelled: this.travelled(closest) };
-  }
-
-  get nearest(): number {
-    return this.#nearest;
-  }
-
-  /** The best node by the most permissive score, and the coefficient it was scored with. */
-  get mostPermissive(): Candidate | null {
-    const seen = this.#mostPermissive;
-    return seen && { coefficient: this.#candidates[this.#candidates.length - 1]!.coefficient, ...seen };
-  }
-}
+export { MINIMUM_PARTIAL_ROUTE_BLOCKS };
 
 /** What is true for the whole of one search: what the catalogue needs, and the catalogue itself. */
 export interface SearchContext extends GenerationContext {
@@ -229,7 +109,7 @@ function reconstructStep(options: SearchOptions, store: NodeStore, node: number)
   const state = store.state[parent]!;
   const key = store.key[node]!;
   const remaining = store.remaining[node]!;
-  const movements = options.context.catalogue.generate(state, { ...options.context, refusedDrop: undefined }, digContextAt(options.context, state), routeFeetOf(store, parent));
+  const movements = options.context.catalogue.generate(state, { ...options.context, refusedDrop: undefined, refusedRisk: undefined }, digContextAt(options.context, state), routeFeetOf(store, parent));
   for (let index = 0; index < movements.length; index += 1) {
     if (movements.remainingScaffolds[index] !== remaining) continue;
     if (movements.hurtDrops[index] !== store.hurtDrops[node]) continue;
@@ -243,6 +123,12 @@ function reconstructStep(options: SearchOptions, store: NodeStore, node: number)
   return null;
 }
 
+/** Drop the first step that needed the caller's consent and everything after it. */
+function cutBeforeConsent(steps: PlannedStep[]): void {
+  const held = steps.findIndex((step) => step.risk?.needsAccepted);
+  if (held >= 0) steps.length = held;
+}
+
 function buildPlan(
   options: SearchOptions,
   store: NodeStore,
@@ -252,7 +138,6 @@ function buildPlan(
 ): RoutePlan | null {
   const route = routeNodes(store, node);
   const steps: PlannedStep[] = [];
-  let endpoint = route.length > 0 ? store.parent[route[0]!]! : node;
   for (const item of route) {
     const step = reconstructStep(options, store, item);
     // Baritone's Path.postProcess cuts a path at the first movement that
@@ -260,10 +145,12 @@ function buildPlan(
     // replan from this valid prefix instead of trusting stale search state.
     if (step === null) break;
     steps.push(step);
-    endpoint = item;
     if (step.hurtingDrop) break;
   }
   if (route.length > 0 && steps.length === 0) return null;
+  // Only a route that reaches the goal is walked past a step that needed the caller's consent: a partial one stops before it.
+  if (!complete) cutBeforeConsent(steps);
+  const endpoint = steps.length > 0 ? route[steps.length - 1]! : route.length > 0 ? store.parent[route[0]!]! : node;
   const dependencies = new Set<number>();
   for (const step of steps) {
     for (const condition of step.preconditions) {
@@ -322,6 +209,8 @@ function attemptSegment(
   // end during a detour's initial retreat, where the next search cheaply walks
   // straight back and repeats the same detour forever.
   const plan = buildPlan(options, store, selection.node, visited, false);
+  // A route whose first step needs the consent has nothing to walk; no world change made it so.
+  if (plan && plan.steps.length === 0) return { kind: "none" };
   if (!plan || !cutShortMayEndAt(store, selection.node, plan.steps.length, options.context.world, options.context.policy.maximumDrop)) return { kind: "stale" };
   // Out of one breath of air at its end, under a roof: the search goes on (or fails) rather than commit the dive.
   if (!plan.complete && endsStrandedUnderWater(options.context.world, options.context.policy, plan)) return { kind: "none" };
@@ -371,7 +260,7 @@ export class IncrementalSearch {
   constructor(options: SearchOptions) {
     const region = options.observedStart && startWaterRegion(options.context.world, options.context.policy, options.start.node.feet);
     this.#context = { ...options.context, ...(region && region.size ? { startWater: region } : {}),
-      refusedDrop: this.#refusals.refusedDrop, refusedFarmland: this.#refusals.refusedFarmland };
+      refusedDrop: this.#refusals.refusedDrop, refusedRisk: this.#refusals.refusedRisk, refusedFarmland: this.#refusals.refusedFarmland };
     this.#options = { ...options, context: this.#context };
     this.#now = options.now ?? performance.now.bind(performance);
     // Goals report ticks, the same unit as costs, so nothing is converted here.
@@ -459,7 +348,7 @@ export class IncrementalSearch {
     const hurting = bestHurtingArrival(this.#store, this.#arrivals);
     if (hurting !== NO_NODE) {
       const plan = buildPlan(this.#options, this.#store, hurting, this.#visited, false);
-      if (plan && !endsStrandedUnderWater(this.#context.world, this.#context.policy, plan))
+      if (plan && plan.steps.length > 0 && !endsStrandedUnderWater(this.#context.world, this.#context.policy, plan))
         return { kind: "segment_ready", plan, evidence: this.#evidence(), checkpoint: this.#slice.checkpoint };
     }
     const maximumRadius = this.#options.limits?.maximumRadius;

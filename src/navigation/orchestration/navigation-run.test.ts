@@ -33,7 +33,7 @@ function hurtingRun(blocks = 6, rate = 20, stacked = false) {
   const world = new MineflayerWorldView(harness.bot);
   const actuator = new MineflayerBot(mineflayerBotSurface(harness.bot), world);
   const added = listenersAddedSince(harness.bot);
-  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 } };
+  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 };
   const events: NavigationEvent[] = [];
   let observeEvent = (_event: NavigationEvent) => {};
   const navigator = createNavigator({ world, bot: actuator, telemetry: onEvent(event => {

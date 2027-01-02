@@ -17,7 +17,7 @@ import {
   type RoutePlan,
 } from "../movements/movement.js";
 import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals } from "./escape-policy.js";
-import { LavaPriceWaiver, bodyHarmOf, lavaReadingOf, searchPolicyOf } from "./search-policy.js";
+import { LavaPriceWaiver, bodyHarmOf, searchPolicyOf } from "./search-policy.js";
 
 import type { MovementPolicy } from "../movements/policy.js";
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
@@ -1066,7 +1066,7 @@ export class NavigationRun {
       opensFarmland: this.#farmland.open,
       hurtingDrop: this.#drops.forSearch(),
       failedEdges: this.context.failedEdges,
-      lava: lavaReadingOf(policy, this.#bodyHarm(policy), this.context.world, this.#lava),
+      harm: this.#bodyHarm(policy), world: this.context.world, waiver: this.#lava,
     }));
   }
   /** The body's harm this search weighs (see `bodyHarmOf`); health is read live, so the search identity keys on its margin. */

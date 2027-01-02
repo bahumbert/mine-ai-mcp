@@ -579,7 +579,7 @@ test("the dark price's fingerprint is part of a search's identity", async () => 
 test("the body's harm margin is part of a search's identity: health above the critical line sets the key", async () => {
   const policy = createMovementPolicy({
     allowSprinting: false,
-    hurtingDropNow: () => ({ health: 14, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } }),
+    hurtingDropNow: () => ({ health: 14, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 }),
     darkStepPrice: () => ({ costAt: () => 0, fingerprint: "dark:test", heuristicScale: 1, progressScale: 1 }),
   });
   const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "harm-identity" });

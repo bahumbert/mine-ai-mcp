@@ -19,6 +19,7 @@ export interface GenerateOptions {
   readonly stepField?: StepField | null;
   readonly routeFeet?: ReadonlySet<number>;
   readonly refusedDrop?: GenerationContext["refusedDrop"];
+  readonly refusedRisk?: GenerationContext["refusedRisk"];
   readonly hurtDrops?: 0 | 1;
   /** Overrides the dig context of the cell (the standing body's eyes, its breath); the default is a body on dry land. */
   readonly digContext?: Partial<DigContext>;
@@ -36,6 +37,7 @@ export function generateFrom(world: MemoryWorld, feet: Cell, options: GenerateOp
         protectedFeet: options.protectedFeet,
         stepField: options.stepField ?? null,
         refusedDrop: options.refusedDrop,
+        refusedRisk: options.refusedRisk,
       },
       {
         submergedAtEyes: false,

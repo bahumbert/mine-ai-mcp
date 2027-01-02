@@ -52,7 +52,7 @@ function hurtingExecutor(rate = 20) {
   const port = mineflayerBotSurface(harness.bot);
   const actuator = new MineflayerBot(port, world);
   const added = listenersAddedSince(harness.bot);
-  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 } };
+  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 }, maxHealth: 20 };
   let onRead = () => {};
   const receipts: { blocks: number; damage: number }[] = [];
   const drop = { ...movementStep("drop", { x: 0, y: 63, z: 0 }, { x: 1, y: 57, z: 0 }), hurtingDrop: { blocks: 6, damage: 3 } };
