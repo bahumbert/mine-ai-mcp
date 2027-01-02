@@ -114,7 +114,7 @@ test("files held by another program during the swap tell the user to stop Mine A
   };
   const result = await java(pinnedTo(ctx, newer), { fetchImpl: serving(newer).fetchImpl, extractZip: locked });
   assert.equal(result.ok, false);
-  if (!result.ok) assert.match(result.hint, /mine-ai stop/u);
+  if (!result.ok) assert.match(result.hint, /craftyfolk stop/u);
   assert.equal(existsSync(javaPath(ctx.root)), true);
 });
 

@@ -29,9 +29,9 @@ export function downloadFailureHint(error: unknown): string {
   if (isFileLockError(error)) return FILE_LOCKED_HINT;
   const kind = error instanceof DownloadError ? error.kind : null;
   if (kind === "checksum") {
-    return "The file did not match its pinned checksum and was deleted. Run this step again; if it repeats, install the newest Mine AI release, since the download may have moved.";
+    return "The file did not match its pinned checksum and was deleted. Run this step again; if it repeats, install the newest CraftyFolk release, since the download may have moved.";
   }
-  if (kind === "http") return "The download address answered with an error. Run this step again later; if it repeats, install the newest Mine AI release.";
+  if (kind === "http") return "The download address answered with an error. Run this step again later; if it repeats, install the newest CraftyFolk release.";
   return "Check the internet connection and run this step again: a cut download continues where it stopped.";
 }
 

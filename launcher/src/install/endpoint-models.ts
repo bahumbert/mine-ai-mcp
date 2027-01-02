@@ -78,7 +78,7 @@ function listingSource(llm: Settings["llm"], options: EndpointModelsOptions): { 
   const saved = llm.kind === "remote" ? llm : null;
   const baseUrl = options.url ?? saved?.baseUrl;
   if (baseUrl === undefined) {
-    return failure("The settings do not use a remote endpoint and no URL was given.", "Give the endpoint's address with --url <url>, or run `mine-ai configure --llm-remote <url> <key> <model>` first.");
+    return failure("The settings do not use a remote endpoint and no URL was given.", "Give the endpoint's address with --url <url>, or run `craftyfolk configure --llm-remote <url> <key> <model>` first.");
   }
   if (options.key !== undefined) return { baseUrl, apiKey: options.key };
   if (!options.savedKey && options.url !== undefined) return { baseUrl, apiKey: "" };

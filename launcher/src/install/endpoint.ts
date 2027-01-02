@@ -222,7 +222,7 @@ function saveCorrectedUrl(ctx: InstallContext, llm: Extract<Settings["llm"], { k
 export async function endpointTest(ctx: InstallContext, deps: EndpointDeps = {}): Promise<StepResult> {
   const { llm } = ctx.settings;
   if (llm.kind !== "remote") {
-    return failure("The settings do not use a remote endpoint.", "Run `mine-ai configure --llm-remote <url> <key> <model>` first, then test again.");
+    return failure("The settings do not use a remote endpoint.", "Run `craftyfolk configure --llm-remote <url> <key> <model>` first, then test again.");
   }
   if (llm.keyUnreadable === true) return savedKeyUnreadable();
   const timeoutMs = deps.timeoutMs ?? ENDPOINT_TEST_TIMEOUT_MS;
@@ -239,7 +239,7 @@ export async function endpointTest(ctx: InstallContext, deps: EndpointDeps = {})
   const correction = correctionOf(answer);
   const saved = correction === null ? [] : saveCorrectedUrl(ctx, llm, correction.correctedUrl, deps.settingsOptions);
   if (saved instanceof Error) {
-    return withCorrectionTold(failure(`The corrected URL ${answer.base} could not be saved: ${saved.message}`, `Run \`mine-ai configure --llm-remote ${answer.base} <key> <model>\` to save it, then test again.`), correction);
+    return withCorrectionTold(failure(`The corrected URL ${answer.base} could not be saved: ${saved.message}`, `Run \`craftyfolk configure --llm-remote ${answer.base} <key> <model>\` to save it, then test again.`), correction);
   }
   const verdict = judgeAnswer(answer, llm.model, Object.keys(requestBody));
   if (verdict.ok) ctx.onProgress(1, "AI endpoint works");

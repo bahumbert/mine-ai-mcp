@@ -31,7 +31,7 @@ export function loadInstallState(root: string): InstallState {
   try {
     return installStateSchema.parse(JSON.parse(text));
   } catch (error) {
-    throw new Error(`${file} is not a valid install state (${error instanceof Error ? error.message : String(error)}); fix it. Deleting it makes Mine AI forget the Ollama it installed and where its models are (a model already pulled is downloaded again).`);
+    throw new Error(`${file} is not a valid install state (${error instanceof Error ? error.message : String(error)}); fix it. Deleting it makes CraftyFolk forget the Ollama it installed and where its models are (a model already pulled is downloaded again).`);
   }
 }
 

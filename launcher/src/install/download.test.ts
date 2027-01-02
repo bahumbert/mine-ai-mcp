@@ -214,8 +214,8 @@ test("a server that sends nothing at all is cut after the idle timeout", async (
 
 test("the hint names the next action for each cause of a failed download", () => {
   const locked = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
-  assert.match(downloadFailureHint(locked), /mine-ai stop/u);
-  assert.match(downloadFailureHint(new DownloadError("x", "checksum")), /checksum.*deleted|newest Mine AI release/su);
+  assert.match(downloadFailureHint(locked), /craftyfolk stop/u);
+  assert.match(downloadFailureHint(new DownloadError("x", "checksum")), /checksum.*deleted|newest CraftyFolk release/su);
   assert.match(downloadFailureHint(new DownloadError("x", "http")), /answered with an error/u);
   for (const kind of ["incomplete", "stalled", "network"] as const) assert.match(downloadFailureHint(new DownloadError("x", kind)), /continues where it stopped/u);
   assert.match(downloadFailureHint(new TypeError("fetch failed")), /internet connection/u);

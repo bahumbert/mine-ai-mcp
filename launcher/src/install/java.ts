@@ -45,7 +45,7 @@ async function extractZipWithTar(zip: string, destDir: string): Promise<void> {
 /** The next action for a failed unpack or swap, by cause. */
 function unpackFailureHint(error: unknown): string {
   if (isFileLockError(error)) return FILE_LOCKED_HINT;
-  if (error instanceof UnpackError && error.reason === "layout") return "The Java download is not the expected JRE. Install the newest Mine AI release, whose pinned download may have changed.";
+  if (error instanceof UnpackError && error.reason === "layout") return "The Java download is not the expected JRE. Install the newest CraftyFolk release, whose pinned download may have changed.";
   if (error instanceof UnpackError) return "Windows 10 version 1803 or later is needed to unpack the download (tar.exe). If Windows is recent enough, run this step again.";
   return "Run this step again; if it repeats, report the error line above.";
 }

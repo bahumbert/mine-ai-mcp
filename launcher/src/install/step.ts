@@ -38,7 +38,7 @@ export function isFileLockError(error: unknown): boolean {
 }
 
 /** The next action after `isFileLockError`: the files are free once the stack is stopped. */
-export const FILE_LOCKED_HINT = "Another program holds the file (a running Mine AI server or an antivirus): run `mine-ai stop`, wait a few seconds and run this step again.";
+export const FILE_LOCKED_HINT = "Another program holds the file (a running CraftyFolk server or an antivirus): run `craftyfolk stop`, wait a few seconds and run this step again.";
 
 /** A failed step: the thrown error's message as `error`, and what the user can do next as `hint`. */
 export function stepFailure(error: unknown, hint: string): StepFailure {

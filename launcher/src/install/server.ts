@@ -188,7 +188,7 @@ async function installPaper(ctx: InstallContext, deps: ServerDeps, dir: string):
 export async function server(ctx: InstallContext, acceptEula: boolean, deps: ServerDeps = {}): Promise<StepResult> {
   const { server: serverSettings } = ctx.settings;
   if (serverSettings.kind !== "local") {
-    return failure(`The settings choose a ${serverSettings.kind} server, not a local one.`, "Run `mine-ai configure --server-local` first, then this step again.");
+    return failure(`The settings choose a ${serverSettings.kind} server, not a local one.`, "Run `craftyfolk configure --server-local` first, then this step again.");
   }
   const dir = join(ctx.root, "server");
   const eulaPath = join(dir, "eula.txt");
