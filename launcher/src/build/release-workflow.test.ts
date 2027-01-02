@@ -114,7 +114,7 @@ test("data flow: the build writes under RUNNER_TEMP/out, the unsigned setup goes
   assertV4OrLater(unsigned);
   assert.equal(unsigned.id, "unsigned");
   assert.equal(unsigned.with?.name, "unsigned-setup");
-  assert.equal(unsigned.with?.path, "${{ runner.temp }}\\out\\MineAI-Setup-*.exe");
+  assert.equal(unsigned.with?.path, "${{ runner.temp }}\\out\\CraftyFolk-Setup-*.exe");
   assert.equal(unsigned.with?.["if-no-files-found"], "error");
   assert.equal(build.outputs?.["artifact-id"], "${{ steps.unsigned.outputs.artifact-id }}");
 
@@ -128,13 +128,13 @@ test("data flow: the build writes under RUNNER_TEMP/out, the unsigned setup goes
   assert.ok((request["timeout-minutes"] ?? 0) * 60 >= 14400, "the step may run as long as the approval wait");
   assert.ok((sign["timeout-minutes"] ?? 0) >= (request["timeout-minutes"] ?? 0), "the job outlives the step");
   const verify = stepNamed(sign, /verify/iu);
-  assert.match(verify.run ?? "", /"\$RUNNER_TEMP"\/signed\/MineAI-Setup-\*\.exe/u);
+  assert.match(verify.run ?? "", /"\$RUNNER_TEMP"\/signed\/CraftyFolk-Setup-\*\.exe/u);
   assert.match(verify.run ?? "", /verify \/pa \/v/u);
   assert.match(verify.run ?? "", /grep -q "Issued to: SignPath Foundation"/u);
   const signed = stepUsing(sign, "actions/upload-artifact");
   assertV4OrLater(signed);
   assert.equal(signed.with?.name, "signed-setup");
-  assert.equal(signed.with?.path, "${{ runner.temp }}\\signed\\MineAI-Setup-*.exe");
+  assert.equal(signed.with?.path, "${{ runner.temp }}\\signed\\CraftyFolk-Setup-*.exe");
   assert.equal(signed.with?.["if-no-files-found"], "error");
 
   const download = stepUsing(release, "actions/download-artifact");

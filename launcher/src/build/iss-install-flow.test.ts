@@ -54,9 +54,37 @@ test("FolderIsOurs takes a data folder by its marker or as either default folder
 });
 
 test("the default app folder is written once, in [Setup], and the app folder is the player's to choose", () => {
-  assert.equal(scriptLines.filter((line) => /localappdata\}\\Programs\\MineAI/iu.test(line)).length, 1);
+  assert.equal(scriptLines.filter((line) => /localappdata\}\\Programs\\CraftyFolk/iu.test(line)).length, 1);
+  assert.match(iss, /^DefaultDirName=\{localappdata\}\\Programs\\CraftyFolk$/mu);
   assert.match(iss, /^DisableDirPage=auto$/mu);
   assert.doesNotMatch(iss, /^DisableDirPage=yes$/mu);
+});
+
+// The setup's name, its Start menu group and its file name say CraftyFolk. UsePreviousGroup=no: an update over Mine AI does not put
+// the new shortcuts into the old group, which [InstallDelete] removes.
+test("[Setup] names the app CraftyFolk: the group, the uninstall entry and the setup file, and keeps no previous group", () => {
+  assert.match(iss, /^AppName=CraftyFolk$/mu);
+  assert.match(iss, /^DefaultGroupName=CraftyFolk$/mu);
+  assert.match(iss, /^UninstallDisplayName=CraftyFolk$/mu);
+  assert.match(iss, /^OutputBaseFilename=CraftyFolk-Setup-\{#AppVersion\}$/mu);
+  assert.match(iss, /^UsePreviousGroup=no$/mu);
+});
+
+test("[Icons] and [Run] name the shortcuts and the start CraftyFolk", () => {
+  assert.match(iss, /^Name: "\{group\}\\CraftyFolk"; Filename: "\{app\}\\bun\.exe"; Parameters: "\{#LauncherScript\} console"; WorkingDir: "\{app\}"; Comment: "Start the CraftyFolk bots"$/mu);
+  assert.match(iss, /^Name: "\{group\}\\Uninstall CraftyFolk"; Filename: "\{uninstallexe\}"$/mu);
+  assert.match(iss, /^Filename: "\{app\}\\bun\.exe"; Parameters: "\{#LauncherScript\} console"; WorkingDir: "\{app\}"; Description: "Start CraftyFolk now"; Flags: postinstall nowait; Check: StartNowWanted$/mu);
+});
+
+// An update over Mine AI removes its two shortcuts and its group folder, when the folder is empty, so the Start menu keeps one group.
+test("[InstallDelete] removes the old Mine AI shortcuts and, when empty, their group folder", () => {
+  const section = /^\[InstallDelete\]\r?\n([\s\S]*?)(?=^\[)/mu.exec(iss)?.[1] ?? "";
+  const lines = section.split(/\r?\n/u).filter((line) => line.length > 0 && !line.startsWith(";"));
+  assert.deepEqual(lines.filter((line) => line.includes("{userprograms}")), [
+    'Type: files; Name: "{userprograms}\\Mine AI\\Mine AI.lnk"',
+    'Type: files; Name: "{userprograms}\\Mine AI\\Uninstall Mine AI.lnk"',
+    'Type: dirifempty; Name: "{userprograms}\\Mine AI"',
+  ]);
 });
 
 // The data-root failure message joins a sentence and a path: the space after "could not write" is part of the text a player reads.
@@ -76,6 +104,12 @@ test("the uninstall key the uninstaller reads is the key of the script's AppId",
   const appId = /^AppId=\{(\{[0-9A-F-]+\})$/mu.exec(iss)?.[1];
   assert.ok(appId, "no AppId in [Setup]");
   assert.ok(iss.includes(`Uninstall\\${appId}_is1'`), `the [Code] uninstall key does not name ${appId}`);
+});
+
+// An update finds an earlier install by these two values: neither follows the rename, so a change of either one orphans every install.
+test("the rename keeps the AppId and the data folder's marker name", () => {
+  assert.match(iss, /^AppId=\{\{6D0F3C2A-8B1E-4F57-9A64-2E7C5B91D3A8\}$/mu);
+  assert.match(iss, /^\s*DATA_MARKER_FILE = 'mine-ai-data\.txt';$/mu);
 });
 
 // Finding 1 of the W5 re-check ("a check that changes what it checks"): FolderIsWritable made the folder it was asked about,

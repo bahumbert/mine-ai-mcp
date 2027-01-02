@@ -39,18 +39,20 @@
 [Setup]
 ; Fixed: a new installer with this AppId installs over the old one and keeps the folders chosen at the first install (D6).
 AppId={{6D0F3C2A-8B1E-4F57-9A64-2E7C5B91D3A8}
-AppName=Mine AI
+AppName=CraftyFolk
 AppVersion={#AppVersion}
 AppPublisher=AI Bengineering
 ; The version resource of the setup file. SignPath's artifact configuration restricts the product name and version (rule "product name
 ; and version"), so the product name is written here and does not follow a later AppName change; Inno's defaults give the file
-; description "Mine AI Setup" (iss-compile.test.ts compiles the script).
+; description "CraftyFolk Setup" (iss-compile.test.ts compiles the script).
 VersionInfoVersion={#AppVersion}
 VersionInfoProductVersion={#AppVersion}
-VersionInfoProductName=Mine AI
+VersionInfoProductName=CraftyFolk
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\MineAI
-DefaultGroupName=Mine AI
+DefaultDirName={localappdata}\Programs\CraftyFolk
+DefaultGroupName=CraftyFolk
+; The Start menu group of an update stays the one this setup names: the shortcuts of an earlier "Mine AI" group are removed in [InstallDelete].
+UsePreviousGroup=no
 ; auto: the folder page shows at a first install only; an update keeps the first folder (UsePreviousAppDir).
 DisableDirPage=auto
 ; Without it the Ready list has no destination when the folder page was skipped (an update): UpdateReadyMemo starts from it.
@@ -60,11 +62,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=MineAI-Setup-{#AppVersion}
+OutputBaseFilename=CraftyFolk-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayName=Mine AI
+UninstallDisplayName=CraftyFolk
 UninstallDisplayIcon={app}\bun.exe
 #ifdef Sign
 SignTool=MineAiSign
@@ -93,6 +95,10 @@ Type: filesandordirs; Name: "{app}\launcher\src"
 Type: filesandordirs; Name: "{app}\patches"
 Type: files; Name: "{app}\package.json"
 Type: files; Name: "{app}\bun.lock"
+; The shortcuts and group folder of the earlier "Mine AI" name: an update removes them, so the Start menu keeps one CraftyFolk group.
+Type: files; Name: "{userprograms}\Mine AI\Mine AI.lnk"
+Type: files; Name: "{userprograms}\Mine AI\Uninstall Mine AI.lnk"
+Type: dirifempty; Name: "{userprograms}\Mine AI"
 
 [Files]
 ; The app, without the personas: a user's edit of a persona survives updates (second entry).
@@ -101,12 +107,12 @@ Source: "{#StageDir}\personas\*"; DestDir: "{code:DataDir}\personas"; Flags: onl
 
 [Icons]
 ; The console takes the shortcut's name as its title.
-Name: "{group}\Mine AI"; Filename: "{app}\bun.exe"; Parameters: "{#LauncherScript} console"; WorkingDir: "{app}"; Comment: "Start the Mine AI bots"
-Name: "{group}\Uninstall Mine AI"; Filename: "{uninstallexe}"
+Name: "{group}\CraftyFolk"; Filename: "{app}\bun.exe"; Parameters: "{#LauncherScript} console"; WorkingDir: "{app}"; Comment: "Start the CraftyFolk bots"
+Name: "{group}\Uninstall CraftyFolk"; Filename: "{uninstallexe}"
 
 [Run]
 ; Hidden on the finish page when the setup steps failed (CurPageChanged).
-Filename: "{app}\bun.exe"; Parameters: "{#LauncherScript} console"; WorkingDir: "{app}"; Description: "Start Mine AI now"; Flags: postinstall nowait; Check: StartNowWanted
+Filename: "{app}\bun.exe"; Parameters: "{#LauncherScript} console"; WorkingDir: "{app}"; Description: "Start CraftyFolk now"; Flags: postinstall nowait; Check: StartNowWanted
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -325,7 +331,7 @@ begin
   Result := Param(Name, PARAM_UNSET) <> PARAM_UNSET;
 end;
 
-// [Run] "Start Mine AI now": the finish page's box in the wizard; silent, only with /STARTNOW=1.
+// [Run] "Start CraftyFolk now": the finish page's box in the wizard; silent, only with /STARTNOW=1.
 function StartNowWanted(): Boolean;
 begin
   Result := (not WizardSilent) or (Param('STARTNOW', '0') = '1');
@@ -1960,7 +1966,7 @@ begin
 end;
 
 // "Model X removed." and "Ollama removed." say nothing the player did not ask for. Every other detail ("kept", "already removed", "was
-// not pulled by Mine AI") is shown. A launcher wording that stops matching only shows one line more.
+// not pulled by CraftyFolk") is shown. A launcher wording that stops matching only shows one line more.
 function IsPlainRemoval(const Detail: String): Boolean;
 begin
   Result := (Length(Detail) >= 9) and (Pos(' already ', Detail) = 0) and (Copy(Detail, Length(Detail) - 8, 9) = ' removed.');

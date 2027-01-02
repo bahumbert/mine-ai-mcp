@@ -1,4 +1,4 @@
-# Release of the Windows setup (MineAI-Setup-<version>.exe), unsigned on purpose for now (owner 2026-12-14).
+# Release of the Windows setup (CraftyFolk-Setup-<version>.exe), unsigned on purpose for now (owner 2026-12-14).
 #
 # Triggers:
 #   - a push of a tag `pre-alpha-X.Y.Z`: the full release (build, draft release; `sign` is skipped for now);
@@ -103,7 +103,7 @@ jobs:
         timeout-minutes: 10
         with:
           name: unsigned-setup
-          path: ${{ runner.temp }}\out\MineAI-Setup-*.exe
+          path: ${{ runner.temp }}\out\CraftyFolk-Setup-*.exe
           if-no-files-found: error
 
   sign:
@@ -135,7 +135,7 @@ jobs:
         timeout-minutes: 10
         run: |
           shopt -s nullglob
-          files=("$RUNNER_TEMP"/signed/MineAI-Setup-*.exe)
+          files=("$RUNNER_TEMP"/signed/CraftyFolk-Setup-*.exe)
           if [ "${#files[@]}" -ne 1 ]; then
             echo "release-windows: expected one signed setup in $RUNNER_TEMP/signed, found ${#files[@]}." >&2
             exit 1
@@ -153,7 +153,7 @@ jobs:
         timeout-minutes: 10
         with:
           name: signed-setup
-          path: ${{ runner.temp }}\signed\MineAI-Setup-*.exe
+          path: ${{ runner.temp }}\signed\CraftyFolk-Setup-*.exe
           if-no-files-found: error
 
   release:
@@ -179,7 +179,7 @@ jobs:
           BUN_VERSION: ${{ needs.build.outputs.bun-version }}
         run: |
           cd "$RUNNER_TEMP/release"
-          setup="MineAI-Setup-$VERSION.exe"
+          setup="CraftyFolk-Setup-$VERSION.exe"
           test -f "$setup"
           sha256sum "$setup" > "$setup.sha256"
           if [ "$SIGNED" = "true" ]; then
@@ -197,7 +197,7 @@ jobs:
             echo "$signature"
           } > release.txt
           {
-            echo "Mine AI $VERSION (pre-alpha): companion and rival AI players for Minecraft Java 1.21.4, run by an AI model of your choice."
+            echo "CraftyFolk $VERSION (pre-alpha): companion and rival AI players for Minecraft Java 1.21.4, run by an AI model of your choice."
             echo
             echo "Download \`$setup\` and follow the [Windows install guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/install/windows.md)."
             echo
@@ -221,5 +221,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/release"
-          setup="MineAI-Setup-$VERSION.exe"
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Mine AI $VERSION (pre-alpha)" --notes-file "$RUNNER_TEMP/release-notes.md" "$setup" "$setup.sha256" release.txt
+          setup="CraftyFolk-Setup-$VERSION.exe"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "CraftyFolk $VERSION (pre-alpha)" --notes-file "$RUNNER_TEMP/release-notes.md" "$setup" "$setup.sha256" release.txt

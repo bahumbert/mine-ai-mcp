@@ -118,10 +118,10 @@ test("docs/install/windows.md links the policy and privacy pages at its top and 
 
 // SignPath's artifact configuration restricts the product name; the compiled file's resource strings were read once with a throwaway
 // probe (report of task T2b: FileDescription "Mine AI Setup", ProductName "Mine AI", FileVersion and ProductVersion the version).
-test("[Setup] sets the version resource the signature page shows: product name Mine AI, file and product version AppVersion", () => {
+test("[Setup] sets the version resource the signature page shows: product name CraftyFolk, file and product version AppVersion", () => {
   const setupSection = scriptLines.slice(scriptLines.indexOf("[Setup]"), scriptLines.indexOf("[Languages]"));
   assert.ok(setupSection.includes("VersionInfoVersion={#AppVersion}"));
   assert.ok(setupSection.includes("VersionInfoProductVersion={#AppVersion}"));
-  assert.ok(setupSection.includes("VersionInfoProductName=Mine AI"));
+  assert.ok(setupSection.includes("VersionInfoProductName=CraftyFolk"));
   assert.match(iss, /^; .*SignPath.*product name/mu, "no comment citing SignPath's product name and version rule");
 });
