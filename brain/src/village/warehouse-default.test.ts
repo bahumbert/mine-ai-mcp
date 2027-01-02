@@ -221,7 +221,7 @@ test("a failed store that names its place says to send it again with that place,
 
 test("the chest need names the home for its store_items only while a warehouse is usable", async () => {
   const head = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
-  const craft = "; craft_item makes a chest from what you carry, get_items fetches what is short";
+  const craft = "; craft_item makes one chest from what you carry, get_items fetches what is short";
   assert.equal(await chestNeed(true), `${head} ("to":"home")${craft}`);
   assert.equal(await chestNeed(false), `${head}${craft}`, "no usable warehouse: as it was");
 });

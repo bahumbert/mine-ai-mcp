@@ -303,10 +303,10 @@ test(`a refused spot is left and the next one tried, none beside a tried one: af
 
 test("no usable chest and no container: refused before any walk, with the chest item the game data names", async () => {
   for (const [containers, chestItem, text] of [
-    [[], "chest", "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short"],
-    [[chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })], "chest", "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short"],
-    [[chestAt(6, 0)], "chest", "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short"],
-    [[], "barrel", "no chest in your home has room and you carry none: craft_item makes a barrel from what you carry, get_items fetches what is short"],
+    [[], "chest", "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short"],
+    [[chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })], "chest", "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short"],
+    [[chestAt(6, 0)], "chest", "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short"],
+    [[], "barrel", "no chest in your home has room and you carry none: craft_item makes one barrel from what you carry, get_items fetches what is short"],
     [[], null, "no chest in your home has room and you carry none"],
   ] as const) {
     const runtime = homeRuntime([COBBLE(64)], [...containers], chestItem);
@@ -329,7 +329,7 @@ test("a failed store whose furnace already went into a chest adds no furnace wor
 test("a refused store of a carried furnace, with no chest in the home, adds the furnace words after the chest text; a stored furnace adds none", async () => {
   const furnace: CarriedStack = { name: "furnace", count: 1 };
   const refused = homeRuntime([COBBLE(64), furnace], [], "chest");
-  assert.deepEqual(await store(refused, [{ item: "furnace" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short; no step sets a furnace down: get_items of a cooked or smelted item places it and uses it" });
+  assert.deepEqual(await store(refused, [{ item: "furnace" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short; no step sets a furnace down: get_items of a cooked or smelted item places it and uses it" });
   assert.deepEqual(refused.submitted, [], "no walk, no place");
   const stored = homeRuntime([furnace, CHEST_STACK], [chestAt(-1, -1)]);
   assert.deepEqual(await store(stored, [{ item: "furnace" }]), { status: "done", detail: "stored 1 furnace in your home chest at x=-1 y=64 z=-1; the inventory has room again: 35 of 36 slots free" });
@@ -339,7 +339,7 @@ test("a refused store of a carried furnace, with no chest in the home, adds the 
 test("the chest refusal's craft step makes the chest from the carried planks, spending them, collecting nothing", async () => {
   const runtime = homeRuntime([COBBLE(64), { name: "oak_planks", count: 8 }], []);
   const refusal = detailOf(await store(runtime, [{ item: "cobblestone" }]));
-  const skill = /: (craft_item|get_items) makes a chest/u.exec(refusal)?.[1];
+  const skill = /: (craft_item|get_items) makes one chest/u.exec(refusal)?.[1];
   assert.equal(skill, "craft_item", refusal);
   runtime.simulateInventory = true;
   runtime.recipes = { chest: { makes: 1, needs: [{ item: "oak_planks", count: 8 }] } };
@@ -354,7 +354,7 @@ test("the chest refusal's craft step makes the chest from the carried planks, sp
 // Red on the old code: it read the family container, so a carried hopper counted as a container to place (D3.6).
 test("a carried hopper is no container: with only a hopper and no chest in the home, refused before any walk, with the chest text", async () => {
   const runtime = homeRuntime([COBBLE(64), { name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], []);
-  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short" });
+  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short" });
   assert.deepEqual(runtime.submitted, [], "no walk, no place");
 });
 
@@ -362,7 +362,7 @@ test("a carried hopper is no container: with only a hopper and no chest in the h
 test("a carried dropper or dispenser is no container either: with no chest in the home, refused before any walk", async () => {
   for (const name of ["dropper", "dispenser"]) {
     const runtime = homeRuntime([COBBLE(64), { name, count: 1, families: vanillaItemFamilies(name) }], []);
-    assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes a chest from what you carry, get_items fetches what is short" }, name);
+    assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: craft_item makes one chest from what you carry, get_items fetches what is short" }, name);
     assert.deepEqual(runtime.submitted, [], "no walk, no place");
   }
 });
@@ -873,11 +873,11 @@ test("full chests with no chest carried, and no chest at all, say what to get; a
   failInTurn(full.runtime, "use_container", ["[CONTAINER_BATCH_INCOMPLETE] the chest is full"]);
   const refused = await storeShared(full, [{ item: "cobblestone" }]);
   assert.equal(refused.status, "failed");
-  assert.match(detailOf(refused), /^no chest in the shared warehouse took them and you carry none to spare \(\[CONTAINER_BATCH_INCOMPLETE\] the chest is full\): craft_item makes a chest from what you carry, get_items fetches what is short/u);
+  assert.match(detailOf(refused), /^no chest in the shared warehouse took them and you carry none to spare \(\[CONTAINER_BATCH_INCOMPLETE\] the chest is full\): craft_item makes one chest from what you carry, get_items fetches what is short/u);
   assert.equal("noFreeCell" in refused, false);
   assert.equal(storedIn(full).length, 0);
   const empty = await storeShared(shared([COBBLE(64)], []), [{ item: "cobblestone" }]);
-  assert.match(detailOf(empty), /^no chest in the shared warehouse took them and you carry none to spare \(no chest stands there\): craft_item makes a chest from what you carry, get_items fetches what is short/u);
+  assert.match(detailOf(empty), /^no chest in the shared warehouse took them and you carry none to spare \(no chest stands there\): craft_item makes one chest from what you carry, get_items fetches what is short/u);
 });
 
 test("a store to the warehouse tells whether it found room: not when no chest took the things and none is carried", async () => {

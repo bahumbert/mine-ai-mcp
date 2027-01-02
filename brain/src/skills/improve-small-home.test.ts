@@ -12,7 +12,6 @@ import type { Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_POLICY, FakeRuntime } from "../testing.ts";
 import { bodyDownError, builds, contextFor, farAway, standsAsTemporary, unloadedWhenFar } from "./skill-fixtures.test.ts";
-import { coveredStarter } from "../shelter/home-shelter-fixtures.test.ts";
 
 type House = NonNullable<KnownPlace["house"]>;
 
@@ -113,9 +112,8 @@ test("a starter home with every cell right is done at once: nothing is built, it
 // A home built before the roof covered its door (plan 2027-01-01-small-home-door-roof Task 1) has air there: the swap of
 // its temporary roof takes that cell too, and its bill says so.
 test("a roof swap of a home built before the cell over its door bills that cell, and its line names the same number", async () => {
-  using covered = coveredStarter();
   const { runtime, house } = standingHome({ roof: "cobblestone" });
-  const roof = planTemplate(covered.template, SITE).cells.filter((cell) => cell.role === "roof");
+  const roof = planTemplate(templateFor("small-home-europe", TEMPLATES)!, SITE).cells.filter((cell) => cell.role === "roof");
   runtime.world.set("0,66,2", "air");
   // The line of the home's facts names what the swap would take today: the same bill.
   const line = temporaryHouseLack(house, [], await swapToday(runtime, { ...house, materials: { roof: "cobblestone" } }, "overworld"))!;

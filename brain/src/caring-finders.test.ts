@@ -35,7 +35,7 @@ test("a bed left in the small home after the move: a home need at 0.45 that alwa
   const moved = (item: string | null, carried = false) => ({ ...facts(), ownHome: true, oldBed: { at: { x: 0, y: 64, z: 2 }, kind: "medieval-medium", item, carried } });
   const fact = "your bed is still in your small home at 0 64 2, so you still respawn there";
   const sleep = `{"skill":"sleep","home":true}`;
-  assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: craft_item makes a white_bed from what you carry, get_items fetches what is short ({"skill":"get_items","items":[{"item":"white_bed","count":1}]}), then ${sleep}` }]);
+  assert.deepEqual(need(moved("white_bed"), "home_bed"), [{ kind: "home_bed", urgency: 0.45, basic: false, text: `${fact}: craft_item makes one white_bed from what you carry, get_items fetches what is short ({"skill":"get_items","items":[{"item":"white_bed","count":1}]}), then ${sleep}` }]);
   // With one carried there is nothing to fetch, known item or not.
   for (const item of ["white_bed", null]) assert.deepEqual(need(moved(item, true), "home_bed").map((entry) => entry.text), [`${fact}: you carry a bed, ${sleep}`], String(item));
   assert.deepEqual(need(moved(null), "home_bed").map((entry) => entry.text), [`${fact}: get a bed of any colour with craft_item from what you carry, or get_items for what is short, then ${sleep}`]);
@@ -727,7 +727,7 @@ test("the no-house hint: a small home's blocks, the fetch when short, then its s
 
 test("a small home's door line says what tonight takes: the shut-in step, or the blocks still missing (spec D2a)", () => {
   const line = (tonightShort?: number | null) => need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: "oak_door", sign: null, tonightShort } }, "home_door")[0]?.text;
-  const day = `your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then ${STEP()}`;
+  const day = `your small home has no door: craft_item makes one oak_door from what you carry, get_items fetches what is short, then ${STEP()}`;
   assert.equal(line(), day);
   assert.equal(line(null), day);
   assert.equal(line(0), `${day}; tonight {"skill":"dig_shelter","home":true} closes it`);
@@ -737,9 +737,9 @@ test("a small home's door line says what tonight takes: the shut-in step, or the
 
 test("the small home's door and sign hints name the item to get, then its step (spec D2 table)", () => {
   const door = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: { x: 1, y: 64, z: 2 }, door: "oak_door", sign: null } }, "home_door");
-  assert.deepEqual(door, [{ kind: "home_door", urgency: 0.75, basic: false, text: `your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then ${STEP({ x: 1, y: 64, z: 2 })}` }]);
+  assert.deepEqual(door, [{ kind: "home_door", urgency: 0.75, basic: false, text: `your small home has no door: craft_item makes one oak_door from what you carry, get_items fetches what is short, then ${STEP({ x: 1, y: 64, z: 2 })}` }]);
   const sign = need({ ...facts(), smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: "oak_sign" } }, "home_sign");
-  assert.deepEqual(sign, [{ kind: "home_sign", urgency: 0.65, basic: false, text: `your small home has no sign, so nobody else knows it is yours: craft_item makes a oak_sign from what you carry, get_items fetches what is short, then ${STEP()}` }]);
+  assert.deepEqual(sign, [{ kind: "home_sign", urgency: 0.65, basic: false, text: `your small home has no sign, so nobody else knows it is yours: craft_item makes one oak_sign from what you carry, get_items fetches what is short, then ${STEP()}` }]);
   // A finished small home (door hung, sign hung) and a normal house of her own: no house hint.
   assert.deepEqual(need({ ...facts(), ownHome: true, smallHome: { template: SMALL_TEMPLATE, at: null, door: null, sign: null } }, "home_door"), []);
   assert.deepEqual(need({ ...facts(), ownHome: true }, "home"), []);
@@ -1022,15 +1022,15 @@ const chestFacts = (craft: ChestFacts["craft"], item = "chest"): ChestFacts => (
 const homed = (extra: Partial<CaringFacts> = {}): CaringFacts => ({ ...facts(), ownHome: true, chest: chestFacts({ status: "ready" }), ...extra });
 
 test("the chest need's ready text names the fact's item (the missing and other texts: caring.test.ts)", () => {
-  assert.deepEqual(need(homed(), "chest"), [{ kind: "chest", urgency: 0.7, basic: false, text: `${CHEST_HEAD}; craft_item makes a chest from what you carry, get_items fetches what is short` }]);
-  assert.equal(need(homed({ chest: chestFacts({ status: "ready" }, "barrel") }), "chest")[0]?.text, `${CHEST_HEAD}; craft_item makes a barrel from what you carry, get_items fetches what is short`, "the item is the fact's, never a name in the finder");
+  assert.deepEqual(need(homed(), "chest"), [{ kind: "chest", urgency: 0.7, basic: false, text: `${CHEST_HEAD}; craft_item makes one chest from what you carry, get_items fetches what is short` }]);
+  assert.equal(need(homed({ chest: chestFacts({ status: "ready" }, "barrel") }), "chest")[0]?.text, `${CHEST_HEAD}; craft_item makes one barrel from what you carry, get_items fetches what is short`, "the item is the fact's, never a name in the finder");
 });
 
 // The step the chest hint names makes the chest from the carried planks, spending them and collecting nothing.
 test("a bag ready for a chest: the chest hint names craft_item, and that step makes the chest from the carried planks, collecting nothing", async () => {
   const bag = { ...homed().snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "crafting_table", count: 1 }] };
   const hint = need(homed({ snapshot: bag }), "chest")[0]?.text ?? "";
-  assert.equal(hint, `${CHEST_HEAD}; craft_item makes a chest from what you carry, get_items fetches what is short`);
+  assert.equal(hint, `${CHEST_HEAD}; craft_item makes one chest from what you carry, get_items fetches what is short`);
   const skill = /; (craft_item|get_items) /u.exec(hint)?.[1];
   assert.equal(skill, "craft_item", hint);
   const runtime = new FakeRuntime();
@@ -1082,7 +1082,7 @@ test("the home light need fires nothing with no read, a lit interior and an area
 });
 
 test("a light block not carried: the line offers the craft clause the reader worked out in place of the step", () => {
-  const craft = "get_items torch makes 3 from what you carry";
+  const craft = "craft_item torch makes 3 from what you carry";
   assert.equal(lit(lightFacts({ interiorUncovered: 3, block: null, craft }))[0]?.text, `your home has no light inside: monsters can spawn in it in the dark; ${craft}`);
   assert.equal(lit(lightFacts({ areaUncovered: 5, block: null, craft: "you carry no torch" }))[0]?.text, "5 spots of your home's area have no light near them: monsters can spawn there in the dark; you carry no torch");
 });

@@ -314,7 +314,7 @@ test("the chest hint enters the goal prompt only when it fires", () => {
     return unlimited(goalParts({ ...goalP50(), opportunities: caringHints(needs) }), "goal").text;
   };
   const chest = { item: "chest", homeChests: 0, craft: { status: "ready" as const } };
-  assert.match(promptWith(chest), /you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; craft_item makes a chest from what you carry, get_items fetches what is short/u);
+  assert.match(promptWith(chest), /you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; craft_item makes one chest from what you carry, get_items fetches what is short/u);
   assert.doesNotMatch(promptWith({ ...chest, homeChests: 1 }), /no chest at home/u, "a chest in the home box");
   assert.doesNotMatch(promptWith(null), /no chest at home/u, "no fact: no line");
 });

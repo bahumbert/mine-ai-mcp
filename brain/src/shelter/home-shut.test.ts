@@ -11,7 +11,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import { homeLayout, homeShelterFlow } from "./home-shelter.ts";
 import { openDoorway } from "./home-doorway.ts";
-import { centre, cellKey, cut, HOME, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, run, said, UPPER, UPPER_KEY, WALLS, withDoorCover, type HomeRig } from "./home-shelter-fixtures.test.ts";
+import { centre, cellKey, cut, HOME, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, run, said, UPPER, UPPER_KEY, WALLS, type HomeRig } from "./home-shelter-fixtures.test.ts";
 import { doorShut, shutRefusal, type DoorwayCell, type DoorwayHold } from "./home-shut.ts";
 
 const PLAIN = 'dig in with {"skill":"dig_shelter"}';
@@ -48,7 +48,7 @@ for (const filled of [false, true]) {
   test(`the cell over the door ${filled ? "filled" : "empty"}: the home can be shut, and the read stays at 28 cells`, async () => {
     const r = homeRig();
     if (filled) r.runtime.world.set("0,66,0", "oak_planks");
-    const layout = homeLayout({ ...HOME, template: withDoorCover(HOME.template) })!;
+    const layout = homeLayout(HOME)!;
     assert.equal(await shutRefusal(r.runtime, layout, r.runtime.snapshot, r.runtime.snapshot.inventory, new Set()), null);
     assert.deepEqual(r.runtime.cellsRead.map((cells) => cells.length), [28]);
   });

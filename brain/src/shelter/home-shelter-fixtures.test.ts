@@ -36,30 +36,6 @@ function starter(): Template {
 }
 export const HOME: HomeShelter = { template: starter(), house: HOUSE };
 
-/**
- * `template` with the roof cell over its door, which the small homes built before 2027-01-01 lack: the roof cell of the row
- * behind, one row forward, in the file's order (before the cells behind it). The same template once its file has the cell.
- */
-export function withDoorCover(template: Template): Template {
-  const { cells } = template.blueprint;
-  const door = cells.filter((cell) => cell.role === "door").sort((a, b) => a.y - b.y)[0]!;
-  const above = (z: number) => cells.find((cell) => cell.x === door.x && cell.y === door.y + 2 && cell.z === z);
-  if (above(door.z) !== undefined) return template;
-  const behind = above(door.z + 1)!;
-  const covered = [...cells];
-  covered.splice(cells.findIndex((cell) => cell.y === behind.y && cell.z === behind.z), 0, { ...behind, z: door.z });
-  return { ...template, blueprint: { ...template.blueprint, cells: covered } };
-}
-
-/** The built-in europe starter with that cell until disposed, for the readers that take no templates (the night menu, `coveredForNight`). */
-export function coveredStarter(): Disposable & { readonly template: Template; readonly templates: ReadonlyMap<string, Template> } {
-  const templates = TEMPLATES as Map<string, Template>;
-  const plain = starter();
-  const template = withDoorCover(plain);
-  templates.set(template.id, template);
-  return { template, templates, [Symbol.dispose]: () => { templates.set(plain.id, plain); } };
-}
-
 export const cellKey = ({ x, y, z }: Position) => `${x},${y},${z}`;
 export const centre = (cell: Position): Position => ({ x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 });
 

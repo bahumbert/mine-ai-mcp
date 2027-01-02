@@ -96,7 +96,7 @@ function doorless(memory: AgentMemory): void {
 }
 
 test("the old small home with no door gives no step to hang it while the partner is here", async () => {
-  const line = `your small home has no door: craft_item makes a oak_door from what you carry, get_items fetches what is short, then {"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":2}; you carry no bed; 7 spots of your home's area have no light near them: monsters can spawn there in the dark; you carry no torch`;
+  const line = `your small home has no door: craft_item makes one oak_door from what you carry, get_items fetches what is short, then {"skill":"build","template":"small-home-europe","own":true,"x":0,"y":64,"z":2}; you carry no bed; 7 spots of your home's area have no light near them: monsters can spawn there in the dark; you carry no torch`;
   for (const [move, told] of TOLD) {
     const bot = scene(move);
     bot.runtime.itemFamilies = { wooden_door: ["oak_door"] };

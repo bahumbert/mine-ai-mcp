@@ -309,7 +309,7 @@ const home: CaringFinder = (facts) => {
 /** How a small home gets a part: hung from what the bot carries, else fetched first. */
 function partStep({ snapshot }: CaringFacts, item: string, home: SmallHomeFacts): string {
   const step = starterStep(home.template, home.at);
-  return carriedCount(home.free ?? snapshot.inventory, item) > 0 ? `you carry ${item}, hang it with ${step}` : `craft_item makes a ${item} from what you carry, get_items fetches what is short, then ${step}`;
+  return carriedCount(home.free ?? snapshot.inventory, item) > 0 ? `you carry ${item}, hang it with ${step}` : `craft_item makes one ${item} from what you carry, get_items fetches what is short, then ${step}`;
 }
 
 /**
@@ -356,7 +356,7 @@ const homeBed: CaringFinder = (facts) => {
   const old = facts.oldBed;
   if (!old) return [];
   const sleep = '{"skill":"sleep","home":true}';
-  const fetch = old.item === null ? "get a bed of any colour with craft_item from what you carry, or get_items for what is short" : `craft_item makes a ${old.item} from what you carry, get_items fetches what is short (${JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] })})`;
+  const fetch = old.item === null ? "get a bed of any colour with craft_item from what you carry, or get_items for what is short" : `craft_item makes one ${old.item} from what you carry, get_items fetches what is short (${JSON.stringify({ skill: "get_items", items: [{ item: old.item, count: 1 }] })})`;
   const step = old.carried ? `you carry a bed, ${sleep}` : `${fetch}, then ${sleep}`;
   return [{ kind: "home_bed", urgency: URGENCY.homeBed, basic: false, text: `your bed is still in your small home at ${old.at.x} ${old.at.y} ${old.at.z}, so you still respawn there: ${step}` }];
 };
@@ -385,7 +385,7 @@ const bed: CaringFinder = (facts) => {
 
 /** The chest need's craft words: what it takes from what is carried, the materials it lacks, or that no way is known now. */
 function chestCraftWords(item: string, craft: CraftOffer): string {
-  if (craft.status === "ready") return `craft_item makes a ${item} from what you carry, get_items fetches what is short`;
+  if (craft.status === "ready") return `craft_item makes one ${item} from what you carry, get_items fetches what is short`;
   if (craft.status === "missing_materials" && craft.missing.length > 0) return `one ${item} takes ${craft.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`;
   return "you cannot make one now";
 }

@@ -13,7 +13,7 @@ import { FakeRuntime } from "../testing.ts";
 import { cellOf } from "./flow-basics.ts";
 import { homeLayout, homeShelterFlow } from "./home-shelter.ts";
 import { openDoorway } from "./home-doorway.ts";
-import { centre, coveredStarter, cut, DOOR, HOME, holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, type HomeRig } from "./home-shelter-fixtures.test.ts";
+import { centre, cut, DOOR, HOME, holding, homeRig, HOUSE, INNER, intercept, LOWER, LOWER_KEY, mocked, OUTER, RECORD, refused, ROOM, run, said, serverNight, UPPER, UPPER_KEY, cellKey, type HomeRig } from "./home-shelter-fixtures.test.ts";
 import type { ShelterContext } from "./resume.ts";
 
 const PLAIN = /\{"skill":"dig_shelter"\}/u;
@@ -595,10 +595,9 @@ for (const filled of [false, true]) {
   const which = filled ? "with the cell over its door filled" : "built before the cell over its door";
   test(`a home ${which}: a doorless night shuts the doorway and ends done; that cell is no wall of the layout`, async () => {
     const { clock, installed } = mocked(); using _installed = installed;
-    using covered = coveredStarter();
     const r = homeRig();
     if (filled) r.runtime.world.set(OVER_DOOR_KEY, "oak_planks");
-    const home = { ...HOME, template: covered.template };
+    const home = HOME;
     assert.equal(homeLayout(home)!.walls.some((cell) => cellKey(cell) === OVER_DOOR_KEY), false);
     r.dayAt(20);
     const result = await run(clock, r, homeShelterFlow(r.context, home));
@@ -609,11 +608,10 @@ for (const filled of [false, true]) {
 
   test(`a hung home ${which}: the stay behind its door ends with the day, nothing dug or placed`, async () => {
     const { clock, installed } = mocked(); using _installed = installed;
-    using covered = coveredStarter();
     const r = hungRig();
     if (filled) r.runtime.world.set(OVER_DOOR_KEY, "oak_planks");
     r.dayAt(20);
-    const result = await run(clock, r, homeShelterFlow(r.context, { ...HUNG_HOME, template: covered.template }));
+    const result = await run(clock, r, homeShelterFlow(r.context, HUNG_HOME));
     assert.equal(said(result), "the day came; I stayed behind my shut door; resumes: 0");
     assert.deepEqual([r.places(), r.digs()], [[], []]);
   });
