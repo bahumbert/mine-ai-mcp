@@ -9,6 +9,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import { LlmMind } from "../llm-mind.ts";
 import type { Objective, StepRecord } from "../mind.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "../order-end-check.ts";
+import { workP50 } from "../prompt-fixtures.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { applyBuilds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { ScriptedModel, scriptedMind } from "../testing-model.ts";
@@ -508,4 +509,28 @@ test("a failed check is logged and marks its step, and an away count does not ca
   h.work.steps.push({ ...done, step: "get 1 sand" });
   await assert.rejects(askOrderCheck(h.host, h.work, signal), ModelUnavailable);
   assert.equal(orderCheckDue(h.host, h.work), true, "one away on the new step is not the second in a row");
+});
+
+// A held step (a danger warning) ran nothing and no order check follows it (pre-push review 2027-01-02, making-orders SF3).
+test("an order whose newest step was held: the model's first done goes back once, the second is taken", async () => {
+  const order = { text: "go to 100 100", requester: "Steve", purpose: null };
+  const held: StepRecord = { step: "go to 100 100", skill: "go_to", outcome: "done", told: true, held: true, detail: "not started: at 100 100, where a pillager hurt you 5 min ago; this step sent again starts" };
+  const work = newWork(order);
+  work.steps.push(held);
+  const { action, mind } = scriptedMind();
+  action.reply({ done: "I went there" }, { done: "I cannot go there" });
+  const decision = await mind.next({ ...workP50(), objective: order, steps: [...work.steps], partLeft: partLeft(work) }, new AbortController().signal);
+  assert.deepEqual(decision, { kind: "done", summary: "I cannot go there" });
+  assert.equal(action.requests.length, 2);
+  assert.match(JSON.stringify(action.requests[1]), /The order \\"go to 100 100\\" is not done yet/u);
+
+  work.steps.push({ ...held, held: undefined, detail: "arrived" });
+  assert.equal(partLeft(work), false, "the step sent again ran");
+  // The send-back of a part that goes on may be spent already: the held step after it still leaves the order open.
+  const staged = newWork(order);
+  staged.steps.push({ step: "build a house", skill: "build", outcome: "done", goesOn: "stage 2 of 4", detail: "" }, held);
+  assert.equal(partLeft(staged), true, "held after a part that goes on");
+  const own = newWork({ ...order, requester: null });
+  own.steps.push(held);
+  assert.equal(partLeft(own), false, "an own objective");
 });

@@ -255,7 +255,7 @@ export class StepRunner {
    */
   private async answerOrRun(work: Work, step: Step, context: SkillContext, snapshot: BotSnapshot, now: BotSnapshot): Promise<SkillResult> {
     this.endGive = step.skill === "give_item" && work.objective.handoff === undefined ? this.host.relations?.stepGive(step.player, step.item) : undefined;
-    const warning = work.situation === null ? dangerHold(step, now, this.host.memory.home, this.toldDangers, wallTimeOf(monotonicNow())) : null;
+    const warning = work.situation === null ? await dangerHold(step, now, context, this.toldDangers, wallTimeOf(monotonicNow())) : null;
     if (warning !== null) return { status: "done", detail: warning, told: true, held: true };
     // Asked here, with the step on the body, so that a stop or an order during its reads ends the step.
     const notice = await helpNotice(this.host, work, step, snapshot, context);

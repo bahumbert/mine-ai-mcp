@@ -39,10 +39,13 @@ export function orderCheckDue(host: OrderEndHost, work: Work): boolean {
  * Whether a part of the order is known to be left, so that the work model's own `done` goes back once
  * (`doneWithPartLeftSendBack`): the check's last answer was "goes on" and no later step ended done, or an earlier step
  * still says more of it is left (`workGoesOn`, where the check is not asked). A last step that goes on itself has its own
- * send-back (`doneAfterPartSendBack`): the order may have asked for just that part.
+ * send-back (`doneAfterPartSendBack`): the order may have asked for just that part. A newest step that was held ran
+ * nothing and no check follows it, so the order is not over.
  */
 export function partLeft(work: Work): boolean {
-  if (work.objective.requester === null || work.situation !== null || work.steps.findLast((step) => step.held !== true)?.goesOn !== undefined) return false;
+  if (work.objective.requester === null || work.situation !== null) return false;
+  if (work.steps.at(-1)?.held === true) return true;
+  if (work.steps.findLast((step) => step.held !== true)?.goesOn !== undefined) return false;
   const asked = work.saidLeft === null ? -1 : work.steps.indexOf(work.saidLeft);
   return (asked >= 0 && work.steps.slice(asked + 1).every((step) => step.outcome !== "done" || step.held === true)) || workGoesOn(work.steps);
 }

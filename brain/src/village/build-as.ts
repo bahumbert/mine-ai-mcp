@@ -7,7 +7,7 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { builtWith } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { HousePlan } from "../building/plan.ts";
-import { resumeStep, type BuildAs } from "../building/templates.ts";
+import { classicTemplate, resumeStep, templateFor, templateOfKind, TEMPLATES, type BuildAs } from "../building/templates.ts";
 import { bareDimension, sameCentre, type Plot } from "../land/plots.ts";
 import { releasePlot } from "../land/reserve.ts";
 import type { Position } from "../runtime-client.ts";
@@ -41,6 +41,17 @@ export interface BuildStart {
 export function leftAs(step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse | null | undefined, dimension: string): Position | null {
   if (step.as === undefined || unfinished?.as !== step.as || unfinished.dimension === undefined) return null;
   return sameDimensionName(unfinished.dimension, dimension) ? unfinished.site.door : null;
+}
+
+/**
+ * Whether a `build` step goes on with the unfinished house rather than another: a house, of its template, built as it was
+ * (`resumable`, `build-house.ts`, which also asks how near the step is; a wall resumes none).
+ */
+export function resumesUnfinished(context: Pick<SkillContext, "style" | "templates">, step: Extract<Step, { skill: "build" }>, unfinished: UnfinishedHouse): boolean {
+  if (step.structure !== "house" || unfinished.as !== step.as) return false;
+  const templates = context.templates ?? TEMPLATES;
+  const template = step.template === undefined ? classicTemplate(context.style, step.size ?? "small", templates) : templateFor(step.template, templates);
+  return template !== undefined && (unfinished.template ?? templateOfKind(unfinished.kind, templates)?.id) === template.id;
 }
 
 /** How a build "as" ended: whether every part stands, and the dimension it stands in. */
