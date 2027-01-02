@@ -259,7 +259,7 @@ test("a first install on a drive too small for the setup and Ollama together fai
   setupFileGone(s);
   const result = await ollama(ctx, s.deps);
   assert.ok(!result.ok);
-  assert.match(result.error, /^Not enough free space on \S+ for Ollama's setup and Ollama: it needs 5\.3 GB \(including the 1\.0 GB Mine AI keeps free\) and \S+ has 5\.0 GB free\.$/u);
+  assert.match(result.error, /^Not enough free space on \S+ for Ollama's setup and Ollama: it needs 5\.3 GB \(including the 1\.0 GB CraftyFolk keeps free\) and \S+ has 5\.0 GB free\.$/u);
   assert.match(result.hint, /Free some space on \S+, or choose another Ollama folder, then run the step again\./u);
   assert.equal(wasSetupRun(s), false);
   assert.deepEqual(loadInstallState(root), {}, "nothing is recorded as installed");
@@ -345,7 +345,7 @@ for (const [origin, state] of [["preexisting", { ollama: "preexisting" }], ["nev
     const { root, s, ctx } = context();
     saveInstallState(root, state);
     const result = await ollamaRemove(ctx, s.deps);
-    assert.deepEqual(result, { ok: true, detail: "Ollama was not installed by Mine AI; kept." });
+    assert.deepEqual(result, { ok: true, detail: "Ollama was not installed by CraftyFolk; kept." });
     assert.equal(s.ran.length, 0);
   });
 }
@@ -518,7 +518,7 @@ test("an Ollama found where ours is not recorded is the player's: remove runs no
   const result = await ollamaRemove(ctx, s.deps);
   assert.ok(result.ok);
   assert.equal(s.ran.length, 0);
-  assert.ok(result.detail.includes(OLD_EXE) && /not Mine AI's and was kept/u.test(result.detail), result.detail);
+  assert.ok(result.detail.includes(OLD_EXE) && /not CraftyFolk's and was kept/u.test(result.detail), result.detail);
   assert.equal(loadInstallState(root).ollama, undefined);
 });
 

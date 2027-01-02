@@ -192,7 +192,7 @@ async function* ndjsonLines(body: ReadableStream<Uint8Array>, signal: AbortSigna
 export async function modelRemove(ctx: InstallContext, deps: ModelDeps = realModelDeps(ctx.root)): Promise<StepResult> {
   const tag = ctx.manifest.ollama.model;
   const state = loadInstallState(ctx.root);
-  if (!state.modelPulledByUs) return { ok: true, detail: `Model ${tag} was not pulled by Mine AI; kept.` };
+  if (!state.modelPulledByUs) return { ok: true, detail: `Model ${tag} was not pulled by CraftyFolk; kept.` };
   const exe = deps.ollamaExe();
   if (exe === null) return forgetModel(ctx, "Ollama is no longer installed; nothing to delete.");
   try {

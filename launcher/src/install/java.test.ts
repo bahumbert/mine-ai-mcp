@@ -182,7 +182,7 @@ test("a drive too small for the zip and the unpacked JRE fails once the size is 
   const { fetchImpl, calls } = announcing(JRE_ZIP_BYTES);
   const result = await java(ctx, { fetchImpl, extractZip: extractsTopFolder(), disk });
   assert.ok(!result.ok);
-  assert.match(result.error, /^Not enough free space on \S+ for Java's download and Java: it needs 1\.2 GB \(including the 1\.0 GB Mine AI keeps free\) and \S+ has 1\.1 GB free\.$/u);
+  assert.match(result.error, /^Not enough free space on \S+ for Java's download and Java: it needs 1\.2 GB \(including the 1\.0 GB CraftyFolk keeps free\) and \S+ has 1\.1 GB free\.$/u);
   assert.match(result.hint, /^Free some space on \S+, then run the step again\.$/u);
   assert.equal(calls.length, 1, "the size comes from the download's own answer: no extra request");
   assert.equal(existsSync(join(ctx.root, "runtime", "downloads", "java.zip.part")), false, "not a byte was written");

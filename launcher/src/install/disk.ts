@@ -103,7 +103,7 @@ export function gb(bytes: number): string {
 }
 
 function spaceMessage(short: Shortfall): string {
-  return `Not enough free space on ${short.drive} for ${short.whats.join(" and ")}: it needs ${gb(short.needed)} (including the ${gb(short.reserve)} Mine AI keeps free) and ${short.drive} has ${gb(short.free)} free.`;
+  return `Not enough free space on ${short.drive} for ${short.whats.join(" and ")}: it needs ${gb(short.needed)} (including the ${gb(short.reserve)} CraftyFolk keeps free) and ${short.drive} has ${gb(short.free)} free.`;
 }
 
 /** The step failure for a short drive; `hint` is the step's next action. */

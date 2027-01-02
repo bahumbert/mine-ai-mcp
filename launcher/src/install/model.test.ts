@@ -123,7 +123,7 @@ test("a store too small for the model's layers fails before the pull is sent and
   const { root, serve, deps, ctx, registry } = guarded({ data: 8 * GIB });
   const result = await model(ctx, deps);
   assert.ok(!result.ok);
-  assert.match(result.error, /^Not enough free space on \S+ for the model gemma4:12b: it needs 8\.5 GB \(including the 1\.0 GB Mine AI keeps free\) and \S+ has 8\.0 GB free\.$/u);
+  assert.match(result.error, /^Not enough free space on \S+ for the model gemma4:12b: it needs 8\.5 GB \(including the 1\.0 GB CraftyFolk keeps free\) and \S+ has 8\.0 GB free\.$/u);
   assert.match(result.hint, /^Free some space on \S+, then run the step again\.$/u);
   assert.equal(serve.requestsTo("/api/pull").length, 0);
   assert.equal(loadInstallState(root).modelPulledByUs, undefined, "a cut-short step leaves nothing for model-remove to clean up");
@@ -203,7 +203,7 @@ test("modelRemove skips a model we did not pull: no serve starts, no delete is s
   assert.equal(serve.requestsTo("/api/pull").length, 0, "a tag already listed is not pulled");
   serve.requests.length = 0;
   const result = await modelRemove(ctx, deps);
-  assert.deepEqual(result, { ok: true, detail: "Model gemma4:12b was not pulled by Mine AI; kept." });
+  assert.deepEqual(result, { ok: true, detail: "Model gemma4:12b was not pulled by CraftyFolk; kept." });
   assert.equal(serve.requests.length, 0);
   assert.equal(serve.started.length, 1, "only the serve of the earlier model step");
   assert.equal(loadInstallState(root).modelPulledByUs, false);

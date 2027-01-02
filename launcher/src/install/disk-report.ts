@@ -193,7 +193,7 @@ function driveLine({ drive, needs, free, short }: DriveRead, reserveBytes: numbe
   const chooseOllamaFolder = needs.some((need) => need.choosable) ? " or choose another Ollama folder" : "";
   if ("reason" in free) return `${free.reason} It is needed for ${groups.map((group) => SUBJECT[group]).join(" and ")}.${chooseOllamaFolder ? " Choose another Ollama folder." : ""}`;
   const sentences = groups.map((group) => groupSentence(group, needs.filter((need) => need.group === group)));
-  const warning = short ? [`That may not be enough (Mine AI keeps ${gb(reserveBytes)} free): free some space on ${drive}${chooseOllamaFolder}.`] : [];
+  const warning = short ? [`That may not be enough (CraftyFolk keeps ${gb(reserveBytes)} free): free some space on ${drive}${chooseOllamaFolder}.`] : [];
   return [`${drive} ${gb(free.free)} free.`, ...sentences, ...warning].join(" ");
 }
 

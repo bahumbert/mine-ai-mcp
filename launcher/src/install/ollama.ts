@@ -122,11 +122,11 @@ async function ensureOllama(ctx: InstallContext, deps: OllamaDeps, dir: string |
   const version = parseOllamaVersion(output);
   const state = loadInstallState(ctx.root);
   const ours = isOurOllama(state, existing);
-  if (version === null) return failure(`Could not read the version of ${existing} (it printed: ${logTail(output)}).`, "Update or repair that Ollama (https://ollama.com/download), then try again. Mine AI never reinstalls over an Ollama it did not install.");
+  if (version === null) return failure(`Could not read the version of ${existing} (it printed: ${logTail(output)}).`, "Update or repair that Ollama (https://ollama.com/download), then try again. CraftyFolk never reinstalls over an Ollama it did not install.");
   if (isOlder(version, ctx.manifest.ollama.minVersion)) {
     // our own install is ours to update; a player's is not (spec: no silent reinstall over theirs)
     if (ours) return await upgradeOurOllama(ctx, deps);
-    return failure(`Ollama ${version} at ${existing} is older than the ${ctx.manifest.ollama.minVersion} Mine AI needs.`, "Update Ollama from https://ollama.com/download, then try again. Mine AI never reinstalls over an Ollama it did not install.");
+    return failure(`Ollama ${version} at ${existing} is older than the ${ctx.manifest.ollama.minVersion} CraftyFolk needs.`, "Update Ollama from https://ollama.com/download, then try again. CraftyFolk never reinstalls over an Ollama it did not install.");
   }
   // the player's Ollama keeps the player's model store: a path or store of an earlier install of ours is dropped
   if (!ours) {
@@ -205,8 +205,8 @@ async function discoverCompute(ctx: InstallContext, exe: string, deps: OllamaDep
 
 function portBusy(port: number): StepFailure {
   return failure(
-    `Something already answers on port ${port}, so Mine AI cannot read the GPU report of its own Ollama.`,
-    "Close Mine AI if it is running. If an earlier install was interrupted, end ollama.exe in Task Manager. Then try again.",
+    `Something already answers on port ${port}, so CraftyFolk cannot read the GPU report of its own Ollama.`,
+    "Close CraftyFolk if it is running. If an earlier install was interrupted, end ollama.exe in Task Manager. Then try again.",
   );
 }
 
@@ -228,13 +228,13 @@ async function readComputeDevices(serve: OurServe, timeoutMs: number, deps: Serv
 /** `install ollama-remove`: runs Ollama's own uninstaller, only for an Ollama this installer put there. */
 export async function ollamaRemove(ctx: InstallContext, deps: OllamaDeps = realOllamaDeps(ctx.root)): Promise<StepResult> {
   const state = loadInstallState(ctx.root);
-  if (state.ollama !== "installed") return { ok: true, detail: "Ollama was not installed by Mine AI; kept." };
+  if (state.ollama !== "installed") return { ok: true, detail: "Ollama was not installed by CraftyFolk; kept." };
   const exe = deps.ollamaExe();
   if (exe === null) return forgetOllama(ctx, "Ollama was already removed.");
-  if (!isOurOllama(state, exe)) return forgetOllama(ctx, `The Ollama Mine AI installed is gone; the Ollama at ${exe} is not Mine AI's and was kept.`);
+  if (!isOurOllama(state, exe)) return forgetOllama(ctx, `The Ollama CraftyFolk installed is gone; the Ollama at ${exe} is not CraftyFolk's and was kept.`);
   const uninstaller = join(dirname(exe), UNINSTALLER_FILE);
   if (!deps.fileExists(uninstaller)) {
-    return failure(`There is no uninstaller next to ${exe}.`, "Remove Ollama in Windows Settings > Apps, then run this step again to clear Mine AI's record of it.");
+    return failure(`There is no uninstaller next to ${exe}.`, "Remove Ollama in Windows Settings > Apps, then run this step again to clear CraftyFolk's record of it.");
   }
   const kept = await reasonToKeepOllama(ctx, exe, state.modelPulledByUs === true, deps);
   if (kept !== null) return { ok: true, detail: `Ollama kept: ${kept} Remove it in Windows Settings > Apps if you want it gone.` };
@@ -260,9 +260,9 @@ async function reasonToKeepOllama(ctx: InstallContext, exe: string, modelPulledB
     const names = await withOurOllamaServe(exe, ctx.manifest, ctx.root, (serve) => listModelNames(serve, deps), deps);
     const ours = modelPulledByUs ? withLatestTag(ctx.manifest.ollama.model) : null;
     const others = names.filter((name) => name !== ours);
-    if (others.length > 0) return `it still holds models Mine AI did not pull (${others.join(", ")}) and its uninstaller may delete them.`;
+    if (others.length > 0) return `it still holds models CraftyFolk did not pull (${others.join(", ")}) and its uninstaller may delete them.`;
     const defaultStore = loadInstallState(ctx.root).ollamaModels === undefined ? null : deps.defaultStoreWithModels();
-    return defaultStore === null ? null : `it holds models in ${defaultStore} that Mine AI did not pull and its uninstaller may delete them.`;
+    return defaultStore === null ? null : `it holds models in ${defaultStore} that CraftyFolk did not pull and its uninstaller may delete them.`;
   } catch (error) {
     if (!(error instanceof ServeUnavailableError)) throw error;
     return `its models could not be checked (${error.message}) and its uninstaller may delete them.`;

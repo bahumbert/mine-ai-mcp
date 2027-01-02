@@ -95,7 +95,7 @@ test("spaceFailure names the drive, the needs, the free space, that the reserve 
   const shortfall = { drive: "D:", needed: 9 * GIB, free: 3.2 * GIB, reserve: GIB, whats: ["Ollama's setup", "Ollama"] };
   const result = spaceFailure(shortfall, "Free some space on D:, then run the step again.");
   assert.equal(result.ok, false);
-  assert.equal(result.error, "Not enough free space on D: for Ollama's setup and Ollama: it needs 9.0 GB (including the 1.0 GB Mine AI keeps free) and D: has 3.2 GB free.");
+  assert.equal(result.error, "Not enough free space on D: for Ollama's setup and Ollama: it needs 9.0 GB (including the 1.0 GB CraftyFolk keeps free) and D: has 3.2 GB free.");
   assert.equal(result.hint, "Free some space on D:, then run the step again.");
   const thrown = new DiskSpaceError(shortfall);
   assert.equal(thrown.shortfall, shortfall, "a download hook stops the step with the shortfall");

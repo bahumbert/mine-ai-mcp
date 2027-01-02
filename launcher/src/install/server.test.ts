@@ -106,7 +106,7 @@ test("a drive too small for the jar and the reserve fails once the size is annou
   }) as unknown as typeof fetch;
   const result = await server(ctx, true, { fetchImpl, disk });
   assert.ok(!result.ok);
-  assert.match(result.error, /^Not enough free space on \S+ for the Minecraft server: it needs 1\.1 GB \(including the 1\.0 GB Mine AI keeps free\) and \S+ has 1\.0 GB free\.$/u);
+  assert.match(result.error, /^Not enough free space on \S+ for the Minecraft server: it needs 1\.1 GB \(including the 1\.0 GB CraftyFolk keeps free\) and \S+ has 1\.0 GB free\.$/u);
   assert.match(result.hint, /^Free some space on \S+, then run the step again\.$/u);
   assert.equal(calls.length, 1, "the size comes from the download's own answer: no extra request");
   assert.equal(existsSync(serverFile(ctx, "server.jar.part")), false);
