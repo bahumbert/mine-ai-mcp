@@ -1,8 +1,8 @@
 # The original project
 
-This repository is a fork of [aibengineering/mine-ai-mcp](https://github.com/aibengineering/mine-ai-mcp), "Mine AI MCP" by
-AI Bengineering (MIT). The MCP runtime in `src/` comes from it. The run described here was made with the original
-repository: this fork has changed since, so use the original one to replay it.
+CraftyFolk started as a fork of [aibengineering/mine-ai-mcp](https://github.com/aibengineering/mine-ai-mcp), "Mine AI MCP"
+by AI Bengineering (MIT). The MCP runtime in `src/` comes from it. The run described here was made with the original
+repository: our code has changed since, so use the original one to replay it.
 
 An agent running this server played a fresh world through to the Ender Dragon in a
 single unbroken session. The [recording of that run][video] is on YouTube, and its
