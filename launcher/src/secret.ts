@@ -90,4 +90,4 @@ export const keyMigrationLine = (settingsFile: string, windowsUser: string): str
 
 /** Why `mine-ai start` stops when the saved key cannot be decrypted. */
 export const keyUnreadableStartText = (settingsFile: string): string =>
-  `The API key in ${settingsFile} was saved by another Windows user or on another PC and cannot be read here. Enter it again: run the Mine AI setup again, or mine-ai configure --llm-remote <url> <key> <model>.`;
+  `The API key in ${settingsFile} was saved by another Windows user or on another PC and cannot be read here. Enter it again: run the CraftyFolk setup again, or craftyfolk configure --llm-remote <url> <key> <model>.`;

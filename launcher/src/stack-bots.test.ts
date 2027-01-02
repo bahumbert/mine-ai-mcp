@@ -13,12 +13,12 @@ for (const [label, settingsFileExists, expected] of [
   [
     "no settings file: the text says there is no file, the path and the way to get one",
     false,
-    (root: string) => `There is no settings file at ${settingsPath(root)}, so there is no Minecraft server to join. Run the Mine AI setup again, or mine-ai configure --server-local, then start Mine AI again.`,
+    (root: string) => `There is no settings file at ${settingsPath(root)}, so there is no Minecraft server to join. Run the CraftyFolk setup again, or craftyfolk configure --server-local, then start CraftyFolk again.`,
   ],
   [
     "a settings file with no server: the text says where to set one",
     true,
-    (root: string) => `There is no Minecraft server to join. Set one in ${settingsPath(root)} ("server"), then start Mine AI again.`,
+    (root: string) => `There is no Minecraft server to join. Set one in ${settingsPath(root)} ("server"), then start CraftyFolk again.`,
   ],
 ] as const) {
   test(`startBot on a running stack with no server, ${label}`, async () => {
@@ -403,7 +403,7 @@ test("a host that a signal killed is named by the signal, not by an empty exit c
   await new Promise<void>((resolve) => void setImmediate(resolve));
   assert.equal(
     fixture.said.find((line) => line.startsWith("The host of Ayla ended")),
-    `The host of Ayla ended (signal SIGKILL); Ayla is no longer playing. See ${join(fixture.root, "logs", "host-ayla.log")}. Start it again with: mine-ai bot start ayla`,
+    `The host of Ayla ended (signal SIGKILL); Ayla is no longer playing. See ${join(fixture.root, "logs", "host-ayla.log")}. Start it again with: craftyfolk bot start ayla`,
   );
 });
 
@@ -436,7 +436,7 @@ test("an idle brain that fails to stop does not fail the bot's stop: the stop an
 const LOST_REASON = "Minecraft kicked MineAI: Flying is not enabled";
 const LOST_LINE = `Ayla lost the server (${LOST_REASON}); trying again.`;
 const BACK_LINE = "Ayla is back.";
-const GAVE_UP_LINE = `Ayla lost the server (${LOST_REASON}) and does not try again: its host gave up starting it. Fix that, then: mine-ai bot start ayla`;
+const GAVE_UP_LINE = `Ayla lost the server (${LOST_REASON}) and does not try again: its host gave up starting it. Fix that, then: craftyfolk bot start ayla`;
 const HOST_DIAGNOSTICS = "http://127.0.0.1:25575/diagnostics/runtime";
 
 /** One host answer of `GET /diagnostics/runtime` (`runtime-supervisor-requests.ts`): an outage with these fields, else ready. */
@@ -530,7 +530,7 @@ for (const [final, why] of GIVE_UPS) {
     diagnosticsAnswers(fixture, [outageOf({ final, retrying: false })]);
     const watch = watchByTurns(state, bot);
     assert.equal(await watch.turn(), "ended");
-    assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: ${why}. Fix that, then: mine-ai bot start ayla`]);
+    assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: ${why}. Fix that, then: craftyfolk bot start ayla`]);
     assert.equal(bot.status, "ended");
     assert.deepEqual(readOtherAgents(state), { usernames: [] });
     // The one brain gets the bot's remove, and stops: no bot plays in it.
@@ -592,7 +592,7 @@ test("a refusal the host still retries on is said at once, as its final line", a
   const { fixture, state, bot, said } = await runningAyla();
   diagnosticsAnswers(fixture, [outageOf({ final: "banned" })]);
   assert.equal(await watchByTurns(state, bot).turn(), "ended");
-  assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: the server banned it. Fix that, then: mine-ai bot start ayla`]);
+  assert.deepEqual(fixture.said.slice(said), [`Ayla lost the server (${LOST_REASON}) and does not try again: the server banned it. Fix that, then: craftyfolk bot start ayla`]);
   assert.equal(bot.status, "ended");
 });
 

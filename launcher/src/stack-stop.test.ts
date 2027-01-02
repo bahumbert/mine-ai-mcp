@@ -13,12 +13,12 @@ test("stopStack says why it stops, each bot, the saved world, Ollama and how lon
   fixture.said.length = 0;
   await Promise.all([stopStack(state, "Ctrl+C"), stopStack(state, "mine-ai stop")]);
   assert.deepEqual(fixture.said, [
-    "Stopping Mine AI (Ctrl+C)...",
+    "Stopping CraftyFolk (Ctrl+C)...",
     "Ayla stopped.",
     "Brea stopped.",
     "The Minecraft server saved the world and stopped.",
     "Ollama stopped.",
-    "Mine AI stopped (12 s).",
+    "CraftyFolk stopped (12 s).",
   ]);
   await stopStack(state, "again");
   assert.equal(fixture.said.length, 6);
@@ -34,7 +34,7 @@ test("a server that ignores its stop line is named as ended, with the wait and t
   const seconds = fixture.manifest.waits.serverStopMs / 1_000;
   assert.ok(fixture.said.includes(`The Minecraft server did not stop within ${seconds} s and was ended; the world may not be saved.`), fixture.said.join(" | "));
   assert.ok(!fixture.said.some((line) => line.includes("saved the world")));
-  assert.match(fixture.said.at(-1)!, /^Mine AI stopped \(\d+ s\)\.$/u);
+  assert.match(fixture.said.at(-1)!, /^CraftyFolk stopped \(\d+ s\)\.$/u);
 });
 
 test("a server that ends with another code than 0 on its stop line is not said to have saved the world, and the code is named", async () => {

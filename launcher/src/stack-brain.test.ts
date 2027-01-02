@@ -320,7 +320,7 @@ test("next action after a bot ended by its stopped line, the last one running: i
   assert.equal(fixture.children.spawns.filter((spawn) => spawn.name === "brain").length, 2, "the start spawns a new brain");
   assert.deepEqual(fixture.children.brainCommands().slice(-1), [{ cmd: "add", seq: 1, id: "ayla", persona: bot.personaPath, url: `http://127.0.0.1:${bot.hostPort}/mcp` }]);
   assert.equal(brainHolds(state, "ayla"), true, "the new brain holds the bot");
-  assert.deepEqual(fixture.said, [`The brain stopped playing Ayla (model failed). See ${brainLog(state)}. Start it again with: mine-ai bot start ayla`], "only the stopped line was said");
+  assert.deepEqual(fixture.said, [`The brain stopped playing Ayla (model failed). See ${brainLog(state)}. Start it again with: craftyfolk bot start ayla`], "only the stopped line was said");
 });
 
 test("a stopped line of one of two running bots keeps the brain", async () => {
@@ -429,8 +429,8 @@ test("a brain that ends more than restartMax times in restartWindowMs: each end 
   assert.deepEqual([ayla.status, brea.status], ["ended", "ended"]);
   const minutes = restartWindowMs / 60_000;
   assert.deepEqual(fixture.said.slice(-2), [
-    `The brain ended more than ${restartMax} times in ${minutes} min; Ayla is no longer playing. See ${brainLog(state)}. Start it again with: mine-ai bot start ayla`,
-    `The brain ended more than ${restartMax} times in ${minutes} min; Brea is no longer playing. See ${brainLog(state)}. Start it again with: mine-ai bot start brea`,
+    `The brain ended more than ${restartMax} times in ${minutes} min; Ayla is no longer playing. See ${brainLog(state)}. Start it again with: craftyfolk bot start ayla`,
+    `The brain ended more than ${restartMax} times in ${minutes} min; Brea is no longer playing. See ${brainLog(state)}. Start it again with: craftyfolk bot start brea`,
   ]);
   // The next start spawns a brain again.
   assert.equal(await addToBrain(state, startingBot(state, 2)), null);
@@ -523,7 +523,7 @@ test("an add-failed on a re-add ends that bot and says why; the other bots keep 
   await crashBrain(fixture, state);
   assert.equal(brea.status, "ended");
   assert.equal(ayla.status, "running");
-  assert.deepEqual(fixture.said, [RESTART_LINE, `The brain could not take in Brea: the persona file is not valid. See ${brainLog(state)}. Brea is no longer playing; start it again with: mine-ai bot start brea`]);
+  assert.deepEqual(fixture.said, [RESTART_LINE, `The brain could not take in Brea: the persona file is not valid. See ${brainLog(state)}. Brea is no longer playing; start it again with: craftyfolk bot start brea`]);
   assert.equal(brainHolds(state, "ayla"), true);
   assert.equal(state.brain?.child.isRunning(), true, "brain 2 still runs");
 });
@@ -633,8 +633,8 @@ test("a restart that throws says, for each bot left without a brain, to stop and
   assert.deepEqual(fixture.said.slice(-4), [
     RESTART_LINE,
     `The brain did not start again (EACCES: permission denied, mkdir 'logs'). See ${brainLog(state)}.`,
-    "Ayla is not playing. Start it again with: mine-ai bot stop ayla, then mine-ai bot start ayla",
-    "Brea is not playing. Start it again with: mine-ai bot stop brea, then mine-ai bot start brea",
+    "Ayla is not playing. Start it again with: craftyfolk bot stop ayla, then craftyfolk bot start ayla",
+    "Brea is not playing. Start it again with: craftyfolk bot stop brea, then craftyfolk bot start brea",
   ]);
   assert.equal((await stopBot(state, "ayla")).ok, true);
   assert.equal((await startBot(state, "ayla")).ok, true);

@@ -118,7 +118,7 @@ test("a stack that cannot start: the problem is printed, the launcher lingers fo
   run.deps = { ...run.deps, stackDeps: (say) => ({ ...run.fixture.deps, ollamaExe: () => null, say }) };
   assert.equal(await runStartCommand(run.context, run.deps), 1);
   assert.match(run.out.join("\n"), /install ollama/u);
-  assert.ok(launcherLogLines(run.fixture.root).includes("Stopping Mine AI (the start failed)..."));
+  assert.ok(launcherLogLines(run.fixture.root).includes("Stopping CraftyFolk (the start failed)..."));
   assert.ok(run.fixture.clock.time > 0, "it waited for a console to attach before exiting");
   assert.equal(existsSync(launcherLockFile(run.fixture.root)), false);
 });
@@ -137,7 +137,7 @@ test("a launcher the console started stops itself when no console ever attaches"
   hostHealth(run.fixture, 25_575);
   assert.equal(await runStartCommand(run.context, run.deps, { expectConsole: true }), 0);
   assert.match(run.out.join("\n"), /No console attached/u);
-  assert.ok(launcherLogLines(run.fixture.root).includes("Stopping Mine AI (no console attached)..."));
+  assert.ok(launcherLogLines(run.fixture.root).includes("Stopping CraftyFolk (no console attached)..."));
   assert.equal(existsSync(launcherLockFile(run.fixture.root)), false);
 });
 
@@ -154,14 +154,14 @@ const launcherLogLines = (root: string): string[] => readFileSync(join(root, "lo
 /** What the log says from the first line of the stop: it must hold these, in this order, and the stop is exit 0. */
 function assertStopLines(root: string, reason: string): void {
   const lines = launcherLogLines(root);
-  const wanted = [`Stopping Mine AI (${reason})...`, "Ayla stopped.", "The Minecraft server saved the world and stopped.", "Ollama stopped.", "Mine AI stopped ("];
+  const wanted = [`Stopping CraftyFolk (${reason})...`, "Ayla stopped.", "The Minecraft server saved the world and stopped.", "Ollama stopped.", "CraftyFolk stopped ("];
   let from = 0;
   for (const text of wanted) {
     const at = lines.findIndex((line, index) => index >= from && line.startsWith(text));
     assert.ok(at >= from, `"${text}" after line ${from} in: ${lines.join(" | ")}`);
     from = at + 1;
   }
-  assert.equal(lines.filter((line) => line.startsWith("Stopping Mine AI (")).length, 1, "one stop, one first line");
+  assert.equal(lines.filter((line) => line.startsWith("Stopping CraftyFolk (")).length, 1, "one stop, one first line");
 }
 
 // Finding 3: every trigger of the ordered stop leaves the same lines in launcher.log, headed by its own reason.

@@ -113,7 +113,7 @@ test("paper settings that cannot be applied end the start with the cause and sta
   };
   const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, { ...fixture.deps, applyPaperSettings: failing });
   assert.match(state.problem ?? "", /Cannot parse the Paper config spigot\.yml/u);
-  assert.match(state.problem ?? "", /Fix the file the message names, or reinstall Mine AI/u, "names a next step");
+  assert.match(state.problem ?? "", /Fix the file the message names, or reinstall CraftyFolk/u, "names a next step");
   assert.ok(!fixture.events.includes("spawn server"));
   assert.ok(fixture.events.includes("stop ollama"), "Ollama of the earlier step is stopped as for any failed start");
 });
@@ -193,7 +193,7 @@ for (const [label, server] of [
     const fixture = stackFixture((settings) => ({ ...settings, server, llm: { kind: "remote", baseUrl: "https://api.example.test/v1", apiKey: "", apiKeyProtected: "QUJD", keyUnreadable: true, model: "m" } }));
     const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
     assert.equal(state.phase, "failed");
-    assert.equal(state.problem, `The API key in ${join(fixture.root, "settings.json")} was saved by another Windows user or on another PC and cannot be read here. Enter it again: run the Mine AI setup again, or mine-ai configure --llm-remote <url> <key> <model>.`);
+    assert.equal(state.problem, `The API key in ${join(fixture.root, "settings.json")} was saved by another Windows user or on another PC and cannot be read here. Enter it again: run the CraftyFolk setup again, or craftyfolk configure --llm-remote <url> <key> <model>.`);
     assert.deepEqual(fixture.children.spawns, []);
     assert.deepEqual(fixture.network.requests, []);
     assert.ok(fixture.said.includes(state.problem!), "the console shows it");
@@ -518,9 +518,9 @@ test("a stop asked while the model loads starts no server, host or brain afterwa
   assert.equal(state.problem, null);
   assert.ok(fixture.events.includes("stop ollama"));
   // The start's own cleanup ended Ollama before the stop got to it: the stop says only that it began and ended.
-  const stopLines = fixture.said.slice(fixture.said.indexOf("Stopping Mine AI (mine-ai stop)..."));
+  const stopLines = fixture.said.slice(fixture.said.indexOf("Stopping CraftyFolk (mine-ai stop)..."));
   assert.equal(stopLines.length, 2, stopLines.join(" | "));
-  assert.match(stopLines[1]!, /^Mine AI stopped \(\d+ s\)\.$/u);
+  assert.match(stopLines[1]!, /^CraftyFolk stopped \(\d+ s\)\.$/u);
 });
 
 test("a stop asked while a host is still starting ends the start at once and leaves nothing running", async () => {

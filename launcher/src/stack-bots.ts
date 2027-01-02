@@ -82,7 +82,7 @@ function reportEndOf(state: StackState, bot: RunningBot, exited: Promise<ChildEx
   void exited.then((exit) => {
     if (bot.status !== "running") return;
     setStatus(state, bot, "ended");
-    state.deps.say(`The host of ${bot.username} ended (${describeExit(exit)}); ${bot.username} is no longer playing. See ${logFile(state, `host-${bot.id}`)}. Start it again with: mine-ai bot start ${bot.id}`);
+    state.deps.say(`The host of ${bot.username} ended (${describeExit(exit)}); ${bot.username} is no longer playing. See ${logFile(state, `host-${bot.id}`)}. Start it again with: craftyfolk bot start ${bot.id}`);
     dropFromBrain(state, bot);
     void stopIdleBrainOrSay(state);
   });
@@ -132,8 +132,8 @@ async function launchBot(state: StackState, bot: RunningBot): Promise<string | n
 /** Why a bot has no server to join: a settings file that was not found (no setup yet) is told apart from one that sets none. */
 function noServerToJoin(state: StackState): string {
   const file = settingsPath(state.root);
-  if (!state.settingsFound) return `There is no settings file at ${file}, so there is no Minecraft server to join. Run the Mine AI setup again, or mine-ai configure --server-local, then start Mine AI again.`;
-  return `There is no Minecraft server to join. Set one in ${file} ("server"), then start Mine AI again.`;
+  if (!state.settingsFound) return `There is no settings file at ${file}, so there is no Minecraft server to join. Run the CraftyFolk setup again, or craftyfolk configure --server-local, then start CraftyFolk again.`;
+  return `There is no Minecraft server to join. Set one in ${file} ("server"), then start CraftyFolk again.`;
 }
 
 /**
@@ -142,9 +142,9 @@ function noServerToJoin(state: StackState): string {
  */
 export async function startBot(state: StackState, name: string): Promise<BotOutcome> {
   const notReady = (message: string): BotOutcome => ({ ok: false, reason: "not-ready", message });
-  if (state.phase === "starting") return notReady("Mine AI is still starting; start the bot when the console says it is ready.");
-  if (state.phase === "failed") return notReady(`Mine AI did not start: ${state.problem}`);
-  if (state.phase !== "running") return notReady("Mine AI is stopping.");
+  if (state.phase === "starting") return notReady("CraftyFolk is still starting; start the bot when the console says it is ready.");
+  if (state.phase === "failed") return notReady(`CraftyFolk did not start: ${state.problem}`);
+  if (state.phase !== "running") return notReady("CraftyFolk is stopping.");
   if (state.serverTarget === null) return notReady(noServerToJoin(state));
   const persona = findStartablePersona(state, name);
   if (persona === null) return unknownPersona(state, name);

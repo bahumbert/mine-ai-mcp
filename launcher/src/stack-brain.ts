@@ -83,7 +83,7 @@ function sayRestartFailed(state: StackState, error: unknown): void {
   state.deps.say(`The brain did not start again (${(error as Error).message}). See ${brainLog(state)}.`);
   for (const bot of state.bots.values()) {
     if (bot.status !== "running" || state.brain?.held.has(bot.id)) continue;
-    state.deps.say(`${bot.username} is not playing. Start it again with: mine-ai bot stop ${bot.id}, then mine-ai bot start ${bot.id}`);
+    state.deps.say(`${bot.username} is not playing. Start it again with: craftyfolk bot stop ${bot.id}, then craftyfolk bot start ${bot.id}`);
   }
 }
 
@@ -104,7 +104,7 @@ function brainCrashed(state: StackState, exit: ChildExit): void {
     for (const bot of running) {
       bot.status = "ended";
       state.deps.say(
-        `The brain ended more than ${restartMax} times in ${minutes} min; ${bot.username} is no longer playing. See ${brainLog(state)}. Start it again with: mine-ai bot start ${bot.id}`,
+        `The brain ended more than ${restartMax} times in ${minutes} min; ${bot.username} is no longer playing. See ${brainLog(state)}. Start it again with: craftyfolk bot start ${bot.id}`,
       );
     }
     writeOtherAgents(state);
@@ -129,7 +129,7 @@ async function restartBrain(state: StackState): Promise<void> {
     if (bot.status !== "running") continue;
     bot.status = "ended";
     writeOtherAgents(state);
-    state.deps.say(`${failure} ${bot.username} is no longer playing; start it again with: mine-ai bot start ${bot.id}`);
+    state.deps.say(`${failure} ${bot.username} is no longer playing; start it again with: craftyfolk bot start ${bot.id}`);
     // A brain with no bot left stops, as after any other end of a bot (the fact: the brain stops when no bot is left).
     await stopIdleBrainOrSay(state);
   }
@@ -154,7 +154,7 @@ function stoppedByBrain(state: StackState, brain: BrainProcess, id: string, erro
   if (bot?.status !== "running") return;
   bot.status = "ended";
   writeOtherAgents(state);
-  state.deps.say(`The brain stopped playing ${bot.username} (${error}). See ${brainLog(state)}. Start it again with: mine-ai bot start ${bot.id}`);
+  state.deps.say(`The brain stopped playing ${bot.username} (${error}). See ${brainLog(state)}. Start it again with: craftyfolk bot start ${bot.id}`);
   sendCommand(brain, { cmd: "remove", id });
   void stopIdleBrainOrSay(state);
 }

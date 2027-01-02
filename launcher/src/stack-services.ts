@@ -14,7 +14,7 @@ const REMOTE_PROBE_TIMEOUT_MS = 10_000;
 const VERSION_REQUEST_TIMEOUT_MS = 2_000;
 const SERVER_START_HEAP = "-Xms1G";
 /** The problem line of a service whose start was cut by a stop; the stack does not report it as a failed start. */
-const STOPPED_WHILE_STARTING = "Stopped while Mine AI was starting.";
+const STOPPED_WHILE_STARTING = "Stopped while CraftyFolk was starting.";
 const SERVER_LOG_LINES_IN_PROBLEM = 3;
 const OLLAMA_STOP_TIMEOUT_MS = 10_000;
 /** Both programs print `Done (3.2s)! For help, type "help"` when the world is loaded and players can join (Paper's stdout form: `[hh:mm:ss INFO]: Done (...`; facts `paper-server.md` part A). */
@@ -49,7 +49,7 @@ async function answersVersion(state: StackState, baseUrl: string): Promise<boole
 export async function startOllama(state: StackState): Promise<string | null> {
   const { manifest, deps } = state;
   const exe = deps.ollamaExe();
-  if (exe === null) return "Ollama is not installed. Run `mine-ai install ollama`, or choose a remote endpoint: `mine-ai configure --llm-remote <url> <key> <model>`.";
+  if (exe === null) return "Ollama is not installed. Run `craftyfolk install ollama`, or choose a remote endpoint: `craftyfolk configure --llm-remote <url> <key> <model>`.";
   const answering = `http://127.0.0.1:${manifest.ollama.port}`;
   if (await answersVersion(state, answering)) {
     state.ollama = { baseUrl: answering, owned: false };
@@ -98,13 +98,13 @@ async function warmModel(state: StackState): Promise<string | null> {
   if (answer.ok) return null;
   const body = (await answer.text().catch(() => "")).slice(0, 200);
   await stopOllama(state);
-  return `Ollama could not load the model ${model} (HTTP ${answer.status}: ${body}). If it is missing, run \`mine-ai install model\`.`;
+  return `Ollama could not load the model ${model} (HTTP ${answer.status}: ${body}). If it is missing, run \`craftyfolk install model\`.`;
 }
 
 /** The problem line when the jar of the chosen program is not in the server folder, else null. */
 function missingServerJar(state: StackState, dir: string, jarName: string, program: ServerProgram): string | null {
   if (state.deps.fileExists(join(dir, jarName))) return null;
-  return `${program === "paper" ? "The Paper server" : "The Minecraft server"} is not installed (${jarName} is missing from ${dir}). Run \`mine-ai install server --accept-eula\`.`;
+  return `${program === "paper" ? "The Paper server" : "The Minecraft server"} is not installed (${jarName} is missing from ${dir}). Run \`craftyfolk install server --accept-eula\`.`;
 }
 
 /**
@@ -116,7 +116,7 @@ async function applyPaperSettingsBeforeStart(state: StackState, dir: string): Pr
     await state.deps.applyPaperSettings(dir);
     return null;
   } catch (error) {
-    return `The Paper server was not started: its settings could not be applied (${error instanceof Error ? error.message : String(error)}). Fix the file the message names, or reinstall Mine AI when it is its own packaging/paper-settings.json, then start again.`;
+    return `The Paper server was not started: its settings could not be applied (${error instanceof Error ? error.message : String(error)}). Fix the file the message names, or reinstall CraftyFolk when it is its own packaging/paper-settings.json, then start again.`;
   }
 }
 
@@ -128,7 +128,7 @@ export async function startLocalServer(state: StackState): Promise<string | null
   const dir = join(root, "server");
   const { program } = settings.server;
   const jarName = serverJarName(manifest, program);
-  if (!deps.fileExists(java)) return "Java is not installed. Run `mine-ai install java`.";
+  if (!deps.fileExists(java)) return "Java is not installed. Run `craftyfolk install java`.";
   const missing = missingServerJar(state, dir, jarName, program);
   if (missing !== null) return missing;
   // Only Paper awaits here: a vanilla start keeps its timing, which the stop of a launcher without a console races.

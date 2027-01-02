@@ -32,8 +32,8 @@ export async function startStack(settings: Settings, manifest: Manifest, childre
 /** Why no bot starts with no server: a settings file that was not found (the wrong folder, or no setup) is told apart from one that sets no server. */
 function noServerLine(state: StackState): string {
   const file = settingsPath(state.root);
-  if (!state.settingsFound) return `No settings file at ${file}, so no bot starts. Run the Mine AI setup again, or mine-ai configure --server-local, then start again.`;
-  return `No Minecraft server is set, so no bot starts. Put one in ${file} ("server": { "kind": "remote", "host": ..., "port": ... }) or run \`mine-ai configure --server-local\`, then start again.`;
+  if (!state.settingsFound) return `No settings file at ${file}, so no bot starts. Run the CraftyFolk setup again, or craftyfolk configure --server-local, then start again.`;
+  return `No Minecraft server is set, so no bot starts. Put one in ${file} ("server": { "kind": "remote", "host": ..., "port": ... }) or run \`craftyfolk configure --server-local\`, then start again.`;
 }
 
 /** The first service problem, or null. A remote server is checked before the model is loaded: a wrong server makes the load useless. */
@@ -102,7 +102,7 @@ export function stopStack(state: StackState, reason: string): Promise<void> {
 async function runStop(state: StackState, reason: string): Promise<void> {
   const { say, now } = state.deps;
   const began = now();
-  say(`Stopping Mine AI (${reason})...`);
+  say(`Stopping CraftyFolk (${reason})...`);
   state.phase = "stopping";
   // First, even while a bot still loads: a chat command typed now must not start another one.
   await state.chatCommands?.stop();
@@ -117,5 +117,5 @@ async function runStop(state: StackState, reason: string): Promise<void> {
   if (ollamaStopped) say("Ollama stopped.");
   await state.children.stopAll([]);
   state.phase = "stopped";
-  say(`Mine AI stopped (${Math.round((now() - began) / 1_000)} s).`);
+  say(`CraftyFolk stopped (${Math.round((now() - began) / 1_000)} s).`);
 }

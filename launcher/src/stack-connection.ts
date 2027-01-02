@@ -61,7 +61,7 @@ export async function watchBotConnection(state: StackState, bot: RunningBot): Pr
       const why = (outage.final === null ? undefined : FINAL_WHY[outage.final]) ?? GAVE_UP_WHY;
       bot.status = "ended";
       writeOtherAgents(state);
-      state.deps.say(`${bot.username} lost the server (${reasonOf(outage)}) and does not try again: ${why}. Fix that, then: mine-ai bot start ${bot.id}`);
+      state.deps.say(`${bot.username} lost the server (${reasonOf(outage)}) and does not try again: ${why}. Fix that, then: craftyfolk bot start ${bot.id}`);
       // As for a host that ended by itself (`stack-bots.ts`): the one brain gets the bot's remove, and an idle brain stops.
       dropFromBrain(state, bot);
       void stopIdleBrainOrSay(state);
