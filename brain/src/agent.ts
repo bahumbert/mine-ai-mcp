@@ -43,14 +43,14 @@ import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { START_READ_TRIES, untilBodyAnswers, type StartReader, type StartReadHost } from "./agent/start-reads.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { pushAbove, pushHandoff, putBelow, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { handoffStep } from "./agent/handoff-step.ts"; import { pushAbove, pushHandoff,putBelow, shelterStepOver, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { reservedKinds, writeHomeHung } from "./agent/reserved-kinds.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createTalkParts, type TalkSetupHost, type TradePlaces } from "./agent/talk-setup.ts";
 import { endForMove, errandClose, errandInput, errandOver } from "./village/errand.ts";
 import { wallExtra } from "./village/wall-facts.ts";
-import { handoffStep, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
+import { socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { fetchTradeStep, readAsk } from "./agent/fetch-trade.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
@@ -323,7 +323,7 @@ export class Agent {
     this.wake?.();
   }
 
-  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either (`pushHandoff`). */
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, the trade the order was to make, and (K2a) a wait for a bot partner whose give walks to me, which go on top of the order (its step is set aside and resumes). A situation on top is not interrupted either, nor a shelter step under way (`pushHandoff`). */
   private takeHandoff(h: Handoff): void {
     const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
     const { requester: running = null, errand } = topWork(this.stack)?.objective ?? {};
@@ -448,7 +448,7 @@ export class Agent {
     if (decision.kind === "trade") return fetchTradeStep(this.tradeHost, work, decision);
     // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
     const farmsBefore = [...this.memory.farms];
-    const run = await this.runner.runChosenStep(work, decision, snapshot);
+    const run = await this.runner.runChosenStep(work, decision, snapshot); shelterStepOver(this.stack, work, run.result); // a trade's hand-off that waited for a shelter
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
     const verdict = record === null ? null : loopVerdict(work, record, decision.step.skill, persona.settings);

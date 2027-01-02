@@ -4,18 +4,23 @@ import test from "node:test";
 import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
+import { SITUATION_STOP } from "../actions.ts";
 import { memoryNote, parseMemory } from "../memory.ts";
 import type { WorkDecision, WorkInput } from "../mind.ts";
 import { goalParts, workParts } from "../prompt-parts.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
+import type { Handoff } from "../relations/handoff.ts";
 import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { scriptedMind, testPersona } from "../testing.ts";
+import { agentFor, clockUntil, onClock, say } from "./agent-fixtures.test.ts";
+import { handoffStep } from "./handoff-step.ts";
 import { pickOwnObjective } from "./own-objective.ts";
 import { SHELTER_FORM, withStay } from "./situation-options.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
-import { pushHandoff } from "./stack.ts";
+import { pushHandoff, pushSituation } from "./stack.ts";
+import { ACCEPT, heldTrade, MIN, tradingRuntime } from "./trade-fixtures.test.ts";
 import { wayOutLine } from "./way-out.ts";
-import { newWork, type Work } from "./work.ts";
+import { newWork, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 const HOLE: ShelterHole = { x: 0, y: 64, z: 0, depth: 3, roofed: true };
 const ZOMBIE = [{ name: "zombie", distance: 3 }] as const;
@@ -90,7 +95,7 @@ test("the work and goal prompts hold the line once, and are byte-equal to today 
 });
 
 /** An agent whose own work runs `dig_shelter` by day, with a mock server; its model answers come from `answers`. */
-function shelteringAgent(clock: FakeClock, tps: number, answers: (input: WorkInput, call: number) => WorkDecision | Promise<WorkDecision>) {
+function shelteringAgent(clock: FakeClock, tps: number, answers: (input: WorkInput, call: number) => WorkDecision | Promise<WorkDecision>, start: ShelterStart = "step") {
   const server = createFakeServer(clock, { ticksPerSecond: tps, timeOfDay: 11_000 });
   const runtime = shelterRuntime(11_000);
   runtime.snapshot = { ...runtime.snapshot, lastDeath: null, inventory: [...runtime.snapshot.inventory, { name: "arbitrary", count: 1, families: ["bed"] }] };
@@ -104,8 +109,16 @@ function shelteringAgent(clock: FakeClock, tps: number, answers: (input: WorkInp
     h.agent["situations"].observe(runtime.snapshot);
   };
   const removeTime = server.onTimePacket(observe);
-  const work = ordinary(h);
-  const run = h.agent["runner"].runChosenStep(work, { kind: "step", step: { skill: "dig_shelter", minutes: 5 }, thought: "" }, runtime.snapshot);
+  const dig: StepDecision = { kind: "step", step: { skill: "dig_shelter", minutes: 5 }, thought: "" };
+  // "step" runs the step alone; "advance" through the agent's turn of an ordinary work; "situation" through a question's (a respawn's: a night one ends by day).
+  const work = start === "empty" ? undefined! : ordinary(h);
+  const sheltering = start === "situation" || start === "empty" ? pushSituation(h.stack, { info: { kind: "respawn", cause: "respawn", raisedAt: 0 }, order: null, told: false }, "respawn", dig) : work;
+  if (start === "advance") sheltering.planned = dig;
+  // `advance` answers nothing; no test of that way reads the step's run.
+  const begin = () => (start === "step" ? h.agent["runner"].runChosenStep(work, dig, runtime.snapshot) : h.agent["advance"](sheltering).then(() => undefined as unknown as StepRun));
+  // A question's step waits to be started: a hand-off may come due before it runs.
+  let running: Promise<StepRun> | undefined = start === "situation" || start === "empty" ? undefined : begin();
+  const run = () => (running ??= begin());
   /** Waits for the hole, then raises one of the questions a running shelter can get (never a night one: it is under cover). */
   const ask = async (kind: "bedtime" | "low_health") => {
     await reaches(clock, () => h.agent["memory"].shelter !== null && runtime.snapshot.position.y === 61);
@@ -117,18 +130,21 @@ function shelteringAgent(clock: FakeClock, tps: number, answers: (input: WorkInp
   /** Ends the shelter: its minutes run out on the clock, with the world stopped so that no new question is raised, and it looks at its way out. */
   const endShelter = async () => {
     server.stop();
-    return clock.settle(run, 300_000, 15_000);
+    return clock.settle(run(), 300_000, 15_000);
   };
   const dropped = () => h.situations().filter((event) => event.event === "dropped");
   const close = async () => {
     removeTime();
     server.stop();
     h.agent["stopAll"]();
-    await clock.settle(run, 300_000, 15_000);
+    await clock.settle(run(), 300_000, 15_000);
     await h.stop();
   };
-  return { h, runtime, inputs, work, run, ask, endShelter, dropped, close, observe, server };
+  return { clock, h, runtime, inputs, work, sheltering, get run() { return run(); }, ask, endShelter, dropped, close, observe, server };
 }
+
+/** How a test's shelter is run: the step alone, the agent's turn, or a question's work (with or without ordinary work under it). */
+type ShelterStart = "step" | "advance" | "situation" | "empty";
 
 /** One test on a mocked clock, closing its agent on it. */
 function clocked(name: string, body: (clock: FakeClock) => Promise<void>): void {
@@ -422,3 +438,151 @@ clocked("the chat prompt carries no way-out line", async (clock) => {
     assert.equal(a.h.chat.requests[0]!.map((turn) => turn.content).join("\n").includes("From your way out"), false);
   } finally { await a.close(); }
 });
+
+// A trade that comes due does not walk the bot out of its shelter (plan 2027-01-02-level7-round1-review-fixes Task 6, nights S3).
+const GIVE: Handoff = { kind: "give", tradeId: "t1", partner: "Vex", items: [{ item: "dirt", count: 1 }] };
+const due = (a: ReturnType<typeof shelteringAgent>) => (a.h.agent as unknown as { takeHandoff(h: Handoff): void }).takeHandoff(GIVE);
+const onStack = (a: ReturnType<typeof shelteringAgent>) => a.h.stack.map((work) => (work.objective.handoff !== undefined ? "handoff" : work.situation !== null ? "situation" : "work"));
+const walks = (a: ReturnType<typeof shelteringAgent>) => a.runtime.submitted.filter(({ tool }) => tool === "navigate").length;
+/** The hand-off's turn, as the work loop gives it one when it is on top. Its trade is unknown: run, it ends "already handed over". */
+const turn = (a: ReturnType<typeof shelteringAgent>) => {
+  const work = a.h.stack.at(-1)!;
+  return a.clock.settle(handoffStep(a.h.agent["tradeHost"], work, work.objective.handoff!), 20_000);
+};
+const inHole = (a: ReturnType<typeof shelteringAgent>) => reaches(a.clock, () => a.h.agent["memory"].shelter !== null && a.runtime.snapshot.position.y === 61);
+
+for (const tps of [20, 10] as const) {
+  clocked(`a hand-off due in a shelter waits below it and starts when the shelter ends with no mob (${tps} tps)`, async (clock) => {
+    const a = shelteringAgent(clock, tps, () => carry, "advance");
+    try {
+      await inHole(a);
+      due(a);
+      assert.deepEqual(onStack(a), ["handoff", "work"]);
+      assert.equal(a.work.running?.controller.signal.aborted, false, "the shelter runs on");
+      await a.endShelter();
+      assert.deepEqual(onStack(a), ["work", "handoff"]);
+    } finally { await a.close(); }
+  });
+}
+
+for (const dueWhen of ["in the shelter", "after it ended"] as const) {
+  clocked(`a mob at the exit, a hand-off due ${dueWhen}: its turn leaves the next step to the model, after that step too, and it runs once the mob left`, async (clock) => {
+    const a = shelteringAgent(clock, 20, () => carry, "advance");
+    try {
+      await inHole(a);
+      a.runtime.exitAnswer = () => ZOMBIE;
+      if (dueWhen === "in the shelter") due(a);
+      await a.endShelter();
+      if (dueWhen === "after it ended") due(a);
+      assert.deepEqual(onStack(a), ["work", "handoff"]);
+      const before = walks(a);
+      await turn(a);
+      assert.deepEqual(onStack(a), ["handoff", "work"]);
+      // The model's next step in the hole: the hand-off comes up after it, and leaves the turn to the model again.
+      a.work.planned = { kind: "step", step: { skill: "wait", seconds: 1 }, thought: "" };
+      await clock.settle(a.h.agent["advance"](a.work), 20_000);
+      await turn(a);
+      assert.deepEqual(onStack(a), ["handoff", "work"]);
+      assert.equal(walks(a), before, "nothing walked out");
+      a.runtime.exitAnswer = () => [];
+      a.work.planned = { kind: "step", step: { skill: "wait", seconds: 1 }, thought: "" };
+      await clock.settle(a.h.agent["advance"](a.work), 20_000);
+      await turn(a);
+      assert.deepEqual(onStack(a), ["work"], "the hand-off ran and is over");
+    } finally { await a.close(); }
+  });
+}
+
+clocked("a situation stops the shelter: the hand-off waits on, and starts after a step of the resumed work", async (clock) => {
+  const a = shelteringAgent(clock, 20, () => carry, "advance");
+  try {
+    await inHole(a);
+    due(a);
+    a.work.step!.abort(SITUATION_STOP);
+    await clock.settle(a.run, 60_000);
+    assert.deepEqual(onStack(a), ["handoff", "work"]);
+    a.work.planned = { kind: "step", step: { skill: "wait", seconds: 1 }, thought: "" };
+    await clock.settle(a.h.agent["advance"](a.work), 20_000);
+    assert.deepEqual(onStack(a), ["work", "handoff"]);
+  } finally { await a.close(); }
+});
+
+clocked("a player's order cancels the shelter: the hand-off does not rise above the order", async (clock) => {
+  const a = shelteringAgent(clock, 20, () => carry, "advance");
+  try {
+    await inHole(a);
+    due(a);
+    assert.equal(a.work.running?.controller.signal.aborted, false);
+    (a.h.agent as unknown as { take(objective: Work["objective"]): void }).take({ text: "come here", requester: "Steve", purpose: null });
+    await clock.settle(a.run, 60_000);
+    assert.deepEqual(a.h.stack.map((work) => work.objective.requester ?? (work.objective.handoff === undefined ? "own" : "handoff")), ["handoff", "own", "Steve"]);
+  } finally { await a.close(); }
+});
+
+for (const dueBefore of [false, true]) {
+  clocked(`a question's shelter, a hand-off due ${dueBefore ? "before its step begins" : "in it"}: next in line under the question, and kept shut it goes below the ordinary work`, async (clock) => {
+    const a = shelteringAgent(clock, 20, () => carry, "situation");
+    try {
+      if (dueBefore) due(a);
+      a.runtime.exitAnswer = () => ZOMBIE;
+      void a.run;
+      await inHole(a);
+      if (!dueBefore) due(a);
+      await a.endShelter();
+      assert.deepEqual(onStack(a), ["work", "handoff", "situation"]);
+      a.h.stack.pop(); // the question is answered and over
+      await turn(a);
+      assert.deepEqual(onStack(a), ["handoff", "work"]);
+    } finally { await a.close(); }
+  });
+}
+
+// With nothing under it the hand-off cannot wait: it is cut, which each kind of hand-off takes up again.
+for (const [handoff, ended] of [
+  [GIVE, ["handoffCut", "t1"]],
+  [{ kind: "collect", tradeId: "t1", items: [{ item: "dirt", count: 1 }] }, ["handoffCut", "t1"]],
+  [{ kind: "await", tradeId: "t1", partner: "Vex" }, ["awaitEnded", "t1"]],
+  [{ kind: "fetch", tradeId: "t1", chest: { x: 1, y: 64, z: 1 }, items: [{ item: "dirt", count: 1 }] }, ["fetchEnded", "dropped"]],
+] as const) {
+  clocked(`a ${handoff.kind} with no other work, kept shut: it leaves the stack as a cut one`, async (clock) => {
+    const a = shelteringAgent(clock, 20, () => carry, "empty");
+    try {
+      const told: unknown[][] = [];
+      const trades = a.h.agent["relations"]!.trades;
+      for (const name of ["handoffCut", "awaitEnded", "fetchEnded"] as const) trades[name] = (first: string) => { told.push([name, first]); };
+      a.runtime.exitAnswer = () => ZOMBIE;
+      void a.run;
+      await inHole(a);
+      (a.h.agent as unknown as { takeHandoff(h: Handoff): void }).takeHandoff(handoff);
+      await a.endShelter();
+      a.h.stack.splice(a.h.stack.findIndex((work) => work.situation !== null), 1);
+      await turn(a);
+      assert.deepEqual(a.h.stack, []);
+      assert.deepEqual(told, [ended]);
+    } finally { await a.close(); }
+  });
+}
+
+// The trade's own clock runs while the give waits: the answer is the one any late give gets.
+test("the trade's deadline passes while it is shut in: the trade is cancelled, nothing walks or is tossed", onClock(async (clock, scope) => {
+  const runtime = tradingRuntime();
+  const { agent, chat, action } = agentFor(scope, runtime);
+  const release = action.hold();
+  try {
+    const stack = (agent as unknown as { stack: Work[] }).stack;
+    const shelter = newWork({ text: "shelter", requester: null, purpose: null });
+    shelter.running = { step: { skill: "dig_shelter" }, controller: new AbortController() };
+    stack.push(shelter);
+    chat.reply(ACCEPT);
+    await clock.settle(agent.handle(say("Theo", "Ayla, 5 iron_ingot for your 5 bread?")), 20_000);
+    await clockUntil(clock, () => stack.some((work) => work.objective.handoff !== undefined));
+    assert.equal(stack.at(-1), shelter, "the give waits below the shelter");
+    clock.stepWallClock(60 * MIN);
+    await clockUntil(clock, () => heldTrade(agent)?.state === "cancelled", 60_000);
+    // The shelter over, the give comes up: it finds its trade ended.
+    stack.splice(stack.indexOf(shelter), 1);
+    release();
+    await clockUntil(clock, () => !stack.some((work) => work.objective.handoff !== undefined), 60_000);
+    assert.equal(runtime.submitted.some(({ tool }) => tool === "drop_item" || tool === "navigate"), false);
+  } finally { release(); }
+}));

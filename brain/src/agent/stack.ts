@@ -1,5 +1,7 @@
 // The agent's stack of objectives (Work): where later work waits, and the two ways a stop ends work on it: everything, or one player's share.
 import { SITUATION_STOP } from "../actions.ts";
+import type { SkillResult } from "../skills.ts";
+import { isShelterStep } from "./way-out.ts";
 import { isOwnGoal, newWork, type SituationState, type StepDecision, type Work } from "./work.ts";
 
 /** The top ordinary objective, ignoring situation events. */
@@ -31,12 +33,22 @@ export function neededWork(stack: readonly Work[], work: Work): Work {
   return objectiveWork(below) ?? topWork(below) ?? below[0] ?? work;
 }
 
+/** Each hand-off that waits below a shelter step, and the work whose step it is. */
+const waitsForShelter = new WeakMap<Work, Work>();
+
 /**
- * Puts a trade hand-off's work on the stack. With a situation on top it goes below the situations, which go on uncut, and
+ * Puts a trade hand-off's work on the stack. A shelter step under way is never stopped for it: it waits below that work
+ * until the step ends (`shelterStepOver`). With a situation on top it goes below the situations, which go on uncut, and
  * runs once they are over (true); else it goes on top, the step running there stopped (false). A hand-off under way is
  * stopped as a situation stops it: a toss already made is finished and credited.
  */
 export function pushHandoff(stack: Work[], work: Work): boolean {
+  const sheltering = stack.findLast((entry) => isShelterStep(entry.running));
+  if (sheltering !== undefined && sheltering.situation === null) {
+    stack.splice(stack.indexOf(sheltering), 0, work);
+    waitsForShelter.set(work, sheltering);
+    return true;
+  }
   if (stack.at(-1)?.situation != null) {
     stack.splice(stack.findLastIndex((entry) => entry.situation === null) + 1, 0, work);
     return true;
@@ -45,6 +57,32 @@ export function pushHandoff(stack: Work[], work: Work): boolean {
   top?.step?.abort(top.objective.handoff === undefined ? undefined : SITUATION_STOP);
   pushAbove(stack, work);
   return false;
+}
+
+/**
+ * After a step of `work`: the hand-offs that waited for it go just above it, and start (`handoffStep` looks at the way
+ * out first). A stopped step keeps them waiting.
+ */
+export function shelterStepOver(stack: Work[], work: Work, result: SkillResult): void {
+  // Stopped, the shelter may be taken up again: they wait on.
+  if (result.status === "stopped" || !stack.includes(work)) return;
+  const waiting = stack.filter((entry) => waitsForShelter.get(entry) === work);
+  for (const handoff of waiting) stack.splice(stack.indexOf(handoff), 1);
+  stack.splice(stack.indexOf(work) + 1, 0, ...waiting);
+}
+
+/**
+ * Puts the hand-off `work` below the ordinary work under it, to start after that work's next step; false with none under
+ * it, and then it is off the stack.
+ */
+export function waitBelowOrdinary(stack: Work[], work: Work): boolean {
+  const at = stack.indexOf(work);
+  const ordinary = objectiveWork(stack.slice(0, at));
+  stack.splice(at, 1);
+  if (ordinary === undefined) return false;
+  stack.splice(stack.indexOf(ordinary), 0, work);
+  waitsForShelter.set(work, ordinary);
+  return true;
 }
 
 /** Whether a situation is above `work`: stopped for it, the work stays on the stack and is taken up again after it. */

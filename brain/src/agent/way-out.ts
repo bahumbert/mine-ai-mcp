@@ -16,7 +16,7 @@ export function inSleepShelter(running: Work["running"], snapshot: BotSnapshot):
 }
 
 /** A step that shelters in a hole: a `dig_shelter` (not the home's shut-in), or a `sleep` in its bed shelter. */
-function isShelterStep(running: Work["running"]): boolean {
+export function isShelterStep(running: Work["running"]): boolean {
   return (running?.step.skill === "dig_shelter" && running.step.home !== true) || inBedShelterPhase(running);
 }
 
